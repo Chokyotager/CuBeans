@@ -55,8 +55,31 @@ theorem volta_swizzle_16row_zero_conflict :
       (List.range 16).all (fun b => banks.count b == 1) = true := by
   decide +kernel
 
+/-- 4. Exactness of 100% in-register 4-shuffle transpose `dS_T[16_k, 16_q] -> fDS[16_q, 4_k]`
+       for FlashAttention-2 Backward GEMM 5 (`dQ += dS @ K`) on Volta HMMA.884! -/
+theorem volta_reg_shfl_dS_transpose_exact :
+    ∀ l : Fin 32, ∀ k4 : Fin 4,
+      let ar     := arRow l.val
+      let qpM    := (k4.val / 2) % 2
+      let hi     := k4.val % 2
+      let qpN    := (ar / 8) % 2
+      let cBit1  := ar &&& 2
+      let isC2   := (ar / 4) % 2
+      let isOddC := ar % 2
+      let srcE   := (hi * 16) ||| (qpN * 8) ||| (qpM * 4) ||| cBit1
+      let srcO   := srcE ||| 1
+      let colE   := (if isC2 == 1 then outC2 srcE else outC0 srcE) + isOddC
+      let colO   := (if isC2 == 1 then outC2 srcO else outC0 srcO) + isOddC
+      -- j=0: (outR0 srcE, colE), j=1: (outR0 srcO, colO), j=2: (outR1 srcE, colE), j=3: (outR1 srcO, colO)
+      outR0 srcE = 4 * k4.val     ∧ colE = ar ∧
+      outR0 srcO = 4 * k4.val + 1 ∧ colO = ar ∧
+      outR1 srcE = 4 * k4.val + 2 ∧
+      outR1 srcO = 4 * k4.val + 3 := by
+  decide +kernel
+
 #print axioms volta_2shuffle_row_completeness
 #print axioms volta_reg_shfl_P_routing_exact
 #print axioms volta_swizzle_16row_zero_conflict
+#print axioms volta_reg_shfl_dS_transpose_exact
 
 end CuBeanSdpaCert

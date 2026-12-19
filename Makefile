@@ -7,7 +7,7 @@ LDFLAGS := -lcublas -lnvrtc -lcuda
 BIN_DIR := build
 TARGETS := $(BIN_DIR)/test_arch_probe $(BIN_DIR)/test_positive_ctrl $(BIN_DIR)/test_cheater_suite \
            $(BIN_DIR)/test_tier0_ablation $(BIN_DIR)/cubean_evolve $(BIN_DIR)/test_phase4 \
-           $(BIN_DIR)/evolve_sdpa_v100
+           $(BIN_DIR)/evolve_sdpa_v100 $(BIN_DIR)/evolve_sdpa_bwd_v100
 
 .PHONY: all clean test
 
@@ -35,6 +35,9 @@ $(BIN_DIR)/test_phase4: tests/test_phase4.cu include/cubean/*.h backends/*.h tie
 	$(NVCC) $(NVCC_FLAGS) $< -o $@ $(LDFLAGS)
 
 $(BIN_DIR)/evolve_sdpa_v100: orchestrator/evolve_sdpa_v100.cu include/cubean/*.h tier1/*.h | $(BIN_DIR)
+	$(NVCC) $(NVCC_FLAGS) $< -o $@ $(LDFLAGS)
+
+$(BIN_DIR)/evolve_sdpa_bwd_v100: orchestrator/evolve_sdpa_bwd_v100.cu include/cubean/*.h tier1/*.h | $(BIN_DIR)
 	$(NVCC) $(NVCC_FLAGS) $< -o $@ $(LDFLAGS)
 
 test: all

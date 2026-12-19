@@ -39,8 +39,8 @@ extern "C" int launch_cubean_d64(
     void *Q, void *K, void *V, void *O,
     int BH, int N, float scale, void *stream_ptr
 ) {
-    constexpr int BR = 64, THR = 128, SMEM = 8192;
-    if (!ensure_compiled(g_ck64, "checkpoints/run2h_d64_causal_best.cu", SMEM, 192)) return -1;
+    constexpr int BR = 128, THR = 128, SMEM = 32768;
+    if (!ensure_compiled(g_ck64, "checkpoints/run_qd_d64_causal_best.cu", SMEM, 0)) return -1;
     unsigned int gx = (unsigned int)((N + BR - 1) / BR);
     void *args[] = {&Q, &K, &V, &O, &BH, &N, &scale};
     CUstream st = reinterpret_cast<CUstream>(stream_ptr);

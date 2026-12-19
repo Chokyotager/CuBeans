@@ -1,0 +1,13 @@
+{
+  "prefix": "run2h_bwd_d64_causal",
+  "BH": 16, "N": 4096, "D": 64, "causal": 1,
+  "arch": "SPLIT_2K",
+  "eval_idx": 7435, "elapsed_s": 7200.74,
+  "real_ms": 3.01978, "real_tflops": 28.4456,
+  "cublas_ms": 8.69786, "cublas_tflops": 9.87592,
+  "speedup_vs_cublas": 2.8803,
+  "regs_k1": 251, "regs_k2": 194, "spill_bytes": 0,
+  "smem_k1": 41216, "smem_k2": 32768,
+  "max_err_aligned": 0.000293225, "max_err_nondiv": 0.000352502,
+  "genome_summary": "SPLIT2K Bc=128 Br=32 w=4(wm=2) KV=SMEM QD=pfQD | dQ(w=4 Bc=64 simPF) swz=4 exp=ptxEx2 vec=128 db=2 shf=1 csch=bhS4 ord=0 ur=u4 mr=255 sm=41216/32768B"
+}
