@@ -1,0 +1,7 @@
+{
+  "prefix": "run2h_ada_d128_causal_peak1",
+  "D": 128, "Br": 64, "Bc": 32,
+  "threads": 128, "max_regs": 0,
+  "regs": 0, "spill_bytes": 0, "smem_bytes": 24576,
+  "genome_summary": "Br=64 Bc=32 w=4(wm=1) Q=REG KV=inter3 swz=3 cp=cg exp=ptxEx2 sc=fmaS ord=snk cf=1 csch=rbhS4 lz=2 db=11 pp=0 ldm=4 epi=1 ur=u4/u2 lb=2 mr=0 smem=24576B"
+}

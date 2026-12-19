@@ -266,8 +266,16 @@ def main():
     args = ap.parse_args()
 
     launch_fn = load_lib(args.so)
-    d64_cands = [args.d64_prefix, f"{args.d64_prefix}_top1", f"{args.d64_prefix}_top2", f"{args.d64_prefix}_top3"]
-    d128_cands = [args.d128_prefix, f"{args.d128_prefix}_top1", f"{args.d128_prefix}_top2", f"{args.d128_prefix}_top3"]
+    d64_cands = [
+        args.d64_prefix,
+        f"{args.d64_prefix}_top1", f"{args.d64_prefix}_top2", f"{args.d64_prefix}_top3",
+        f"{args.d64_prefix}_peak1", f"{args.d64_prefix}_peak2",
+    ]
+    d128_cands = [
+        args.d128_prefix,
+        f"{args.d128_prefix}_top1", f"{args.d128_prefix}_top2", f"{args.d128_prefix}_top3",
+        f"{args.d128_prefix}_peak1", f"{args.d128_prefix}_peak2",
+    ]
 
     for gpu_id in range(torch.cuda.device_count()):
         spec64 = pick_best_candidate(launch_fn, d64_cands, gpu_id, 64)

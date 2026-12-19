@@ -1,0 +1,18 @@
+{
+  "prefix": "run2h_ada_d128_causal_top2",
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER", "sm_arch": 89,
+  "BH": 16, "N": 4096, "D": 128, "causal": 1,
+  "eval_idx": 11061, "elapsed_s": 7200.57,
+  "real_ms": 0.774144, "real_tflops": 88.7683,
+  "cublas_ms": 4.79027, "cublas_tflops": 14.3456,
+  "speedup_vs_cublas": 6.18783,
+  "fa_ref_tflops": 79.7,
+  "ratio_vs_fa_ref": 1.11378,
+  "Br": 64, "Bc": 64,
+  "threads": 128, "max_regs": 0,
+  "regs": 226, "spill_bytes": 0,
+  "smem_bytes": 16384,
+  "max_err_aligned": 0.000353456,
+  "max_err_nondiv": 0.000335276,
+  "genome_summary": "Br=64 Bc=64 w=4(wm=1) Q=REG KV=1buf swz=3 cp=cg exp=ptxEx2 sc=fmaS ord=snk cf=1 csch=rbhS4 lz=1 db=01 pp=0 ldm=4 epi=0 ur=u4/u2 lb=2 mr=0 smem=16384B"
+}

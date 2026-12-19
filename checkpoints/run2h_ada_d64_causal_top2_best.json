@@ -1,0 +1,18 @@
+{
+  "prefix": "run2h_ada_d64_causal_top2",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER", "sm_arch": 89,
+  "BH": 16, "N": 4096, "D": 64, "causal": 1,
+  "eval_idx": 11039, "elapsed_s": 7201.09,
+  "real_ms": 0.442368, "real_tflops": 77.6723,
+  "cublas_ms": 5.16301, "cublas_tflops": 6.65498,
+  "speedup_vs_cublas": 11.6713,
+  "fa_ref_tflops": 62.02,
+  "ratio_vs_fa_ref": 1.25237,
+  "Br": 128, "Bc": 64,
+  "threads": 128, "max_regs": 0,
+  "regs": 212, "spill_bytes": 0,
+  "smem_bytes": 49152,
+  "max_err_aligned": 0.000358939,
+  "max_err_nondiv": 0.000380814,
+  "genome_summary": "Br=128 Bc=64 w=4(wm=2) Q=SMEM KV=deep4 swz=3 cp=ca exp=ptxEx2 sc=fmaS ord=stm cf=1 csch=rbhS4 lz=2 db=00 pp=0 ldm=2 epi=0 ur=u4/u2 lb=2 mr=0 smem=49152B"
+}
