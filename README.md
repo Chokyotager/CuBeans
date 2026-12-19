@@ -10,7 +10,9 @@
   - Poison-`NaN` output pre-fill + 16 KB canary guard bands + 100% full-tensor GPU audit against independent FP64 oracles on both aligned (`N=128`) and non-divisible (`N=137`, plus fresh-seed `N=193` on every new record) shapes.
   - Mandatory `>= 2.5× L2` cache flush before every timed launch + interleaved paired `A/B/B/A` timing + 21-iteration confirmation gate on every new record.
   - Red-team verified (`tests/test_cheater_suite.cu`: 9/9 synthetic cheaters caught).
-- **Lean 4 Formal Verification** (`verify_lean/CuBeanCert.lean`, `verify_lean/CuBeanSdpaCert.lean`): Machine-checked proofs (zero `sorryAx`) of XOR swizzle involutions, `sm_70/sm_80/sm_90` fragment bijections, Volta 2-shuffle softmax row completeness, zero-SMEM register-shuffle `P` routing, and in-register `dS_T -> dS` backward transpose (`volta_reg_shfl_dS_transpose_exact`).
+- **Upstream GitHub [Bean](https://github.com/Chokyotager/Bean) Integration** (`external/Bean` submodule + `bean_bridge/`):
+  - Folds CuBean's Ada/Ampere Tensor-Core PT-DHMC + MAP-Elites evolver onto unmodified upstream `Bean` (`v0.1`): `.bean` specs (`bean_bridge/flash_attn_causal_f16.bean`, `bean_bridge/flash_attn_f16.bean`) are parsed, type-checked, SHA-256 frozen in `CompilationCampaign`, structurally lowered (`bean_bridge/bean_tc_sdpa.py`), independently verified via `external/Bean/build/bean_run_cuda` against Bean's `interpret_bean_safe` FP64 AST oracle (`max_abs_err <= 2.44e-4`, `0 B` spill), and formally certified by unmodified Lean 4 (`checkpoints/run2h_ada_d{64,128}_causal_bean_cert.lean` + `bean_bridge/CuBeanAdaCert.lean`, zero `sorryAx`).
+- **Lean 4 Formal Verification** (`verify_lean/CuBeanCert.lean`, `verify_lean/CuBeanSdpaCert.lean`, `bean_bridge/CuBeanAdaCert.lean`): Machine-checked proofs (zero `sorryAx`) of XOR swizzle involutions, `sm_70/sm_80/sm_89/sm_90` fragment bijections, 2-shuffle softmax row completeness, zero-SMEM register-shuffle/zero-shuffle `P` routing, and in-register `dS_T -> dS` backward transpose (`volta_reg_shfl_dS_transpose_exact`).
 - **Volta `sm_70` `HMMA.884` & Ampere/Ada `sm_80/sm_89` `MMA.16816` FlashAttention-2 Evolvers**:
   - **Ada/Ampere Forward** (`include/cubean/sdpa_ampere_mma.h`, `orchestrator/evolve_sdpa_ada.cu`): 22-coordinate DSL with native `mma.m16n8k16.f32.f16.f16.f32`, streaming 4–8 reg `ldmatrix.x4/.trans`, zero-SMEM zero-shuffle in-register `S -> P` aliasing via `cvt.rn.f16x2.f32`, 5 `cp.async.cg/ca` KV pipelines, 320-niche MAP-Elites QD, and FP16 Poison-`NaN` + 16 KB canary FP64 oracle verification.
   - **Volta Forward** (`include/cubean/sdpa_volta_hmma.h`, `orchestrator/evolve_sdpa_v100.cu`): 20-coordinate DSL, 320-niche MAP-Elites archive, decoupled per-niche spill/speed calibration.
@@ -58,6 +60,13 @@
 ```bash
 make all
 make test
+
+# Build upstream GitHub Bean (Lean 4 core + CUDA runner) & certify evolved Ada SDPA kernels:
+make bean_build
+make bean_test
+
+# Evolve & Lean-certify directly from a .bean FlashAttention specification:
+python3 bean_bridge/evolve_bean_sdpa.py bean_bridge/flash_attn_causal_f16.bean --BH 16 --N 4096 --D 128 --duration-sec 7200 --gpu 0
 
 # Run Ampere/Ada sm_80/sm_89 FlashAttention-2 Forward evolution (2 hours, D=128 causal on GPU 0 & D=64 on GPU 1):
 ./build/evolve_sdpa_ada --BH 16 --N 4096 --D 128 --causal 1 --duration-sec 7200 --batch 8 --t0-gpu 0 --t1-gpu 0
