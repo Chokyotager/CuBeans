@@ -1,0 +1,11 @@
+# Build artifacts & local GPU cache
+build/
+arch_cache/
+*.o
+*.so
+*.pyc
+__pycache__/
+
+# Temporary pilot runs
+checkpoints/pilot_*
+plots/pilot_*

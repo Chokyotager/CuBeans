@@ -1,0 +1,13 @@
+{
+  "prefix": "run2h_d128_causal",
+  "BH": 16, "N": 4096, "D": 128, "causal": 1,
+  "eval_idx": 7802, "elapsed_s": 7201.07,
+  "real_ms": 1.58106, "real_tflops": 43.4643,
+  "cublas_ms": 5.93613, "cublas_tflops": 11.5765,
+  "speedup_vs_cublas": 3.75453,
+  "regs": 255, "spill_bytes": 0,
+  "smem_bytes": 98304,
+  "max_err_aligned": 0.000160899,
+  "max_err_nondiv": 0.000142217,
+  "genome_summary": "Br=256 Bc=64 w=8(wm=2) Q=SMEM KV=simKV P=SHFL swz=4 exp=ptxEx2 vec=128 lazy=1 db=01 shf=1 csch=rbhS4 ord=0 ur=uF pk=0 lb=1 mr=0 smem=98304B"
+}
