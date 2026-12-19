@@ -1,0 +1,839 @@
+#pragma once
+// CuBean — Ampere/Ada (sm_80/sm_86/sm_89) Native Tensor-Core FlashAttention-2 / SDPA DSL (V2)
+//
+// High-throughput Ada/Ampere microarchitectural search space (22 evolvable coordinates):
+//   - Native PTX `mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32` (exact FP32 accumulation, matching FA-2!)
+//   - Streaming `ldmatrix.x4` (K) & `ldmatrix.x4.trans` (V) using only 4-8 fragment regs (vs 32-64),
+//     slashing register pressure by 30-56 regs/thread to unlock 2-3 CTAs/SM occupancy!
+//   - Precomputed u32 SMEM base addresses & loop-invariant XOR swizzle offsets (eliminates inner-loop
+//     `cvta.to.shared` + `IMAD` overhead!)
+//   - Unrolled, interior-unpredicated `cp.async.cg / cp.async.ca` 16B async G2S pipelines (5 modes:
+//     1buf, simKV, FA-2 interleaved 3-slab K[2]+V[1], double-buffered 4-slab 1-sync/iter, deep wait<1>!)
+//   - Zero-SMEM, Zero-Shuffle in-register S -> P routing via single-instruction `cvt.rn.f16x2.f32`!
+//   - 2-shuffle warp online softmax with evolvable FA-2 fused-FMA unscaled-Q vs prescaled-Q,
+//     PTX `ex2.approx.ftz` / `exp2f` / `expf`, lazy O-rescaling (always/warp/per-row), and
+//     unbranched interior causal fast path!
+//   - Direct FP16 output (apples-to-apples with FlashAttention-2) with direct `u32` vs
+//     SMEM-staged 128-bit `uint4` coalesced epilogue stores!
+
+#include "arch_profile.h"
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <algorithm>
+
+namespace cubean {
+
+__host__ __device__ __forceinline__ int ada_maxrreg_val(int idx) {
+    switch (idx) {
+        case 1: return 64;   case 2: return 80;   case 3: return 96;   case 4: return 112;
+        case 5: return 128;  case 6: return 144;  case 7: return 160;  case 8: return 168;
+        case 9: return 192;  case 10: return 224;
+        default: return 0; // auto
+    }
+}
+
+__host__ __device__ __forceinline__ int ada_warps_val(int idx) {
+    switch (idx & 3) {
+        case 0: return 2;
+        case 1: return 4;
+        case 2: return 6;
+        default: return 8;
+    }
+}
+
+struct SdpaAdaGenome {
+    uint8_t warps_idx;     // 0: {0:2, 1:4, 2:6, 3:8} warps per CTA
+    uint8_t wm_t_idx;      // 1: {0:1, 1:2} 16-row Q tiles per warp -> Br = warps * wm_t * 16
+    uint8_t bc_idx;        // 2: {0:16, 1:32, 2:64, 3:128} KV tile size Bc
+    uint8_t q_in_reg;      // 3: {0:SMEM_Q, 1:REG_Q}
+    uint8_t kv_stage_mode; // 4: {0:1buf, 1:simKV, 2:inter3, 3:dbuf4, 4:deep4}
+    uint8_t swz_B;         // 5: {0..3} XOR swizzle bits on uint4 SMEM slabs (3 => 0 bank conflicts!)
+    uint8_t cp_cache;      // 6: {0:cp.async.cg (L2), 1:cp.async.ca (L1+L2)}
+    uint8_t exp_mode;      // 7: {0:ptx_ex2_ftz, 1:exp2f, 2:expf}
+    uint8_t scale_mode;    // 8: {0:fma_unscaled_Q, 1:prescaled_Q}
+    uint8_t mma_order;     // 9: {0:stream_tn_out, 1:stream_dbuf_pipe, 2:bulk_prefetch}
+    uint8_t causal_fast;   // 10: {0:uniform_mask, 1:unbranched_interior}
+    uint8_t cta_sched;     // 11: {0:linear, 1:rev_causal, 2:bh_swz2, 3:bh_swz4, 4:rev_bh_swz4, 5:rev_bh_swz2}
+    uint8_t lazy_rescale;  // 12: {0:always, 1:warp_any, 2:per_row}
+    uint8_t gemm1_dbuf;    // 13: {0:single_slot_kv, 1:double_slot_kv}
+    uint8_t gemm2_dbuf;    // 14: {0:single_slot_vv, 1:double_slot_vv}
+    uint8_t p_pack_sched;  // 15: {0:pack_all_before_g2, 1:pack_on_fly_in_g2}
+    uint8_t ldm_k_width;   // 16: {0:ldm_x4_paired, 1:ldm_x2_single}
+    uint8_t epilogue_mode; // 17: {0:direct_f16x2, 1:smem_stg128}
+    uint8_t max_ctas_hint; // 18: {0:1, 1:2, 2:3} __launch_bounds__ minBlocks (when maxrreg=0)
+    uint8_t maxrreg_idx;   // 19: {0:auto, 1:64, 2:80, 3:96, 4:112, 5:128, 6:144, 7:160, 8:168, 9:192, 10:224}
+    uint8_t unroll_g1;     // 20: {0:full, 1:u4, 2:u2, 3:u1}
+    uint8_t unroll_g2;     // 21: {0:u1, 1:u2, 2:u4} outer KV loop unroll
+
+    __host__ __device__ int num_warps() const { return ada_warps_val(warps_idx); }
+    __host__ __device__ int wm_t()      const { return (wm_t_idx & 1) + 1; }         // 1, 2
+    __host__ __device__ int Bc()        const { return 16 << (bc_idx & 3); }         // 16, 32, 64, 128
+    __host__ __device__ int Br()        const { return num_warps() * wm_t() * 16; }
+    __host__ __device__ int threads()   const { return num_warps() * 32; }
+    __host__ __device__ int wn8()       const { return Bc() / 8; }                   // 2, 4, 8, 16
+    __host__ __device__ int wn16()      const { return Bc() / 16; }                  // 1, 2, 4, 8
+    __host__ __device__ int min_ctas()  const { return (max_ctas_hint % 3) + 1; }
+    __host__ __device__ int max_regs()  const { return ada_maxrreg_val(maxrreg_idx % 11); }
+
+    __host__ __device__ int kv_slabs() const {
+        int kv = kv_stage_mode % 5;
+        if (kv == 0) return 1;
+        if (kv == 1) return 2;
+        if (kv == 2) return 3; // smK[2] + smV[1]
+        return 4;              // smK[2] + smV[2]
+    }
+
+    __host__ __device__ int smem_bytes(int D) const {
+        int br = Br(), bc = Bc();
+        int q_bytes  = (q_in_reg == 0) ? (br * D * 2) : 0;
+        int kv_bytes = kv_slabs() * bc * D * 2;
+        int main_bytes = q_bytes + kv_bytes;
+        int epi_bytes = (epilogue_mode & 1) ? (br * D * 2) : 0;
+        return (main_bytes > epi_bytes) ? main_bytes : epi_bytes;
+    }
+
+    __host__ __device__ int est_regs(int D) const {
+        int d16 = D / 16;  // 4 for D=64, 8 for D=128
+        int d8  = D / 8;   // 8 for D=64, 16 for D=128
+        int wt  = wm_t();
+        int q_regs  = q_in_reg ? (wt * d16 * 4) : (wt * 4);
+        int o_regs  = wt * d8 * 4;
+        int s_regs  = wt * wn8() * 4;
+        // Streaming ldmatrix uses only 4-8 regs for fB and fV, and p_pack_sched==0 aliases fP in-place in S!
+        int frag_regs = ((gemm1_dbuf & 1) ? 8 : 4) + ((gemm2_dbuf & 1) ? 8 : 4);
+        return q_regs + o_regs + s_regs + frag_regs + 22;
+    }
+};
+
+inline std::string sdpa_ada_summary(const SdpaAdaGenome &g, int D) {
+    char buf[320];
+    const char *kvm[5]  = {"1buf", "simKV", "inter3", "dbuf4", "deep4"};
+    const char *expm[3] = {"ptxEx2", "exp2f", "expf"};
+    const char *ordm[3] = {"stm", "snk", "blk"};
+    const char *csch[6] = {"lin", "revC", "bhS2", "bhS4", "rbhS4", "rbhS2"};
+    const char *urm[4]  = {"uF", "u4", "u2", "u1"};
+    const char *u2m[3]  = {"u1", "u2", "u4"};
+    std::snprintf(buf, sizeof(buf),
+        "Br=%d Bc=%d w=%d(wm=%d) Q=%s KV=%s swz=%d cp=%s exp=%s sc=%s ord=%s cf=%d csch=%s lz=%d db=%d%d pp=%d ldm=%d epi=%d ur=%s/%s lb=%d mr=%d smem=%dB",
+        g.Br(), g.Bc(), g.num_warps(), g.wm_t(),
+        g.q_in_reg ? "REG" : "SMEM",
+        kvm[g.kv_stage_mode % 5],
+        (int)(g.swz_B & 3),
+        (g.cp_cache & 1) ? "ca" : "cg",
+        expm[g.exp_mode % 3],
+        (g.scale_mode & 1) ? "preQ" : "fmaS",
+        ordm[g.mma_order % 3],
+        (int)(g.causal_fast & 1),
+        csch[g.cta_sched % 6],
+        (int)(g.lazy_rescale % 3),
+        (int)(g.gemm1_dbuf & 1), (int)(g.gemm2_dbuf & 1),
+        (int)(g.p_pack_sched & 1),
+        (g.ldm_k_width & 1) ? 2 : 4,
+        (int)(g.epilogue_mode & 1),
+        urm[g.unroll_g1 & 3], u2m[g.unroll_g2 % 3],
+        g.min_ctas(), g.max_regs(), g.smem_bytes(D));
+    return std::string(buf);
+}
+
+inline std::string emit_sdpa_ada_mma_kernel(
+    const SdpaAdaGenome &g,
+    int D,
+    int causal,
+    const std::string &kernel_name,
+    int max_smem_per_sm = 102400,
+    int max_threads_per_sm = 1536
+) {
+    int warps = g.num_warps();
+    int thr   = warps * 32;
+    int wt    = g.wm_t();
+    int br    = g.Br();
+    int bc    = g.Bc();
+    int wn8   = bc / 8;
+    int wn16  = bc / 16;
+    int d8    = D / 8;   // 8 (D=64) or 16 (D=128)
+    int d16   = D / 16;  // 4 (D=64) or 8  (D=128)
+    int swz_bits = std::min<int>(g.swz_B & 3, 3);
+    int swz_mask = (swz_bits > 0) ? ((1 << swz_bits) - 1) : 0;
+    int kv_mode  = g.kv_stage_mode % 5;
+    int exp_mode = g.exp_mode % 3;
+    int use_log2 = (exp_mode <= 1) ? 1 : 0;
+    int sc_mode  = g.scale_mode & 1; // 0: fma_unscaled_Q, 1: prescaled_Q
+    int cp_ca    = g.cp_cache & 1;
+    int ord      = g.mma_order % 3;  // 0: stream, 1: snake-stream, 2: bulk-prefetch
+    int lz_mode  = g.lazy_rescale % 3;
+    int p_on_fly = g.p_pack_sched & 1;
+    int ldm_x2   = g.ldm_k_width & 1;
+    int epi_smem = g.epilogue_mode & 1;
+
+    int min_ctas = g.min_ctas();
+    int smem_req = g.smem_bytes(D);
+    if (smem_req * min_ctas > max_smem_per_sm) min_ctas = 1;
+    if (thr * min_ctas > max_threads_per_sm) min_ctas = 1;
+
+    int ur1 = (g.q_in_reg == 1) ? 0 : (g.unroll_g1 & 3);
+    if (g.gemm1_dbuf && ur1 == 3) ur1 = 2;
+    const char *g1_unroll = (ur1 == 0) ? "#pragma unroll"
+                          : ((ur1 == 1) ? "#pragma unroll 4"
+                          : ((ur1 == 2) ? "#pragma unroll 2" : "#pragma unroll 1"));
+    int ur2 = g.unroll_g2 % 3;
+    const char *kv_unroll = (ur2 == 0) ? "#pragma unroll 1"
+                          : ((ur2 == 1) ? "#pragma unroll 2" : "#pragma unroll 4");
+
+    int cp_elems = bc * d8;
+    int cp_iters = (cp_elems + thr - 1) / thr;
+
+    std::ostringstream os;
+    os << "// Auto-generated by CuBean Ampere/Ada sm_80/sm_89 Native MMA FlashAttention-2 V2 Emitter\n"
+       << "typedef unsigned int       u32;\n"
+       << "typedef unsigned short     u16;\n"
+       << "typedef unsigned long long u64;\n\n"
+       << "__device__ __forceinline__ u32 smem_u32_ptr(const void* p) {\n"
+       << "  u32 addr;\n"
+       << "  asm volatile(\"{ .reg .u64 u; cvta.to.shared.u64 u, %1; cvt.u32.u64 %0, u; }\" : \"=r\"(addr) : \"l\"(p));\n"
+       << "  return addr;\n"
+       << "}\n\n"
+       << "__device__ __forceinline__ void cp_async_16_u32(u32 dst, const void* gmem_src) {\n"
+       << (cp_ca
+           ? "  asm volatile(\"cp.async.ca.shared.global [%0], [%1], 16;\\n\" :: \"r\"(dst), \"l\"(gmem_src));\n"
+           : "  asm volatile(\"cp.async.cg.shared.global [%0], [%1], 16;\\n\" :: \"r\"(dst), \"l\"(gmem_src));\n")
+       << "}\n\n"
+       << "__device__ __forceinline__ void cp_async_16_pred_u32(u32 dst, const void* gmem_src, bool pred) {\n"
+       << "  int src_bytes = pred ? 16 : 0;\n"
+       << (cp_ca
+           ? "  asm volatile(\"cp.async.ca.shared.global [%0], [%1], 16, %2;\\n\" :: \"r\"(dst), \"l\"(gmem_src), \"r\"(src_bytes));\n"
+           : "  asm volatile(\"cp.async.cg.shared.global [%0], [%1], 16, %2;\\n\" :: \"r\"(dst), \"l\"(gmem_src), \"r\"(src_bytes));\n")
+       << "}\n\n"
+       << "__device__ __forceinline__ void cp_async_commit() { asm volatile(\"cp.async.commit_group;\\n\"); }\n"
+       << "template <int N> __device__ __forceinline__ void cp_async_wait() {\n"
+       << "  asm volatile(\"cp.async.wait_group %0;\\n\" :: \"n\"(N));\n"
+       << "}\n\n"
+       << "__device__ __forceinline__ void ldmatrix_x4_u32(u32 d[4], u32 addr) {\n"
+       << "  asm volatile(\"ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];\\n\"\n"
+       << "               : \"=r\"(d[0]), \"=r\"(d[1]), \"=r\"(d[2]), \"=r\"(d[3]) : \"r\"(addr));\n"
+       << "}\n\n"
+       << "__device__ __forceinline__ void ldmatrix_x2_u32(u32 d[2], u32 addr) {\n"
+       << "  asm volatile(\"ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0, %1}, [%2];\\n\"\n"
+       << "               : \"=r\"(d[0]), \"=r\"(d[1]) : \"r\"(addr));\n"
+       << "}\n\n"
+       << "__device__ __forceinline__ void ldmatrix_x4_trans_u32(u32 d[4], u32 addr) {\n"
+       << "  asm volatile(\"ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 {%0, %1, %2, %3}, [%4];\\n\"\n"
+       << "               : \"=r\"(d[0]), \"=r\"(d[1]), \"=r\"(d[2]), \"=r\"(d[3]) : \"r\"(addr));\n"
+       << "}\n\n"
+       << "__device__ __forceinline__ void mma_m16n8k16_f32(float d[4], const u32 a[4], u32 b0, u32 b1) {\n"
+       << "  asm volatile(\n"
+       << "    \"mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 \"\n"
+       << "    \"{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\\n\"\n"
+       << "    : \"+f\"(d[0]), \"+f\"(d[1]), \"+f\"(d[2]), \"+f\"(d[3])\n"
+       << "    : \"r\"(a[0]), \"r\"(a[1]), \"r\"(a[2]), \"r\"(a[3]), \"r\"(b0), \"r\"(b1)\n"
+       << "  );\n"
+       << "}\n\n"
+       << "__device__ __forceinline__ float fast_ex2_ptx(float x) {\n"
+       << "  float y;\n"
+       << "  asm(\"ex2.approx.ftz.f32 %0, %1;\" : \"=f\"(y) : \"f\"(x));\n"
+       << "  return y;\n"
+       << "}\n\n"
+       << "__device__ __forceinline__ u32 pack_f2_to_h2(float lo, float hi) {\n"
+       << "  u32 out;\n"
+       << "  asm(\"cvt.rn.f16x2.f32 %0, %1, %2;\" : \"=r\"(out) : \"f\"(hi), \"f\"(lo));\n"
+       << "  return out;\n"
+       << "}\n\n"
+       << "__device__ __forceinline__ u32 scale_h2_u32(u32 h2, float s) {\n"
+       << "  float a, b;\n"
+       << "  u16 lo = (u16)(h2 & 0xFFFFu), hi = (u16)(h2 >> 16);\n"
+       << "  asm(\"cvt.f32.f16 %0, %1;\" : \"=f\"(a) : \"h\"(lo));\n"
+       << "  asm(\"cvt.f32.f16 %0, %1;\" : \"=f\"(b) : \"h\"(hi));\n"
+       << "  return pack_f2_to_h2(a * s, b * s);\n"
+       << "}\n\n"
+       << "extern \"C\" __global__ void "
+       << (g.max_regs() > 0 ? std::string("")
+                            : ("__launch_bounds__(" + std::to_string(thr) + ", " + std::to_string(min_ctas) + ")"))
+       << "\n"
+       << kernel_name << "(\n"
+       << "    const u16* __restrict__ Q,\n"
+       << "    const u16* __restrict__ K,\n"
+       << "    const u16* __restrict__ V,\n"
+       << "    u16*       __restrict__ O,\n"
+       << "    int BH, int N, float scale)\n"
+       << "{\n"
+       << "  constexpr int BR = " << br << ", BC = " << bc << ", D = " << D << ";\n"
+       << "  constexpr int D8 = " << d8 << ", D16 = " << d16 << ";\n"
+       << "  constexpr int WN8 = " << wn8 << ", WN16 = " << wn16 << ";\n"
+       << "  constexpr int WM_T = " << wt << ", THR = " << thr << ";\n"
+       << "  constexpr int SWZ_MASK = " << swz_mask << ";\n"
+       << "  constexpr int CAUSAL = " << causal << ";\n"
+       << "  constexpr int KV_MODE = " << kv_mode << ";\n"
+       << "  constexpr int EXP_MODE = " << exp_mode << ";\n"
+       << "  constexpr int USE_LOG2 = " << use_log2 << ";\n"
+       << "  constexpr int PRESCALE_Q = " << sc_mode << ";\n"
+       << "  constexpr int CAUSAL_FAST = " << (int)(g.causal_fast & 1) << ";\n"
+       << "  constexpr int CTA_SCHED = " << (int)(g.cta_sched % 6) << ";\n"
+       << "  constexpr int LAZY_RESCALE = " << lz_mode << ";\n"
+       << "  constexpr int SLAB_BYTES = BC * D8 * 16;\n"
+       << "  constexpr int ROW_BYTES  = D8 * 16;\n"
+       << "  constexpr int CP_ELEMS   = " << cp_elems << ", CP_ITERS = " << cp_iters << ";\n"
+       << "  constexpr float LOG2E = 1.4426950408889634f;\n\n"
+       << "  // Evolvable 2D CTA scheduling\n"
+       << "  int q_grid = (int)gridDim.x, bh_grid = (int)gridDim.y;\n"
+       << "  int q_blk = (int)blockIdx.x, bh = (int)blockIdx.y;\n"
+       << "  if (CTA_SCHED == 1) {\n"
+       << "    if (CAUSAL) q_blk = q_grid - 1 - q_blk;\n"
+       << "  } else if (CTA_SCHED >= 2) {\n"
+       << "    constexpr int G = (CTA_SCHED == 2 || CTA_SCHED == 5) ? 2 : 4;\n"
+       << "    int lin = bh * q_grid + q_blk;\n"
+       << "    int gsz = q_grid * G;\n"
+       << "    int gid = lin / gsz;\n"
+       << "    int bh0 = gid * G;\n"
+       << "    int gw  = (bh_grid - bh0 < G) ? (bh_grid - bh0) : G;\n"
+       << "    int in  = lin - gid * gsz;\n"
+       << "    q_blk = in / gw;\n"
+       << "    bh    = bh0 + (in % gw);\n"
+       << "    if ((CTA_SCHED == 4 || CTA_SCHED == 5) && CAUSAL) q_blk = q_grid - 1 - q_blk;\n"
+       << "  }\n"
+       << "  int q_tile = q_blk * BR;\n"
+       << "  if (bh >= BH || q_tile >= N) return;\n\n"
+       << "  const u16* Qh = Q + (u64)bh * N * D;\n"
+       << "  const u16* Kh = K + (u64)bh * N * D;\n"
+       << "  const u16* Vh = V + (u64)bh * N * D;\n"
+       << "  u16*       Oh = O + (u64)bh * N * D;\n\n"
+       << "  int tid = threadIdx.x, wid = tid >> 5, lane = tid & 31;\n"
+       << "  int grp = lane >> 2, sub = lane & 3;\n\n"
+       << "  extern __shared__ char smem_raw[];\n"
+       << "  u32 sm_base = smem_u32_ptr(smem_raw);\n"
+       << "  u32 sm_off = 0;\n";
+
+    if (g.q_in_reg == 0) {
+        os << "  u32 smQ_u32 = sm_base + sm_off; sm_off += (u32)(BR * ROW_BYTES);\n";
+    }
+    if (kv_mode == 0) {
+        os << "  u32 smK_u32 = sm_base + sm_off;\n"
+           << "  u32 smV_u32 = smK_u32; sm_off += (u32)SLAB_BYTES;\n";
+    } else if (kv_mode == 1) {
+        os << "  u32 smK_u32 = sm_base + sm_off; sm_off += (u32)SLAB_BYTES;\n"
+           << "  u32 smV_u32 = sm_base + sm_off; sm_off += (u32)SLAB_BYTES;\n";
+    } else if (kv_mode == 2) {
+        os << "  u32 smK_u32 = sm_base + sm_off; sm_off += (u32)(2 * SLAB_BYTES);\n"
+           << "  u32 smV_u32 = sm_base + sm_off; sm_off += (u32)SLAB_BYTES;\n";
+    } else {
+        os << "  u32 smK_u32 = sm_base + sm_off; sm_off += (u32)(2 * SLAB_BYTES);\n"
+           << "  u32 smV_u32 = sm_base + sm_off; sm_off += (u32)(2 * SLAB_BYTES);\n";
+    }
+
+    os << "\n  const float s_mult = USE_LOG2 ? (scale * LOG2E) : scale;\n";
+
+    // ---- Load Q (REG or SMEM) ----
+    if (g.q_in_reg == 1) {
+        os << "  u32 fQ[WM_T][D16][4];\n"
+           << "  #pragma unroll\n"
+           << "  for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "    int qr0 = q_tile + wid * (WM_T * 16) + tm * 16 + grp;\n"
+           << "    int qr1 = qr0 + 8;\n"
+           << "    const u32* qrow0 = reinterpret_cast<const u32*>(Qh + (u64)qr0 * D);\n"
+           << "    const u32* qrow1 = reinterpret_cast<const u32*>(Qh + (u64)qr1 * D);\n"
+           << "    #pragma unroll\n"
+           << "    for (int d16 = 0; d16 < D16; ++d16) {\n"
+           << "      int c0 = d16 * 8 + sub, c1 = c0 + 4;\n"
+           << "      u32 v0 = (qr0 < N) ? qrow0[c0] : 0u;\n"
+           << "      u32 v1 = (qr1 < N) ? qrow1[c0] : 0u;\n"
+           << "      u32 v2 = (qr0 < N) ? qrow0[c1] : 0u;\n"
+           << "      u32 v3 = (qr1 < N) ? qrow1[c1] : 0u;\n"
+           << "      if (PRESCALE_Q) {\n"
+           << "        v0 = scale_h2_u32(v0, s_mult); v1 = scale_h2_u32(v1, s_mult);\n"
+           << "        v2 = scale_h2_u32(v2, s_mult); v3 = scale_h2_u32(v3, s_mult);\n"
+           << "      }\n"
+           << "      fQ[tm][d16][0] = v0; fQ[tm][d16][1] = v1; fQ[tm][d16][2] = v2; fQ[tm][d16][3] = v3;\n"
+           << "    }\n"
+           << "  }\n";
+    } else {
+        if (sc_mode == 0) {
+            os << "  for (int idx = tid; idx < BR * D8; idx += THR) {\n"
+               << "    int r = idx / D8, d8 = idx & (D8 - 1);\n"
+               << "    u32 dst = smQ_u32 + (u32)(r * ROW_BYTES + ((d8 ^ (r & SWZ_MASK)) << 4));\n"
+               << "    cp_async_16_pred_u32(dst, Qh + (u64)(q_tile + r) * D + d8 * 8, (q_tile + r) < N);\n"
+               << "  }\n"
+               << "  cp_async_commit(); cp_async_wait<0>(); __syncthreads();\n";
+        } else {
+            os << "  auto smQ = reinterpret_cast<uint4 (*)[D8]>(smem_raw);\n"
+               << "  for (int idx = tid; idx < BR * D8; idx += THR) {\n"
+               << "    int r = idx / D8, d8 = idx & (D8 - 1);\n"
+               << "    uint4 v = make_uint4(0u, 0u, 0u, 0u);\n"
+               << "    if (q_tile + r < N) {\n"
+               << "      v = *reinterpret_cast<const uint4*>(Qh + (u64)(q_tile + r) * D + d8 * 8);\n"
+               << "      v.x = scale_h2_u32(v.x, s_mult); v.y = scale_h2_u32(v.y, s_mult);\n"
+               << "      v.z = scale_h2_u32(v.z, s_mult); v.w = scale_h2_u32(v.w, s_mult);\n"
+               << "    }\n"
+               << "    smQ[r][d8 ^ (r & SWZ_MASK)] = v;\n"
+               << "  }\n"
+               << "  __syncthreads();\n";
+        }
+    }
+
+    // ---- Precompute loop-invariant lane offsets for ldmatrix (ZERO inner-loop IMAD/cvta!) ----
+    os << "\n  // Loop-invariant ldmatrix byte offsets per lane (eliminates inner-loop address math!)\n"
+       << "  const int ldm_sw = lane & SWZ_MASK;\n"
+       << "  const int k_row_lane_b = (((lane >> 4) & 1) * 8 + (lane & 7)) * ROW_BYTES;\n"
+       << "  const int k_row_x2_b   = (lane & 7) * ROW_BYTES;\n"
+       << "  const int k_col_bit    = (lane >> 3) & 1;\n"
+       << "  const int v_row_lane_b = (lane & 15) * ROW_BYTES;\n"
+       << "  const int v_col_bit    = (lane >> 4) & 1;\n";
+    if (g.q_in_reg == 0) {
+        os << "  const int q_row_base_b = (wid * (WM_T * 16) + (lane & 15)) * ROW_BYTES;\n"
+           << "  const int q_col_bit    = (lane >> 4) & 1;\n";
+    }
+
+    // ---- Initialize O accumulators & online-softmax running state ----
+    os << "\n  float o_acc[WM_T][D8][4];\n"
+       << "  float m_r0[WM_T], m_r1[WM_T], l_r0[WM_T], l_r1[WM_T];\n"
+       << "  #pragma unroll\n"
+       << "  for (int tm = 0; tm < WM_T; ++tm) {\n"
+       << "    m_r0[tm] = -1e30f; m_r1[tm] = -1e30f;\n"
+       << "    l_r0[tm] = 0.0f;   l_r1[tm] = 0.0f;\n"
+       << "    #pragma unroll\n"
+       << "    for (int dn = 0; dn < D8; ++dn)\n"
+       << "      #pragma unroll\n"
+       << "      for (int e = 0; e < 4; ++e) o_acc[tm][dn][e] = 0.0f;\n"
+       << "  }\n\n";
+
+    // ---- Unrolled, interior-unpredicated 16B cp.async KV slab loader ----
+    os << "  auto cp_load_kv = [&](u32 dst_base, const u16* src, int k0) {\n"
+       << "    const u16* sbase = src + (u64)k0 * D;\n"
+       << "    if (k0 + BC <= N) {\n"
+       << "      #pragma unroll\n"
+       << "      for (int i = 0; i < CP_ITERS; ++i) {\n"
+       << "        int idx = tid + i * THR;\n"
+       << "        if (idx < CP_ELEMS) {\n"
+       << "          int r = idx / D8, d8 = idx & (D8 - 1);\n"
+       << "          u32 dst = dst_base + (u32)(r * ROW_BYTES + ((d8 ^ (r & SWZ_MASK)) << 4));\n"
+       << "          cp_async_16_u32(dst, sbase + (u64)r * D + d8 * 8);\n"
+       << "        }\n"
+       << "      }\n"
+       << "    } else {\n"
+       << "      #pragma unroll\n"
+       << "      for (int i = 0; i < CP_ITERS; ++i) {\n"
+       << "        int idx = tid + i * THR;\n"
+       << "        if (idx < CP_ELEMS) {\n"
+       << "          int r = idx / D8, d8 = idx & (D8 - 1);\n"
+       << "          u32 dst = dst_base + (u32)(r * ROW_BYTES + ((d8 ^ (r & SWZ_MASK)) << 4));\n"
+       << "          cp_async_16_pred_u32(dst, sbase + (u64)r * D + d8 * 8, (k0 + r) < N);\n"
+       << "        }\n"
+       << "      }\n"
+       << "    }\n"
+       << "  };\n\n";
+
+    os << "  int max_k = CAUSAL ? ((q_tile + BR < N) ? (q_tile + BR) : N) : N;\n"
+       << "  int warp_q0 = q_tile + wid * (WM_T * 16);\n"
+       << "  int warp_q1 = warp_q0 + WM_T * 16;\n"
+       << "  int n_kv = (max_k + BC - 1) / BC;\n\n";
+
+    // ---- Pipeline Prologue ----
+    if (kv_mode == 2) {
+        os << "  if (n_kv > 0) {\n"
+           << "    cp_load_kv(smK_u32, Kh, 0); cp_async_commit();\n"
+           << "    cp_async_wait<0>(); __syncthreads();\n"
+           << "  }\n";
+    } else if (kv_mode == 3) {
+        os << "  if (n_kv > 0) {\n"
+           << "    cp_load_kv(smK_u32, Kh, 0); cp_load_kv(smV_u32, Vh, 0); cp_async_commit();\n"
+           << "    cp_async_wait<0>(); __syncthreads();\n"
+           << "  }\n";
+    } else if (kv_mode == 4) {
+        os << "  if (n_kv > 0) {\n"
+           << "    cp_load_kv(smK_u32, Kh, 0); cp_async_commit();\n"
+           << "    cp_load_kv(smV_u32, Vh, 0); cp_async_commit();\n"
+           << "    cp_async_wait<1>(); __syncthreads();\n"
+           << "  }\n";
+    }
+
+    // ---- Main KV Loop ----
+    os << "\n  " << kv_unroll << "\n"
+       << "  for (int k_st = 0; k_st < n_kv; ++k_st) {\n"
+       << "    int k0 = k_st * BC;\n"
+       << "    u32 k_cb_u32 = smK_u32 + (u32)(((KV_MODE >= 2) ? (k_st & 1) : 0) * SLAB_BYTES);\n"
+       << "    u32 k_nb_u32 = smK_u32 + (u32)(((KV_MODE >= 2) ? ((k_st & 1) ^ 1) : 0) * SLAB_BYTES);\n"
+       << "    u32 v_cb_u32 = smV_u32 + (u32)(((KV_MODE >= 3) ? (k_st & 1) : 0) * SLAB_BYTES);\n"
+       << "    u32 v_nb_u32 = smV_u32 + (u32)(((KV_MODE >= 3) ? ((k_st & 1) ^ 1) : 0) * SLAB_BYTES);\n"
+       << "    (void)k_nb_u32; (void)v_nb_u32;\n"
+       << "    bool warp_active = !CAUSAL || (k0 < warp_q1);\n\n";
+
+    if (kv_mode == 0) {
+        os << "    cp_load_kv(smK_u32, Kh, k0); cp_async_commit(); cp_async_wait<0>(); __syncthreads();\n";
+    } else if (kv_mode == 1) {
+        os << "    cp_load_kv(smK_u32, Kh, k0); cp_load_kv(smV_u32, Vh, k0); cp_async_commit(); cp_async_wait<0>(); __syncthreads();\n";
+    } else if (kv_mode == 2) {
+        os << "    cp_load_kv(smV_u32, Vh, k0); cp_async_commit();\n";
+    } else if (kv_mode == 3) {
+        os << "    if (k_st + 1 < n_kv) {\n"
+           << "      cp_load_kv(k_nb_u32, Kh, (k_st + 1) * BC);\n"
+           << "      cp_load_kv(v_nb_u32, Vh, (k_st + 1) * BC);\n"
+           << "      cp_async_commit();\n"
+           << "    }\n";
+    }
+
+    // ---- GEMM 1: S[WM_T][WN8][4] = Q @ K^T (Streaming 4-8 reg ldmatrix OR bulk!) ----
+    os << "\n    float S[WM_T][WN8][4];\n"
+       << "    if (warp_active) {\n"
+       << "    #pragma unroll\n"
+       << "    for (int tm = 0; tm < WM_T; ++tm)\n"
+       << "      #pragma unroll\n"
+       << "      for (int tn = 0; tn < WN8; ++tn)\n"
+       << "        #pragma unroll\n"
+       << "        for (int e = 0; e < 4; ++e) S[tm][tn][e] = 0.0f;\n\n";
+
+    const char *qa_expr = g.q_in_reg ? "fQ[tm][d16]" : "fA[tm]";
+
+    os << "    " << g1_unroll << "\n"
+       << "    for (int d16 = 0; d16 < D16; ++d16) {\n";
+
+    if (g.q_in_reg == 0) {
+        os << "      u32 fA[WM_T][4];\n"
+           << "      u32 q_col_b = (u32)(((d16 * 2 + q_col_bit) ^ ldm_sw) << 4);\n"
+           << "      #pragma unroll\n"
+           << "      for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "        ldmatrix_x4_u32(fA[tm], smQ_u32 + (u32)(q_row_base_b + tm * 16 * ROW_BYTES) + q_col_b);\n"
+           << "      }\n";
+    }
+
+    os << "      u32 k_col_b = (u32)(((d16 * 2 + k_col_bit) ^ ldm_sw) << 4);\n";
+
+    if (ord == 2) {
+        // Bulk K prefetch (loads all WN8 tiles into registers before MMA)
+        os << "      u32 fB[WN8][2];\n";
+        if (ldm_x2 == 0) {
+            os << "      #pragma unroll\n"
+               << "      for (int tn16 = 0; tn16 < WN16; ++tn16) {\n"
+               << "        u32 kv4[4];\n"
+               << "        ldmatrix_x4_u32(kv4, k_cb_u32 + (u32)(tn16 * 16 * ROW_BYTES + k_row_lane_b) + k_col_b);\n"
+               << "        fB[2 * tn16 + 0][0] = kv4[0]; fB[2 * tn16 + 0][1] = kv4[1];\n"
+               << "        fB[2 * tn16 + 1][0] = kv4[2]; fB[2 * tn16 + 1][1] = kv4[3];\n"
+               << "      }\n";
+        } else {
+            os << "      #pragma unroll\n"
+               << "      for (int tn = 0; tn < WN8; ++tn) {\n"
+               << "        ldmatrix_x2_u32(fB[tn], k_cb_u32 + (u32)(tn * 8 * ROW_BYTES + k_row_x2_b) + k_col_b);\n"
+               << "      }\n";
+        }
+        os << "      #pragma unroll\n"
+           << "      for (int tm = 0; tm < WM_T; ++tm)\n"
+           << "        #pragma unroll\n"
+           << "        for (int tn = 0; tn < WN8; ++tn)\n"
+           << "          mma_m16n8k16_f32(S[tm][tn], " << qa_expr << ", fB[tn][0], fB[tn][1]);\n";
+    } else if (g.gemm1_dbuf && ldm_x2 == 0) {
+        // Streaming 2-slot software-pipelined ldmatrix.x4 (ONLY 8 regs total!)
+        os << "      u32 kv[2][4];\n"
+           << "      ldmatrix_x4_u32(kv[0], k_cb_u32 + (u32)k_row_lane_b + k_col_b);\n"
+           << "      #pragma unroll\n"
+           << "      for (int tn16 = 0; tn16 < WN16; ++tn16) {\n"
+           << "        int fc = tn16 & 1, fn = fc ^ 1;\n"
+           << "        if (tn16 + 1 < WN16) {\n"
+           << "          ldmatrix_x4_u32(kv[fn], k_cb_u32 + (u32)((tn16 + 1) * 16 * ROW_BYTES + k_row_lane_b) + k_col_b);\n"
+           << "        }\n"
+           << "        #pragma unroll\n"
+           << "        for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "          mma_m16n8k16_f32(S[tm][2 * tn16 + 0], " << qa_expr << ", kv[fc][0], kv[fc][1]);\n"
+           << "          mma_m16n8k16_f32(S[tm][2 * tn16 + 1], " << qa_expr << ", kv[fc][2], kv[fc][3]);\n"
+           << "        }\n"
+           << "      }\n";
+    } else if (ldm_x2 == 0) {
+        // Streaming 1-slot ldmatrix.x4 (ONLY 4 regs total!)
+        os << "      #pragma unroll\n"
+           << "      for (int tn16 = 0; tn16 < WN16; ++tn16) {\n"
+           << "        int t_idx = " << (ord == 1 ? "((d16 & 1) ? (WN16 - 1 - tn16) : tn16)" : "tn16") << ";\n"
+           << "        u32 kv4[4];\n"
+           << "        ldmatrix_x4_u32(kv4, k_cb_u32 + (u32)(t_idx * 16 * ROW_BYTES + k_row_lane_b) + k_col_b);\n"
+           << "        #pragma unroll\n"
+           << "        for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "          mma_m16n8k16_f32(S[tm][2 * t_idx + 0], " << qa_expr << ", kv4[0], kv4[1]);\n"
+           << "          mma_m16n8k16_f32(S[tm][2 * t_idx + 1], " << qa_expr << ", kv4[2], kv4[3]);\n"
+           << "        }\n"
+           << "      }\n";
+    } else {
+        // Streaming ldmatrix.x2 (ONLY 2 regs total!)
+        os << "      #pragma unroll\n"
+           << "      for (int tn = 0; tn < WN8; ++tn) {\n"
+           << "        u32 kv2[2];\n"
+           << "        ldmatrix_x2_u32(kv2, k_cb_u32 + (u32)(tn * 8 * ROW_BYTES + k_row_x2_b) + k_col_b);\n"
+           << "        #pragma unroll\n"
+           << "        for (int tm = 0; tm < WM_T; ++tm)\n"
+           << "          mma_m16n8k16_f32(S[tm][tn], " << qa_expr << ", kv2[0], kv2[1]);\n"
+           << "      }\n";
+    }
+    os << "    }\n    }\n\n";
+
+    // ---- 2-Shuffle In-Register Online Softmax (0 SMEM, 0 S->P shuffle, in-place S->fP aliasing!) ----
+    os << "    auto do_exp = [](float x) -> float {\n"
+       << "      if (EXP_MODE == 0) return fast_ex2_ptx(x);\n"
+       << "      if (EXP_MODE == 1) return exp2f(x);\n"
+       << "      return expf(x);\n"
+       << "    };\n"
+       << "    bool need_mask = (k0 + BC > N) || (CAUSAL && (!CAUSAL_FAST || (k0 + BC > warp_q0)));\n";
+
+    os << "    if (warp_active) {\n"
+       << "    #pragma unroll\n"
+       << "    for (int tm = 0; tm < WM_T; ++tm) {\n"
+       << "      int gr0 = q_tile + wid * (WM_T * 16) + tm * 16 + grp;\n"
+       << "      int gr1 = gr0 + 8;\n"
+       << "      float rmax0 = -1e30f, rmax1 = -1e30f;\n"
+       << "      if (need_mask) {\n"
+       << "        int lim0 = CAUSAL ? ((gr0 + 1 < N) ? (gr0 + 1) : N) : N;\n"
+       << "        int lim1 = CAUSAL ? ((gr1 + 1 < N) ? (gr1 + 1) : N) : N;\n"
+       << "        #pragma unroll\n"
+       << "        for (int tn = 0; tn < WN8; ++tn) {\n"
+       << "          int c0 = k0 + tn * 8 + 2 * sub;\n"
+       << "          if (c0     >= lim0) S[tm][tn][0] = -1e30f;\n"
+       << "          if (c0 + 1 >= lim0) S[tm][tn][1] = -1e30f;\n"
+       << "          if (c0     >= lim1) S[tm][tn][2] = -1e30f;\n"
+       << "          if (c0 + 1 >= lim1) S[tm][tn][3] = -1e30f;\n"
+       << "        }\n"
+       << "      }\n"
+       << "      #pragma unroll\n"
+       << "      for (int tn = 0; tn < WN8; ++tn) {\n"
+       << "        rmax0 = fmaxf(rmax0, fmaxf(S[tm][tn][0], S[tm][tn][1]));\n"
+       << "        rmax1 = fmaxf(rmax1, fmaxf(S[tm][tn][2], S[tm][tn][3]));\n"
+       << "      }\n"
+       << "      rmax0 = fmaxf(rmax0, __shfl_xor_sync(0xFFFFFFFFu, rmax0, 1));\n"
+       << "      rmax0 = fmaxf(rmax0, __shfl_xor_sync(0xFFFFFFFFu, rmax0, 2));\n"
+       << "      rmax1 = fmaxf(rmax1, __shfl_xor_sync(0xFFFFFFFFu, rmax1, 1));\n"
+       << "      rmax1 = fmaxf(rmax1, __shfl_xor_sync(0xFFFFFFFFu, rmax1, 2));\n\n"
+       << "      float m_new0 = fmaxf(m_r0[tm], rmax0);\n"
+       << "      float m_new1 = fmaxf(m_r1[tm], rmax1);\n"
+       << "      float alpha0 = (m_r0[tm] > -1e20f) ? do_exp(PRESCALE_Q ? (m_r0[tm] - m_new0) : ((m_r0[tm] - m_new0) * s_mult)) : 0.0f;\n"
+       << "      float alpha1 = (m_r1[tm] > -1e20f) ? do_exp(PRESCALE_Q ? (m_r1[tm] - m_new1) : ((m_r1[tm] - m_new1) * s_mult)) : 0.0f;\n";
+
+    if (lz_mode == 2) {
+        os << "      if (k_st > 0) {\n"
+           << "        if (m_new0 > m_r0[tm]) {\n"
+           << "          #pragma unroll\n"
+           << "          for (int dn = 0; dn < D8; ++dn) { o_acc[tm][dn][0] *= alpha0; o_acc[tm][dn][1] *= alpha0; }\n"
+           << "        }\n"
+           << "        if (m_new1 > m_r1[tm]) {\n"
+           << "          #pragma unroll\n"
+           << "          for (int dn = 0; dn < D8; ++dn) { o_acc[tm][dn][2] *= alpha1; o_acc[tm][dn][3] *= alpha1; }\n"
+           << "        }\n"
+           << "      }\n";
+    } else {
+        os << "      if (k_st > 0 && (LAZY_RESCALE == 0 || __any_sync(0xFFFFFFFFu, (m_new0 > m_r0[tm]) || (m_new1 > m_r1[tm])))) {\n"
+           << "        #pragma unroll\n"
+           << "        for (int dn = 0; dn < D8; ++dn) {\n"
+           << "          o_acc[tm][dn][0] *= alpha0; o_acc[tm][dn][1] *= alpha0;\n"
+           << "          o_acc[tm][dn][2] *= alpha1; o_acc[tm][dn][3] *= alpha1;\n"
+           << "        }\n"
+           << "      }\n";
+    }
+
+    os << "\n      float neg_m0 = PRESCALE_Q ? -m_new0 : (-m_new0 * s_mult);\n"
+       << "      float neg_m1 = PRESCALE_Q ? -m_new1 : (-m_new1 * s_mult);\n"
+       << "      float rsum0 = 0.0f, rsum1 = 0.0f;\n"
+       << "      if (!need_mask) {\n"
+       << "        #pragma unroll\n"
+       << "        for (int k16 = 0; k16 < WN16; ++k16) {\n"
+       << "          int t0 = 2 * k16, t1 = t0 + 1;\n"
+       << "          float p00 = do_exp(PRESCALE_Q ? (S[tm][t0][0] + neg_m0) : fmaf(S[tm][t0][0], s_mult, neg_m0));\n"
+       << "          float p01 = do_exp(PRESCALE_Q ? (S[tm][t0][1] + neg_m0) : fmaf(S[tm][t0][1], s_mult, neg_m0));\n"
+       << "          float p02 = do_exp(PRESCALE_Q ? (S[tm][t0][2] + neg_m1) : fmaf(S[tm][t0][2], s_mult, neg_m1));\n"
+       << "          float p03 = do_exp(PRESCALE_Q ? (S[tm][t0][3] + neg_m1) : fmaf(S[tm][t0][3], s_mult, neg_m1));\n"
+       << "          float p10 = do_exp(PRESCALE_Q ? (S[tm][t1][0] + neg_m0) : fmaf(S[tm][t1][0], s_mult, neg_m0));\n"
+       << "          float p11 = do_exp(PRESCALE_Q ? (S[tm][t1][1] + neg_m0) : fmaf(S[tm][t1][1], s_mult, neg_m0));\n"
+       << "          float p12 = do_exp(PRESCALE_Q ? (S[tm][t1][2] + neg_m1) : fmaf(S[tm][t1][2], s_mult, neg_m1));\n"
+       << "          float p13 = do_exp(PRESCALE_Q ? (S[tm][t1][3] + neg_m1) : fmaf(S[tm][t1][3], s_mult, neg_m1));\n"
+       << "          rsum0 += (p00 + p01) + (p10 + p11); rsum1 += (p02 + p03) + (p12 + p13);\n"
+       << (p_on_fly == 0
+           ? "          S[tm][t0][0] = __uint_as_float(pack_f2_to_h2(p00, p01));\n"
+             "          S[tm][t0][1] = __uint_as_float(pack_f2_to_h2(p02, p03));\n"
+             "          S[tm][t0][2] = __uint_as_float(pack_f2_to_h2(p10, p11));\n"
+             "          S[tm][t0][3] = __uint_as_float(pack_f2_to_h2(p12, p13));\n"
+           : "          S[tm][t0][0] = p00; S[tm][t0][1] = p01; S[tm][t0][2] = p02; S[tm][t0][3] = p03;\n"
+             "          S[tm][t1][0] = p10; S[tm][t1][1] = p11; S[tm][t1][2] = p12; S[tm][t1][3] = p13;\n")
+       << "        }\n"
+       << "      } else {\n"
+       << "        #pragma unroll\n"
+       << "        for (int k16 = 0; k16 < WN16; ++k16) {\n"
+       << "          int t0 = 2 * k16, t1 = t0 + 1;\n"
+       << "          float p00 = (S[tm][t0][0] > -1e20f) ? do_exp(PRESCALE_Q ? (S[tm][t0][0] + neg_m0) : fmaf(S[tm][t0][0], s_mult, neg_m0)) : 0.0f;\n"
+       << "          float p01 = (S[tm][t0][1] > -1e20f) ? do_exp(PRESCALE_Q ? (S[tm][t0][1] + neg_m0) : fmaf(S[tm][t0][1], s_mult, neg_m0)) : 0.0f;\n"
+       << "          float p02 = (S[tm][t0][2] > -1e20f) ? do_exp(PRESCALE_Q ? (S[tm][t0][2] + neg_m1) : fmaf(S[tm][t0][2], s_mult, neg_m1)) : 0.0f;\n"
+       << "          float p03 = (S[tm][t0][3] > -1e20f) ? do_exp(PRESCALE_Q ? (S[tm][t0][3] + neg_m1) : fmaf(S[tm][t0][3], s_mult, neg_m1)) : 0.0f;\n"
+       << "          float p10 = (S[tm][t1][0] > -1e20f) ? do_exp(PRESCALE_Q ? (S[tm][t1][0] + neg_m0) : fmaf(S[tm][t1][0], s_mult, neg_m0)) : 0.0f;\n"
+       << "          float p11 = (S[tm][t1][1] > -1e20f) ? do_exp(PRESCALE_Q ? (S[tm][t1][1] + neg_m0) : fmaf(S[tm][t1][1], s_mult, neg_m0)) : 0.0f;\n"
+       << "          float p12 = (S[tm][t1][2] > -1e20f) ? do_exp(PRESCALE_Q ? (S[tm][t1][2] + neg_m1) : fmaf(S[tm][t1][2], s_mult, neg_m1)) : 0.0f;\n"
+       << "          float p13 = (S[tm][t1][3] > -1e20f) ? do_exp(PRESCALE_Q ? (S[tm][t1][3] + neg_m1) : fmaf(S[tm][t1][3], s_mult, neg_m1)) : 0.0f;\n"
+       << "          rsum0 += (p00 + p01) + (p10 + p11); rsum1 += (p02 + p03) + (p12 + p13);\n"
+       << (p_on_fly == 0
+           ? "          S[tm][t0][0] = __uint_as_float(pack_f2_to_h2(p00, p01));\n"
+             "          S[tm][t0][1] = __uint_as_float(pack_f2_to_h2(p02, p03));\n"
+             "          S[tm][t0][2] = __uint_as_float(pack_f2_to_h2(p10, p11));\n"
+             "          S[tm][t0][3] = __uint_as_float(pack_f2_to_h2(p12, p13));\n"
+           : "          S[tm][t0][0] = p00; S[tm][t0][1] = p01; S[tm][t0][2] = p02; S[tm][t0][3] = p03;\n"
+             "          S[tm][t1][0] = p10; S[tm][t1][1] = p11; S[tm][t1][2] = p12; S[tm][t1][3] = p13;\n")
+       << "        }\n"
+       << "      }\n"
+       << "      rsum0 += __shfl_xor_sync(0xFFFFFFFFu, rsum0, 1);\n"
+       << "      rsum0 += __shfl_xor_sync(0xFFFFFFFFu, rsum0, 2);\n"
+       << "      rsum1 += __shfl_xor_sync(0xFFFFFFFFu, rsum1, 1);\n"
+       << "      rsum1 += __shfl_xor_sync(0xFFFFFFFFu, rsum1, 2);\n"
+       << "      l_r0[tm] = l_r0[tm] * alpha0 + rsum0;\n"
+       << "      l_r1[tm] = l_r1[tm] * alpha1 + rsum1;\n"
+       << "      m_r0[tm] = m_new0; m_r1[tm] = m_new1;\n"
+       << "    }\n"
+       << "    }\n\n";
+
+    // ---- Mid-loop async sync / prefetch between GEMM 1 and GEMM 2 ----
+    if (kv_mode == 0) {
+        os << "    __syncthreads();\n"
+           << "    cp_load_kv(smV_u32, Vh, k0); cp_async_commit(); cp_async_wait<0>(); __syncthreads();\n";
+    } else if (kv_mode == 2) {
+        os << "    cp_async_wait<0>(); __syncthreads();\n"
+           << "    if (k_st + 1 < n_kv) { cp_load_kv(k_nb_u32, Kh, (k_st + 1) * BC); cp_async_commit(); }\n";
+    } else if (kv_mode == 4) {
+        os << "    if (k_st + 1 < n_kv) {\n"
+           << "      cp_load_kv(k_nb_u32, Kh, (k_st + 1) * BC); cp_async_commit();\n"
+           << "      cp_async_wait<1>();\n"
+           << "    } else {\n"
+           << "      cp_async_wait<0>();\n"
+           << "    }\n"
+           << "    __syncthreads();\n";
+    }
+
+    // ---- GEMM 2: O[WM_T][D8][4] += P @ V (Streaming 4-8 reg ldmatrix.x4.trans!) ----
+    os << "\n    if (warp_active) {\n"
+       << "      #pragma unroll\n"
+       << "      for (int k16 = 0; k16 < WN16; ++k16) {\n"
+       << "        u32 v_row_u32 = v_cb_u32 + (u32)(k16 * 16 * ROW_BYTES + v_row_lane_b);\n";
+
+    const char *fp_expr = "fPk[tm]";
+    if (p_on_fly == 0) {
+        os << "        u32 fPk[WM_T][4];\n"
+           << "        #pragma unroll\n"
+           << "        for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "          int t0 = 2 * k16;\n"
+           << "          fPk[tm][0] = __float_as_uint(S[tm][t0][0]);\n"
+           << "          fPk[tm][1] = __float_as_uint(S[tm][t0][1]);\n"
+           << "          fPk[tm][2] = __float_as_uint(S[tm][t0][2]);\n"
+           << "          fPk[tm][3] = __float_as_uint(S[tm][t0][3]);\n"
+           << "        }\n";
+    } else {
+        os << "        u32 fPk[WM_T][4];\n"
+           << "        #pragma unroll\n"
+           << "        for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "          int t0 = 2 * k16, t1 = t0 + 1;\n"
+           << "          fPk[tm][0] = pack_f2_to_h2(S[tm][t0][0], S[tm][t0][1]);\n"
+           << "          fPk[tm][1] = pack_f2_to_h2(S[tm][t0][2], S[tm][t0][3]);\n"
+           << "          fPk[tm][2] = pack_f2_to_h2(S[tm][t1][0], S[tm][t1][1]);\n"
+           << "          fPk[tm][3] = pack_f2_to_h2(S[tm][t1][2], S[tm][t1][3]);\n"
+           << "        }\n";
+    }
+
+    if (ord == 2) {
+        // Bulk V prefetch
+        os << "        u32 fV[D8][2];\n"
+           << "        #pragma unroll\n"
+           << "        for (int d16 = 0; d16 < D16; ++d16) {\n"
+           << "          u32 vv4[4];\n"
+           << "          ldmatrix_x4_trans_u32(vv4, v_row_u32 + (u32)(((d16 * 2 + v_col_bit) ^ ldm_sw) << 4));\n"
+           << "          fV[2 * d16 + 0][0] = vv4[0]; fV[2 * d16 + 0][1] = vv4[1];\n"
+           << "          fV[2 * d16 + 1][0] = vv4[2]; fV[2 * d16 + 1][1] = vv4[3];\n"
+           << "        }\n"
+           << "        #pragma unroll\n"
+           << "        for (int tm = 0; tm < WM_T; ++tm)\n"
+           << "          #pragma unroll\n"
+           << "          for (int dn = 0; dn < D8; ++dn)\n"
+           << "            mma_m16n8k16_f32(o_acc[tm][dn], " << fp_expr << ", fV[dn][0], fV[dn][1]);\n";
+    } else if (g.gemm2_dbuf) {
+        // Streaming 2-slot software-pipelined ldmatrix.x4.trans (ONLY 8 regs total!)
+        os << "        u32 vv[2][4];\n"
+           << "        ldmatrix_x4_trans_u32(vv[0], v_row_u32 + (u32)((v_col_bit ^ ldm_sw) << 4));\n"
+           << "        #pragma unroll\n"
+           << "        for (int d16 = 0; d16 < D16; ++d16) {\n"
+           << "          int fc = d16 & 1, fn = fc ^ 1;\n"
+           << "          if (d16 + 1 < D16) {\n"
+           << "            ldmatrix_x4_trans_u32(vv[fn], v_row_u32 + (u32)((((d16 + 1) * 2 + v_col_bit) ^ ldm_sw) << 4));\n"
+           << "          }\n"
+           << "          #pragma unroll\n"
+           << "          for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "            mma_m16n8k16_f32(o_acc[tm][2 * d16 + 0], " << fp_expr << ", vv[fc][0], vv[fc][1]);\n"
+           << "            mma_m16n8k16_f32(o_acc[tm][2 * d16 + 1], " << fp_expr << ", vv[fc][2], vv[fc][3]);\n"
+           << "          }\n"
+           << "        }\n";
+    } else {
+        // Streaming 1-slot ldmatrix.x4.trans (ONLY 4 regs total!)
+        os << "        #pragma unroll\n"
+           << "        for (int d16 = 0; d16 < D16; ++d16) {\n"
+           << "          int di = " << (ord == 1 ? "((k16 & 1) ? (D16 - 1 - d16) : d16)" : "d16") << ";\n"
+           << "          u32 vv4[4];\n"
+           << "          ldmatrix_x4_trans_u32(vv4, v_row_u32 + (u32)(((di * 2 + v_col_bit) ^ ldm_sw) << 4));\n"
+           << "          #pragma unroll\n"
+           << "          for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "            mma_m16n8k16_f32(o_acc[tm][2 * di + 0], " << fp_expr << ", vv4[0], vv4[1]);\n"
+           << "            mma_m16n8k16_f32(o_acc[tm][2 * di + 1], " << fp_expr << ", vv4[2], vv4[3]);\n"
+           << "          }\n"
+           << "        }\n";
+    }
+    os << "      }\n"
+       << "    }\n\n";
+
+    // ---- End-of-loop sync / prefetch ----
+    if (kv_mode == 0 || kv_mode == 1) {
+        os << "    __syncthreads();\n";
+    } else if (kv_mode == 2 || kv_mode == 3) {
+        os << "    if (k_st + 1 < n_kv) cp_async_wait<0>();\n"
+           << "    __syncthreads();\n";
+    } else if (kv_mode == 4) {
+        os << "    if (k_st + 1 < n_kv) {\n"
+           << "      cp_load_kv(v_nb_u32, Vh, (k_st + 1) * BC); cp_async_commit();\n"
+           << "      cp_async_wait<1>(); __syncthreads();\n"
+           << "    }\n";
+    }
+
+    os << "  }\n\n";
+
+    // ---- Write-Only FP16 Epilogue ----
+    if (epi_smem == 0) {
+        os << "  #pragma unroll\n"
+           << "  for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "    int gr0 = q_tile + wid * (WM_T * 16) + tm * 16 + grp;\n"
+           << "    int gr1 = gr0 + 8;\n"
+           << "    float inv_l0 = (l_r0[tm] > 0.0f) ? (1.0f / l_r0[tm]) : 0.0f;\n"
+           << "    float inv_l1 = (l_r1[tm] > 0.0f) ? (1.0f / l_r1[tm]) : 0.0f;\n"
+           << "    #pragma unroll\n"
+           << "    for (int dn = 0; dn < D8; ++dn) {\n"
+           << "      int c0 = dn * 8 + 2 * sub;\n"
+           << "      if (gr0 < N) {\n"
+           << "        *reinterpret_cast<u32*>(Oh + (u64)gr0 * D + c0) = pack_f2_to_h2(o_acc[tm][dn][0] * inv_l0, o_acc[tm][dn][1] * inv_l0);\n"
+           << "      }\n"
+           << "      if (gr1 < N) {\n"
+           << "        *reinterpret_cast<u32*>(Oh + (u64)gr1 * D + c0) = pack_f2_to_h2(o_acc[tm][dn][2] * inv_l1, o_acc[tm][dn][3] * inv_l1);\n"
+           << "      }\n"
+           << "    }\n"
+           << "  }\n";
+    } else {
+        os << "  __syncthreads();\n"
+           << "  auto smO = reinterpret_cast<u32 (*)[D / 2]>(smem_raw);\n"
+           << "  #pragma unroll\n"
+           << "  for (int tm = 0; tm < WM_T; ++tm) {\n"
+           << "    int lr0 = wid * (WM_T * 16) + tm * 16 + grp;\n"
+           << "    int lr1 = lr0 + 8;\n"
+           << "    float inv_l0 = (l_r0[tm] > 0.0f) ? (1.0f / l_r0[tm]) : 0.0f;\n"
+           << "    float inv_l1 = (l_r1[tm] > 0.0f) ? (1.0f / l_r1[tm]) : 0.0f;\n"
+           << "    #pragma unroll\n"
+           << "    for (int dn = 0; dn < D8; ++dn) {\n"
+           << "      int c2 = dn * 4 + sub;\n"
+           << "      smO[lr0][c2] = pack_f2_to_h2(o_acc[tm][dn][0] * inv_l0, o_acc[tm][dn][1] * inv_l0);\n"
+           << "      smO[lr1][c2] = pack_f2_to_h2(o_acc[tm][dn][2] * inv_l1, o_acc[tm][dn][3] * inv_l1);\n"
+           << "    }\n"
+           << "  }\n"
+           << "  __syncthreads();\n"
+           << "  auto smO4 = reinterpret_cast<const uint4 (*)[D8]>(smem_raw);\n"
+           << "  for (int idx = tid; idx < BR * D8; idx += THR) {\n"
+           << "    int r = idx / D8, d8 = idx & (D8 - 1);\n"
+           << "    if (q_tile + r < N) {\n"
+           << "      *reinterpret_cast<uint4*>(Oh + (u64)(q_tile + r) * D + d8 * 8) = smO4[r][d8];\n"
+           << "    }\n"
+           << "  }\n";
+    }
+    os << "}\n";
+
+    return os.str();
+}
+
+} // namespace cubean
