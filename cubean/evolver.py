@@ -48,7 +48,8 @@ class ScheduleEval:
     q_vec: List[int]
     source: str                 # "seed" | "exhaustive" | "random" | "dhmc" | "mut" | "xover"
     passed: bool
-    cand_ms: float = float("inf")
+    cand_ms: float = float("inf")          # Geometric mean latency across all bench_shapes
+    shape_ms: Optional[List[float]] = None # Per-shape median latencies (ms)
     regs: int = 0
     spill_bytes: int = 0
     smem_bytes: int = 0
@@ -103,10 +104,11 @@ class _PreparedCampaign:
     default_q: List[int]
     total_space: int
     exhaustive: bool
+    bench_shapes: List[Dict[str, int]]
     hd_al: HostFixtureData
     hd_ir: HostFixtureData
     hd_un: HostFixtureData
-    hd_bn: HostFixtureData
+    hd_bns: List[HostFixtureData]
     cb_initial: _CompiledBatch
 
 
@@ -210,7 +212,7 @@ def _prepare_campaign_on_cpu(
     verify_dims_aligned: Dict[str, int],
     verify_dims_irregular: Dict[str, int],
     verify_dims_unseen: Dict[str, int],
-    bench_dims: Dict[str, int],
+    bench_shapes: Sequence[Dict[str, int]],
     scalar_overrides: Optional[Dict[str, Any]],
     budget: int,
     seed: int,
@@ -233,10 +235,14 @@ def _prepare_campaign_on_cpu(
     for sz in dims_vec:
         total_space *= sz
 
+    b_shapes = [dict(s) for s in bench_shapes]
     hd_al = HostFixtureData(cv0, verify_dims_aligned, scalar_overrides=scalar_overrides, seed=101, skip_oracle=False)
     hd_ir = HostFixtureData(cv0, verify_dims_irregular, scalar_overrides=scalar_overrides, seed=202, skip_oracle=False)
     hd_un = HostFixtureData(cv0, verify_dims_unseen, scalar_overrides=scalar_overrides, seed=404, skip_oracle=False)
-    hd_bn = HostFixtureData(cv0, bench_dims, scalar_overrides=scalar_overrides, seed=303, skip_oracle=True)
+    hd_bns = [
+        HostFixtureData(cv0, sh, scalar_overrides=scalar_overrides, seed=303 + si * 31, skip_oracle=True)
+        for si, sh in enumerate(b_shapes)
+    ]
 
     exhaustive = (total_space <= budget)
     initial_list: List[Tuple[List[int], str]] = [(default_q, "seed")]
@@ -264,8 +270,8 @@ def _prepare_campaign_on_cpu(
     cb_initial = _lower_and_compile_batch(cv0, arch_cc, initial_list, nvrtc_threads)
     return _PreparedCampaign(
         prog=prog, spec_hash=spec_hash, cv0=cv0, dims_vec=dims_vec, default_q=default_q,
-        total_space=total_space, exhaustive=exhaustive,
-        hd_al=hd_al, hd_ir=hd_ir, hd_un=hd_un, hd_bn=hd_bn, cb_initial=cb_initial,
+        total_space=total_space, exhaustive=exhaustive, bench_shapes=b_shapes,
+        hd_al=hd_al, hd_ir=hd_ir, hd_un=hd_un, hd_bns=hd_bns, cb_initial=cb_initial,
     )
 
 
@@ -305,12 +311,12 @@ def _execute_compiled_batch_on_gpu(
     cb: _CompiledBatch,
     fix_al: GpuFixture,
     fix_ir: GpuFixture,
-    fix_bn: GpuFixture,
+    fix_bns: Sequence[GpuFixture],
     screen_iters: int,
     confirm_iters: int,
     cur_best_ms: float,
 ) -> List[Tuple[ScheduleEval, Optional[CompiledVariant], Optional[bytes], str]]:
-    """GPU stage: fat-CUBIN module loads + GPU-side audits + two-stage adaptive >=2.6x L2-flushed timing."""
+    """GPU stage: fat-CUBIN module loads + GPU-side audits + two-stage adaptive multi-shape geomean timing."""
     slot_out: List[Optional[Tuple[ScheduleEval, Optional[CompiledVariant], Optional[bytes], str]]] = [None] * cb.n_total
     stage_names = {1: "CUBIN", 2: "SPILL", 3: "ALIGNED", 4: "IRREGULAR", 5: "BENCH"}
 
@@ -328,17 +334,20 @@ def _execute_compiled_batch_on_gpu(
         cvs = [m[4] for m in grp.members]
         res_list = eval_fat_cubin_group(
             ctx, grp.cubin_bytes, knames, cvs,
-            fix_aligned=fix_al, fix_irregular=fix_ir, fix_bench=fix_bn,
+            fix_aligned=fix_al, fix_irregular=fix_ir, fix_benches=fix_bns,
             tol=fix_al.tol, screen_iters=screen_iters, confirm_iters=confirm_iters,
             cur_best_ms=running_best,
         )
         for (idx, q, tag, kn, cv, _err), res in zip(grp.members, res_list):
             detail = res.detail.decode("utf-8", errors="replace").strip()
+            nb = int(res.n_bench)
+            per_shape = [round(float(res.shape_ms[bi]), 5) for bi in range(nb)] if res.passed else None
             ev = ScheduleEval(
                 q_vec=list(cv.q_vec),
                 source=tag,
                 passed=bool(res.passed),
                 cand_ms=float(res.cand_ms) if res.passed else float("inf"),
+                shape_ms=per_shape,
                 regs=int(res.regs),
                 spill_bytes=int(res.spill_bytes),
                 smem_bytes=int(cv.km.launch.dynamic_smem_bytes),
@@ -370,7 +379,7 @@ def _finalize_and_verify_strict(
     verify_dims_aligned: Dict[str, int],
     verify_dims_irregular: Dict[str, int],
     verify_dims_unseen: Dict[str, int],
-    bench_dims: Dict[str, int],
+    bench_shapes: List[Dict[str, int]],
     seed_ev: ScheduleEval,
     rand_best: ScheduleEval,
     best_ev: ScheduleEval,
@@ -392,6 +401,21 @@ def _finalize_and_verify_strict(
         best_cv = cv_strict
 
     pareto = _compute_pareto(evo_evals)
+    # Extract per-shape regime champions (for optional WorkloadRule regime-routed Pareto bundle export!)
+    regime_champions: List[Dict[str, Any]] = []
+    valid_evs = [e for e in evo_evals if e.passed and e.shape_ms]
+    for si, sh in enumerate(bench_shapes):
+        if not valid_evs:
+            continue
+        best_si = min(valid_evs, key=lambda e: e.shape_ms[si])
+        regime_champions.append({
+            "shape": sh,
+            "best_ms": best_si.shape_ms[si],
+            "q_vec": best_si.q_vec,
+            "schedule_dict": best_si.schedule_dict,
+            "geomean_ms": round(best_si.cand_ms, 5),
+        })
+
     evals_per_sec = total_tier1_evals / max(gpu_wall_s, 1e-6)
     gpu_duty_pct = 100.0 * t_gpu_active / max(gpu_wall_s, 1e-6)
 
@@ -425,11 +449,12 @@ def _finalize_and_verify_strict(
             "aligned": verify_dims_aligned,
             "irregular": verify_dims_irregular,
             "unseen": verify_dims_unseen,
-            "bench": bench_dims,
+            "bench_shapes": bench_shapes,
         },
         "seed": asdict(seed_ev),
         "matched_random_best": asdict(rand_best),
         "evolved_best": asdict(best_ev),
+        "regime_champions": regime_champions,
         "speedup_vs_seed": round(speedup_vs_seed, 4),
         "speedup_vs_matched_random": round(speedup_vs_rand, 4),
         "pareto_front": [asdict(p) for p in pareto[:10]],
@@ -440,7 +465,8 @@ def _finalize_and_verify_strict(
     }
     json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     mode_tag = "EXHAUST" if exhaustive else f"B={budget}"
-    print(f"  [DONE {out_prefix:26s} {mode_tag:7s}] Seed={seed_ev.cand_ms:.4f}ms | Best={best_ev.cand_ms:.4f}ms "
+    nsh_tag = f"{len(bench_shapes)}sh"
+    print(f"  [DONE {out_prefix:26s} {mode_tag:7s} {nsh_tag}] Seed={seed_ev.cand_ms:.4f}ms | Best={best_ev.cand_ms:.4f}ms "
           f"({speedup_vs_seed:.3f}x seed) | strict_v1={best_ev.strict_v1_ok} | "
           f"{total_tier1_evals:4d} evals in {gpu_wall_s:4.2f}s ({evals_per_sec:5.1f} evals/s, GPU duty={gpu_duty_pct:.0f}%)")
     return report
@@ -455,9 +481,10 @@ def evolve_bean_kernel(
     verify_dims_aligned: Dict[str, int],
     verify_dims_irregular: Dict[str, int],
     verify_dims_unseen: Dict[str, int],
-    bench_dims: Dict[str, int],
+    bench_dims: Optional[Dict[str, int]] = None,
+    bench_shapes: Optional[Sequence[Dict[str, int]]] = None,
     scalar_overrides: Optional[Dict[str, Any]] = None,
-    budget: int = 1024,
+    budget: int = 2048,
     bench_iters: int = 25,
     screen_iters: int = 5,
     gpu_id: int = 0,
@@ -473,9 +500,13 @@ def evolve_bean_kernel(
     lean_pool: Optional[ThreadPoolExecutor] = None,
     compile_pool: Optional[Any] = None,
 ) -> Any:
-    """Run fat-CUBIN two-stage adaptive PT-DHMC + MAP-Elites evolution on ANY `.bean`/`.gbean` spec."""
+    """Run fat-CUBIN multi-shape geomean PT-DHMC + MAP-Elites evolution on ANY `.bean`/`.gbean` spec."""
     if load_worker_lib() is None:
         raise RuntimeError("Missing build/libcubean_evo_worker.so — run `make build/libcubean_evo_worker.so`.")
+
+    eff_shapes = list(bench_shapes) if bench_shapes else ([bench_dims] if bench_dims else [])
+    if not eff_shapes:
+        raise ValueError("Must supply either `bench_shapes` or `bench_dims`.")
 
     eff_threads = nvrtc_threads if nvrtc_threads is not None else max(4, min((os.cpu_count() or 8) // 2, 16))
     owns_ctx = persistent_ctx is None
@@ -484,7 +515,7 @@ def evolve_bean_kernel(
     prep = prepared if prepared is not None else _prepare_campaign_on_cpu(
         spec_path, arch_cc=ctx.arch_cc, dtype=dtype, mode_consts=mode_consts,
         verify_dims_aligned=verify_dims_aligned, verify_dims_irregular=verify_dims_irregular,
-        verify_dims_unseen=verify_dims_unseen, bench_dims=bench_dims,
+        verify_dims_unseen=verify_dims_unseen, bench_shapes=eff_shapes,
         scalar_overrides=scalar_overrides, budget=budget, seed=seed,
         optimize=optimize, verify_strict=verify_strict, allow_fast_math=allow_fast_math,
         nvrtc_threads=eff_threads, run_random_baseline=run_random_baseline,
@@ -500,7 +531,7 @@ def evolve_bean_kernel(
     fix_al = GpuFixture(ctx, None, host_data=prep.hd_al)
     fix_ir = GpuFixture(ctx, None, host_data=prep.hd_ir)
     fix_un = GpuFixture(ctx, None, host_data=prep.hd_un)
-    fix_bn = GpuFixture(ctx, None, host_data=prep.hd_bn)
+    fix_bns = [GpuFixture(ctx, None, host_data=hd) for hd in prep.hd_bns]
 
     t_gpu_active = 0.0
     total_tier1_evals = 0
@@ -509,7 +540,7 @@ def evolve_bean_kernel(
         # 1. Execute prefetched initial batch (exhaustive ALL configs if total_space<=budget, else Seed + Matched-Random)
         tg0 = time.perf_counter()
         res_init = _execute_compiled_batch_on_gpu(
-            ctx, prep.cb_initial, fix_al, fix_ir, fix_bn, eff_screen, bench_iters, float("inf"),
+            ctx, prep.cb_initial, fix_al, fix_ir, fix_bns, eff_screen, bench_iters, float("inf"),
         )
         t_gpu_active += time.perf_counter() - tg0
         total_tier1_evals += len(res_init)
@@ -666,7 +697,7 @@ def evolve_bean_kernel(
 
                     tg0 = time.perf_counter()
                     batch_res = _execute_compiled_batch_on_gpu(
-                        ctx, cb, fix_al, fix_ir, fix_bn, eff_screen, bench_iters, best_ev.cand_ms,
+                        ctx, cb, fix_al, fix_ir, fix_bns, eff_screen, bench_iters, best_ev.cand_ms,
                     )
                     t_gpu_active += time.perf_counter() - tg0
                     total_tier1_evals += len(batch_res)
@@ -682,7 +713,7 @@ def evolve_bean_kernel(
             tg0 = time.perf_counter()
             res_un = eval_fat_cubin_group(
                 ctx, best_cubin, [best_kname], [best_cv],
-                fix_aligned=fix_un, fix_irregular=None, fix_bench=None,
+                fix_aligned=fix_un, fix_irregular=None, fix_benches=(),
                 tol=fix_un.tol, screen_iters=0, confirm_iters=0, cur_best_ms=float("inf"),
             )[0]
             t_gpu_active += time.perf_counter() - tg0
@@ -694,7 +725,8 @@ def evolve_bean_kernel(
         fix_al.close()
         fix_ir.close()
         fix_un.close()
-        fix_bn.close()
+        for fb in fix_bns:
+            fb.close()
         if owns_ctx:
             ctx.close()
 
@@ -704,7 +736,7 @@ def evolve_bean_kernel(
         dtype=dtype, mode_consts=mode_consts, n_coords=n_coords, total_space=prep.total_space,
         budget=budget, exhaustive=prep.exhaustive,
         verify_dims_aligned=verify_dims_aligned, verify_dims_irregular=verify_dims_irregular,
-        verify_dims_unseen=verify_dims_unseen, bench_dims=bench_dims,
+        verify_dims_unseen=verify_dims_unseen, bench_shapes=prep.bench_shapes,
         seed_ev=seed_ev, rand_best=rand_best, best_ev=best_ev, best_cv=best_cv,
         evo_evals=evo_evals, total_tier1_evals=total_tier1_evals,
         gpu_wall_s=gpu_wall_s, t_gpu_active=t_gpu_active, optimize=optimize,
@@ -745,6 +777,7 @@ def evolve_campaigns_multi_gpu(
             for idx, raw_c in enumerate(campaigns):
                 c = dict(raw_c)
                 sp = Path(c["spec_path"])
+                b_sh = c.get("bench_shapes") or ([c["bench_dims"]] if "bench_dims" in c else [])
                 fut = compile_proc_pool.submit(
                     _prepare_campaign_on_cpu,
                     sp,
@@ -754,9 +787,9 @@ def evolve_campaigns_multi_gpu(
                     verify_dims_aligned=c["verify_dims_aligned"],
                     verify_dims_irregular=c["verify_dims_irregular"],
                     verify_dims_unseen=c["verify_dims_unseen"],
-                    bench_dims=c["bench_dims"],
+                    bench_shapes=b_sh,
                     scalar_overrides=c.get("scalar_overrides"),
-                    budget=c.get("budget", 1024),
+                    budget=c.get("budget", 2048),
                     seed=c.get("seed", 20261220),
                     optimize=c.get("optimize", True),
                     verify_strict=c.get("verify_strict", True),

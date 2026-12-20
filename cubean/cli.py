@@ -110,6 +110,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_evolve(args: argparse.Namespace) -> int:
     spec_path = Path(args.spec).resolve()
+    bench_shapes = [_parse_kv_ints(part) for part in args.bench.split(";") if part.strip()]
     rep = evolve_bean_kernel(
         spec_path,
         args.out_prefix,
@@ -118,7 +119,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
         verify_dims_aligned=_parse_kv_ints(args.aligned),
         verify_dims_irregular=_parse_kv_ints(args.irregular),
         verify_dims_unseen=_parse_kv_ints(args.unseen),
-        bench_dims=_parse_kv_ints(args.bench),
+        bench_shapes=bench_shapes,
         scalar_overrides=_parse_kv_scalars(args.scalars) if args.scalars else None,
         budget=args.budget,
         bench_iters=args.iters,
@@ -173,11 +174,11 @@ def main(argv=None) -> int:
     sp_e.add_argument("--aligned", required=True)
     sp_e.add_argument("--irregular", required=True)
     sp_e.add_argument("--unseen", required=True)
-    sp_e.add_argument("--bench", required=True)
+    sp_e.add_argument("--bench", required=True, help="Single or semicolon-separated multi-shape list, e.g. 'R=32,D=768;R=4096,D=4096;R=2048,D=8192'")
     sp_e.add_argument("--scalars", default="")
     sp_e.add_argument("--mode-consts", default="")
     sp_e.add_argument("--dtype", default="")
-    sp_e.add_argument("--budget", type=int, default=20)
+    sp_e.add_argument("--budget", type=int, default=2048)
     sp_e.add_argument("--iters", type=int, default=25)
     sp_e.add_argument("--gpu", type=int, default=0)
     sp_e.add_argument("--seed", type=int, default=20261220)

@@ -34,6 +34,8 @@ struct EvoArgSpec {
     int ival;
 };
 
+static constexpr int kMaxBenchShapes = 8;
+
 struct EvoResult {
     int passed;
     int fail_stage; // 0=ok, 1=jit, 2=spill, 3=aligned, 4=irregular, 5=bench
@@ -41,7 +43,9 @@ struct EvoResult {
     int spill_bytes;
     float max_err_aligned;
     float max_err_irregular;
-    float cand_ms;
+    float cand_ms; // Geometric mean across all n_bench shapes!
+    int n_bench;
+    float shape_ms[kMaxBenchShapes]; // Per-shape median latency (ms)
     char detail[128];
 };
 
@@ -641,30 +645,36 @@ static float run_l2_flushed_iters(
     return times[times.size() / 2];
 }
 
-// Fat-CUBIN multi-kernel evaluator: loads ONE CUBIN module containing `n_kernels` schedules,
-// audits every kernel independently (0-spill + 16KB canary + Poison-NaN + aligned/irregular GPU oracle),
-// and runs two-stage adaptive >= 2.6x L2-flushed timing (screen_iters -> auto-confirm_iters if near best!).
+// Fat-CUBIN multi-kernel, multi-shape evaluator:
+// Loads ONE CUBIN module containing `n_kernels` schedules, audits each kernel (0-spill + 16KB canary
+// + Poison-NaN + aligned/irregular GPU oracle), and runs two-stage adaptive >=2.6x L2-flushed timing
+// across `n_bench` diverse shapes (optimizing geometric mean + recording per-shape latency!).
 void evo_eval_fat_cubin(
     void *vctx,
     const char *cubin,
     int n_kernels,
     const char **knames,
     const int *smem_arr,
-    const int *bdims_arr,  // [n_kernels * 3]
+    const int *bdims_arr,               // [n_kernels * 3]
     void *vfix_al, const int *g_al_arr, // [n_kernels * 3]
     void *vfix_ir, const int *g_ir_arr, // [n_kernels * 3]
-    void *vfix_bn, const int *g_bn_arr, // [n_kernels * 3]
+    int n_bench,
+    void **vfix_bn_arr,                 // [n_bench]
+    const int *g_bn_arr,                // [n_bench * n_kernels * 3]
     float tol,
     int screen_iters,
     int confirm_iters,
     float cur_best_ms,
-    EvoResult *outs // [n_kernels]
+    EvoResult *outs                     // [n_kernels]
 ) {
+    int eff_nb = std::min(std::max(0, n_bench), kMaxBenchShapes);
     for (int k = 0; k < n_kernels; ++k) {
         std::memset(&outs[k], 0, sizeof(EvoResult));
         outs[k].max_err_aligned = 1e30f;
         outs[k].max_err_irregular = 1e30f;
         outs[k].cand_ms = 1e30f;
+        outs[k].n_bench = eff_nb;
+        for (int b = 0; b < kMaxBenchShapes; ++b) outs[k].shape_ms[b] = 1e30f;
     }
 
     auto *ctx = reinterpret_cast<EvoCtx *>(vctx);
@@ -683,7 +693,6 @@ void evo_eval_fat_cubin(
     float running_best = cur_best_ms;
     auto *f_al = reinterpret_cast<EvoFixture *>(vfix_al);
     auto *f_ir = reinterpret_cast<EvoFixture *>(vfix_ir);
-    auto *f_bn = reinterpret_cast<EvoFixture *>(vfix_bn);
 
     for (int k = 0; k < n_kernels; ++k) {
         EvoResult *out = &outs[k];
@@ -736,30 +745,49 @@ void evo_eval_fat_cubin(
             out->max_err_irregular = err;
         }
 
-        if (f_bn && g_bn_arr && screen_iters > 0) {
-            bool ok = false;
-            float ms = run_l2_flushed_iters(
-                ctx, fn, smem, g_bn_arr[k*3+0], g_bn_arr[k*3+1], g_bn_arr[k*3+2],
-                bx, by, bz, f_bn, screen_iters, true, &ok);
-            if (!ok) {
+        if (eff_nb > 0 && vfix_bn_arr && g_bn_arr && screen_iters > 0) {
+            bool all_ok = true;
+            double log_sum = 0.0;
+            for (int b = 0; b < eff_nb; ++b) {
+                auto *fbn = reinterpret_cast<EvoFixture *>(vfix_bn_arr[b]);
+                const int *gb = &g_bn_arr[(b * n_kernels + k) * 3];
+                bool ok = false;
+                float ms = run_l2_flushed_iters(
+                    ctx, fn, smem, gb[0], gb[1], gb[2],
+                    bx, by, bz, fbn, screen_iters, true, &ok);
+                if (!ok) { all_ok = false; break; }
+                out->shape_ms[b] = ms;
+                log_sum += std::log((double)std::max(ms, 1e-6f));
+            }
+            if (!all_ok) {
                 out->fail_stage = 5;
                 set_detail(out, "BENCH_SCREEN_ERR");
                 continue;
             }
-            // Two-stage adaptive confirmation: any candidate within 1.06x of running_best gets full confirm_iters!
-            if (confirm_iters > screen_iters && (!(running_best < 1e20f) || ms <= running_best * 1.06f)) {
-                float ms_c = run_l2_flushed_iters(
-                    ctx, fn, smem, g_bn_arr[k*3+0], g_bn_arr[k*3+1], g_bn_arr[k*3+2],
-                    bx, by, bz, f_bn, confirm_iters, false, &ok);
-                if (!ok) {
+            float gm = (float)std::exp(log_sum / (double)eff_nb);
+            // Two-stage adaptive confirmation across ALL shapes if geomean is near running_best!
+            if (confirm_iters > screen_iters && (!(running_best < 1e20f) || gm <= running_best * 1.06f)) {
+                double c_log_sum = 0.0;
+                for (int b = 0; b < eff_nb; ++b) {
+                    auto *fbn = reinterpret_cast<EvoFixture *>(vfix_bn_arr[b]);
+                    const int *gb = &g_bn_arr[(b * n_kernels + k) * 3];
+                    bool ok = false;
+                    float ms_c = run_l2_flushed_iters(
+                        ctx, fn, smem, gb[0], gb[1], gb[2],
+                        bx, by, bz, fbn, confirm_iters, false, &ok);
+                    if (!ok) { all_ok = false; break; }
+                    out->shape_ms[b] = ms_c;
+                    c_log_sum += std::log((double)std::max(ms_c, 1e-6f));
+                }
+                if (!all_ok) {
                     out->fail_stage = 5;
                     set_detail(out, "BENCH_CONFIRM_ERR");
                     continue;
                 }
-                ms = ms_c;
+                gm = (float)std::exp(c_log_sum / (double)eff_nb);
             }
-            out->cand_ms = ms;
-            if (ms < running_best) running_best = ms;
+            out->cand_ms = gm;
+            if (gm < running_best) running_best = gm;
         } else {
             out->cand_ms = 0.0f;
         }

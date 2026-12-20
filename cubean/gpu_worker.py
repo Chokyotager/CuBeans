@@ -51,6 +51,9 @@ class EvoArgSpec(ct.Structure):
     ]
 
 
+MAX_BENCH_SHAPES = 8
+
+
 class EvoResult(ct.Structure):
     _fields_ = [
         ("passed", ct.c_int),
@@ -60,6 +63,8 @@ class EvoResult(ct.Structure):
         ("max_err_aligned", ct.c_float),
         ("max_err_irregular", ct.c_float),
         ("cand_ms", ct.c_float),
+        ("n_bench", ct.c_int),
+        ("shape_ms", ct.c_float * MAX_BENCH_SHAPES),
         ("detail", ct.c_char * 128),
     ]
 
@@ -109,7 +114,7 @@ def load_worker_lib() -> Optional[ct.CDLL]:
         ct.POINTER(ct.c_int), ct.POINTER(ct.c_int),
         ct.c_void_p, ct.POINTER(ct.c_int),
         ct.c_void_p, ct.POINTER(ct.c_int),
-        ct.c_void_p, ct.POINTER(ct.c_int),
+        ct.c_int, ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_int),
         ct.c_float, ct.c_int, ct.c_int, ct.c_float, ct.POINTER(EvoResult),
     ]
     lib.evo_eval_fat_cubin.restype = None
@@ -360,14 +365,15 @@ def eval_fat_cubin_group(
     *,
     fix_aligned: Optional[GpuFixture],
     fix_irregular: Optional[GpuFixture],
-    fix_bench: Optional[GpuFixture],
+    fix_benches: Sequence[GpuFixture] = (),
     tol: float,
     screen_iters: int,
     confirm_iters: int,
     cur_best_ms: float,
 ) -> List[EvoResult]:
-    """Evaluate `n` schedule kernels packed inside ONE fat CUBIN module (single cuModuleLoadData + 2-stage adaptive timing)."""
+    """Evaluate `n` schedule kernels packed inside ONE fat CUBIN across `len(fix_benches)` diverse shapes (geomean!)."""
     n = len(cvs)
+    nb = min(len(fix_benches), MAX_BENCH_SHAPES)
     c_knames = (ct.c_char_p * n)(*[kn.encode("utf-8") for kn in knames])
     smem_arr = (ct.c_int * n)(*[int(cv.km.launch.dynamic_smem_bytes) for cv in cvs])
     bdims_flat: List[int] = []
@@ -386,7 +392,19 @@ def eval_fat_cubin_group(
 
     g_al = _grids(fix_aligned)
     g_ir = _grids(fix_irregular)
-    g_bn = _grids(fix_bench)
+
+    if nb > 0:
+        bn_handles = (ct.c_void_p * nb)(*[f.handle for f in fix_benches[:nb]])
+        g_bn_flat: List[int] = []
+        for fb in fix_benches[:nb]:
+            for cv in cvs:
+                for ax in range(3):
+                    g_bn_flat.append(_eval_grid_expr(cv.km.launch.grid_expr[ax], fb.dims))
+        g_bn = (ct.c_int * (nb * n * 3))(*g_bn_flat)
+    else:
+        bn_handles = None
+        g_bn = None
+
     outs = (EvoResult * n)()
     ctx.lib.evo_eval_fat_cubin(
         ctx.handle,
@@ -397,7 +415,7 @@ def eval_fat_cubin_group(
         bdims_arr,
         fix_aligned.handle if fix_aligned else None, g_al,
         fix_irregular.handle if fix_irregular else None, g_ir,
-        fix_bench.handle if fix_bench else None, g_bn,
+        nb, bn_handles, g_bn,
         ct.c_float(tol),
         int(screen_iters),
         int(confirm_iters),

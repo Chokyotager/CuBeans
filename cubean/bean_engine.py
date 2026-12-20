@@ -522,7 +522,13 @@ def export_pareto_bundle(
         if dt not in dtypes_seen:
             dtypes_seen.append(dt)
         mc = vs.get("mode_consts") or {}
-        rule = vs.get("rule") or WorkloadRule(dtype=dt, mode_eq=mc, is_default=(not mc))
+        db = vs.get("dim_bounds") or {}
+        rule = vs.get("rule") or WorkloadRule(
+            dtype=dt,
+            mode_eq=mc,
+            dim_bounds=db,
+            is_default=(not mc and not db),
+        )
         pv = build_pareto_variant(
             prog,
             variant_id=vs["variant_id"],
@@ -554,3 +560,65 @@ def export_pareto_bundle(
         "variants": len(p_variants),
         "all_strict_verified": bool(strict_rep.get("all_strict_verified", False)),
     }
+
+
+def export_regime_pareto_bundle(
+    prog: BeanProgram,
+    *,
+    dtype_schedules: Dict[str, Dict[str, Any]],
+    out_cuh: Path,
+    out_py_dir: Optional[Path] = None,
+    require_strict: bool = True,
+) -> Dict[str, Any]:
+    """Export a multi-dtype, regime-routed Pareto `.cuh` + PyTorch bundle with Lean-verified total dispatch.
+
+    `dtype_schedules[dt]` holds:
+      - `"default_q"`: geomean general champion schedule (always emitted as `is_default=True` fallback!)
+      - `"mode_consts"`: optional compile-time mode dict (automatically paired with an unspecialized fallback!)
+      - `"regimes"`: optional list of `{"name": str, "dim_bounds": Dict[str, Tuple[Opt[int], Opt[int]]], "q_vec": List[int]}`
+                     (deduplicated automatically if `q_vec == default_q`!).
+    """
+    variants_spec: List[Dict[str, Any]] = []
+    for dt, cfg in dtype_schedules.items():
+        def_q = cfg.get("default_q")
+        mc = cfg.get("mode_consts") or {}
+        # Always include the geomean general champion as total fallback
+        if mc:
+            variants_spec.append({
+                "variant_id": f"{dt}_mode_default",
+                "dtype": dt,
+                "mode_consts": mc,
+                "schedule_q": def_q,
+                "optimize": True,
+            })
+            variants_spec.append({
+                "variant_id": f"{dt}_generic_fallback",
+                "dtype": dt,
+                "mode_consts": {},
+                "schedule_q": None,
+                "optimize": True,
+            })
+        else:
+            variants_spec.append({
+                "variant_id": f"{dt}_geomean_default",
+                "dtype": dt,
+                "mode_consts": {},
+                "schedule_q": def_q,
+                "optimize": True,
+            })
+        # Add distinct regime-specific variants (e.g., decode vs prefill, small-D vs large-D)
+        for reg in cfg.get("regimes", []):
+            rq = reg.get("q_vec")
+            if rq is None or rq == def_q:
+                continue
+            variants_spec.append({
+                "variant_id": f"{dt}_{reg['name']}",
+                "dtype": dt,
+                "mode_consts": mc,
+                "dim_bounds": reg["dim_bounds"],
+                "schedule_q": rq,
+                "optimize": True,
+            })
+    return export_pareto_bundle(
+        prog, variants_spec, out_cuh, out_py_dir=out_py_dir, require_strict=require_strict,
+    )
