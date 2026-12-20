@@ -1,0 +1,38 @@
+// Generalized 4D GQA FlexAttention Backward dV (per query head; reduce via gqa_grad_reduce for H_kv < H)
+// Recomputes attention weights P = exp(S - LSE) with softcap, ALiBi, causal, sliding-window,
+// and sink masks, streaming dV via SumVec(D).
+bean gqa_flex_attn_bwd_dv(
+    Q: f32[B, H, Nq, D],
+    K: f32[B, H_kv, Nkv, D],
+    dO: f32[B, H, Nq, D],
+    LSE: f32[B, H, Nq],
+    alibi_slopes: f32[H],
+    scale: f32,
+    softcap: f32,
+    window: i32,
+    sinks: i32,
+    is_causal: i32,
+    gqa_groups: i32
+) -> (dV: f32[B, H, Nkv, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par kv in 0..Nkv {
+        let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+        let slope = alibi_slopes[h]
+        let safe_cap = mask(softcap > 0.0, softcap, 1.0)
+        let dv_vec = tile_fold q in 0..Nq using SumVec(D) {
+          let raw = contract(Q[b, h, q, :], K[b, kv_h, kv, :]^T) * scale
+          let t = mask(softcap > 0.0, tanh(raw / safe_cap), 0.0)
+          let capped = mask(softcap > 0.0, safe_cap * t, raw)
+          let biased = capped - slope * f32(q - kv)
+          let active = (is_causal == 0 || kv <= q) && (kv < sinks || kv >= q - window + 1)
+          let p = mask(active, exp(biased - LSE[b, h, q]), 0.0)
+          p * dO[b, h, q, :]
+        }
+        par d in 0..D {
+          dV[b, h, kv, d] := dv_vec[d]
+        }
+      }
+    }
+  }
+}

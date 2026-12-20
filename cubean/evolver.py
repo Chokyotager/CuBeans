@@ -6,7 +6,7 @@ Ultra-high-throughput multi-GPU architecture (~150-250+ real Tier-1 GPU evals/s)
   - Two-stage adaptive >=2.6x L2-flushed timing (5-iter screen -> auto 25-iter confirmation near best)
   - GIL-free forked ProcessPoolExecutor prefetch + batch compilation + async Lean 4 `strict_v1` pool
   - Automatic exhaustive evaluation when `total_space <= budget` (provable global optimum, zero duplicate work)
-  - Default fixed budget `1,024` PT-DHMC + MAP-Elites evaluations per large-space kernel
+  - Default fixed budget `4,096` PT-DHMC + `4,096` matched-random (`8,192` total) per large-space kernel
 """
 
 from __future__ import annotations
@@ -484,7 +484,7 @@ def evolve_bean_kernel(
     bench_dims: Optional[Dict[str, int]] = None,
     bench_shapes: Optional[Sequence[Dict[str, int]]] = None,
     scalar_overrides: Optional[Dict[str, Any]] = None,
-    budget: int = 2048,
+    budget: int = 4096,
     bench_iters: int = 25,
     screen_iters: int = 5,
     gpu_id: int = 0,
@@ -789,7 +789,7 @@ def evolve_campaigns_multi_gpu(
                     verify_dims_unseen=c["verify_dims_unseen"],
                     bench_shapes=b_sh,
                     scalar_overrides=c.get("scalar_overrides"),
-                    budget=c.get("budget", 2048),
+                    budget=c.get("budget", 4096),
                     seed=c.get("seed", 20261220),
                     optimize=c.get("optimize", True),
                     verify_strict=c.get("verify_strict", True),

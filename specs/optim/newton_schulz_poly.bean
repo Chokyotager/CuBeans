@@ -1,0 +1,16 @@
+// Muon / Polar Express Newton-Schulz Step Part 2: Fused Quintic Polynomial B = b*A + c*(A @ A^T)
+// Exploits exact symmetry A = X @ X^T => A^T = A so A^2 = contract(A[b,i,:], A[b,j,:]^T).
+bean newton_schulz_poly(
+    A: f32[B, M, M],
+    coeff_b: f32,
+    coeff_c: f32
+) -> (B_mat: f32[B, M, M]) {
+  par b in 0..B {
+    par i in 0..M {
+      par j in 0..M {
+        let a2 = contract(A[b, i, :], A[b, j, :]^T)
+        B_mat[b, i, j] := coeff_b * A[b, i, j] + coeff_c * a2
+      }
+    }
+  }
+}

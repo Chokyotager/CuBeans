@@ -1,0 +1,20 @@
+// GRN-v3 Chunkwise Write-Key Gram Matrix + Lower-Triangular WY System Construction
+// Exact match to `L_mat = (B_c[..., None] * Dm * (Kw @ Kw^T)).tril(-1) + I` in `grn.py`.
+bean grn_gram_decay_fwd(
+    Kw: f32[BH, M, C, E],
+    G: f32[BH, M, C],
+    Beta: f32[BH, M, C]
+) -> (L_mat: f32[BH, M, C, C]) {
+  par bh in 0..BH {
+    par m in 0..M {
+      par i in 0..C {
+        par j in 0..C {
+          let dm = exp(min(G[bh, m, i] - G[bh, m, j], 0.0))
+          let gram = contract(Kw[bh, m, i, :], Kw[bh, m, j, :]^T)
+          let off = Beta[bh, m, i] * dm * gram
+          L_mat[bh, m, i, j] := mask(i > j, off, mask(i == j, 1.0, 0.0))
+        }
+      }
+    }
+  }
+}

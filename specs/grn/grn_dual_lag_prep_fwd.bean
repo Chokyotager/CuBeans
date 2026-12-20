@@ -1,0 +1,71 @@
+// GRN-v3 Fused Dual-Lag Q/K L2-Norm + Relay Read-Vec + Lag-1/Lag-0 Write-Key + Decay/Erase/Write Gates
+// Exact match to `_project_qkv_and_gates` + dual-lag shift in Chokyotager/GatedRelayNet (`grn.py`).
+// Supports pure relay (n_relay_heads == H), pure semantic (n_relay_heads == 0), and mixed partitions.
+bean grn_dual_lag_prep_fwd(
+    Q: f32[B, N, H, E],
+    K: f32[B, N, H, E],
+    V: f32[B, N, H, E],
+    K_prev: f32[B, H, E],
+    R_logits: f32[B, N, H],
+    D_logits: f32[B, N, H],
+    G1: f32[B, N, H],
+    G2: f32[B, N, H],
+    W_logits: f32[B, N, H, E],
+    eps: f32,
+    max_alpha: f32,
+    use_max_alpha: i32,
+    n_relay_heads: i32
+) -> (
+    K_write: f32[B, N, H, E],
+    R_vec: f32[B, N, H, E],
+    V_write: f32[B, N, H, E],
+    Alpha: f32[B, N, H],
+    Beta: f32[B, N, H]
+) {
+  par b in 0..B {
+    par t in 0..N {
+      par h in 0..H {
+        let q_ss = tile_fold e in 0..E using Sum { Q[b, t, h, e] * Q[b, t, h, e] }
+        let k_ss = tile_fold e in 0..E using Sum { K[b, t, h, e] * K[b, t, h, e] }
+        let q_nrm = max(sqrt(q_ss), eps)
+        let k_nrm = max(sqrt(k_ss), eps)
+
+        let t_prev = clamp_idx(t - 1, N)
+        let kp_ss = tile_fold e in 0..E using Sum { K[b, t_prev, h, e] * K[b, t_prev, h, e] }
+        let kp_nrm = max(sqrt(kp_ss), eps)
+
+        let rho = 1.0 / (1.0 + exp(-R_logits[b, t, h]))
+        let is_relay = h < n_relay_heads
+
+        let blend_ss = tile_fold e in 0..E using Sum {
+          let qn = Q[b, t, h, e] / q_nrm
+          let kn = K[b, t, h, e] / k_nrm
+          let r_raw = (1.0 - rho) * kn + rho * qn
+          r_raw * r_raw
+        }
+        let blend_nrm = max(sqrt(blend_ss), eps)
+
+        let dl = D_logits[b, t, h]
+        let sp = max(dl, 0.0) + log(1.0 + exp(-abs(dl)))
+        let a_raw = exp(-sp)
+        let a_lo = max(a_raw, 0.0001)
+        Alpha[b, t, h] := mask(use_max_alpha == 0, a_lo, min(a_lo, max_alpha))
+
+        let s1 = 1.0 / (1.0 + exp(-G1[b, t, h]))
+        let s2 = 1.0 / (1.0 + exp(-G2[b, t, h]))
+        Beta[b, t, h] := s1 * s2
+
+        par e in 0..E {
+          let qn = Q[b, t, h, e] / q_nrm
+          let kn = K[b, t, h, e] / k_nrm
+          let kn_prev = mask(t == 0, K_prev[b, h, e], K[b, t_prev, h, e] / kp_nrm)
+          K_write[b, t, h, e] := mask(is_relay, kn_prev, kn)
+          let r_relay = ((1.0 - rho) * kn + rho * qn) / blend_nrm
+          R_vec[b, t, h, e] := mask(is_relay, r_relay, qn)
+          let wg = 1.0 / (1.0 + exp(-W_logits[b, t, h, e]))
+          V_write[b, t, h, e] := wg * V[b, t, h, e]
+        }
+      }
+    }
+  }
+}

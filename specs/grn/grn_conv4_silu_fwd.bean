@@ -1,0 +1,19 @@
+// GRN-v3 General Causal Depthwise K-Tap Conv1D + SiLU Forward (K=4 for GRN-v3)
+// Exact match to `_apply_depthwise_conv4` in Chokyotager/GatedRelayNet (`grn.py`).
+// Outputs both activated Y = SiLU(C_pre) and pre-activation C_pre for intermediate-free backward.
+bean grn_conv4_silu_fwd(
+    XP: f32[B, NP, C],
+    W: f32[C, K]
+) -> (Y: f32[B, N, C], C_pre: f32[B, N, C]) {
+  par b in 0..B {
+    par t in 0..N {
+      par ch in 0..C {
+        let acc = tile_fold k in 0..K using Sum {
+          XP[b, clamp_idx(t + k, NP), ch] * W[ch, k]
+        }
+        C_pre[b, t, ch] := acc
+        Y[b, t, ch] := acc / (1.0 + exp(-acc))
+      }
+    }
+  }
+}

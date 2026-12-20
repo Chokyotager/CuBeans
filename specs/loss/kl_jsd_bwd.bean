@@ -1,0 +1,34 @@
+// Unified Forward KL / Reverse KL / Generalized JSD Backward w.r.t. Student logQ
+// Exact analytical derivatives (proven in verify/CuBeanMathSpecs.lean):
+//   mode == 0 (Forward KL): dL/dlogQ = -p * dloss
+//   mode == 1 (Reverse KL): dL/dlogQ = q * (logQ - logP + 1) * dloss
+//   mode == 2 (JSD_beta):   dL/dlogQ = (1 - beta) * q * (logQ - logM) * dloss
+bean kl_jsd_bwd(
+    logP: f32[R, V],
+    logQ: f32[R, V],
+    dloss: f32[R],
+    beta: f32,
+    mode: i32
+) -> (dlogQ: f32[R, V]) {
+  par r in 0..R {
+    let dl = dloss[r]
+    let safe_b = mask(mode == 2, beta, 0.5)
+    let log_b = log(safe_b)
+    let log_1mb = log(1.0 - safe_b)
+    par v in 0..V {
+      let lp = logP[r, v]
+      let lq = logQ[r, v]
+      let p = exp(lp)
+      let q = exp(lq)
+      let g_fkl = -p
+      let g_rkl = q * (lq - lp + 1.0)
+      let a = lp + log_b
+      let b_t = lq + log_1mb
+      let mx = max(a, b_t)
+      let log_m = mx + log(exp(a - mx) + exp(b_t - mx))
+      let g_jsd = (1.0 - safe_b) * q * (lq - log_m)
+      let g = mask(mode == 0, g_fkl, mask(mode == 1, g_rkl, g_jsd))
+      dlogQ[r, v] := g * dl
+    }
+  }
+}

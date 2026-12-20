@@ -1,0 +1,36 @@
+// GRN-v3 Single-Pass O(1) Recurrent Inference Step (Fused Decay + Rank-1 Erase + Write + Readout)
+// Exact algebraic match to `GatedRelayNet.step` in Chokyotager/GatedRelayNet (`grn.py`):
+//   S_dec = alpha * S
+//   pred  = S_dec @ Kw
+//   S_new = S_dec + (Vw - beta * pred) @ Kw^T
+//   O     = S_new @ R = alpha * (S @ R) + (Vw - beta * pred) * (Kw · R)
+// Note: Ev == Ek == E at runtime (distinct dim symbols keep par/fold axes disjoint for Lean strict_v1).
+bean grn_recurrent_step_fwd(
+    S: f32[BH, Ev, Ek],
+    Kw: f32[BH, Ek],
+    R: f32[BH, Ek],
+    Vw: f32[BH, Ev],
+    Alpha: f32[BH],
+    Beta: f32[BH]
+) -> (S_new: f32[BH, Ev, Ek], O: f32[BH, Ev]) {
+  par bh in 0..BH {
+    par v in 0..Ev {
+      let a = Alpha[bh]
+      let b = Beta[bh]
+      let kr = tile_fold k in 0..Ek using Sum {
+        Kw[bh, k] * R[bh, k]
+      }
+      let sk = tile_fold k in 0..Ek using Sum {
+        S[bh, v, k] * Kw[bh, k]
+      }
+      let sr = tile_fold k in 0..Ek using Sum {
+        S[bh, v, k] * R[bh, k]
+      }
+      let delta = Vw[bh, v] - b * (a * sk)
+      O[bh, v] := a * sr + delta * kr
+      par k in 0..Ek {
+        S_new[bh, v, k] := a * S[bh, v, k] + delta * Kw[bh, k]
+      }
+    }
+  }
+}

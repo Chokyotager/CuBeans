@@ -1,0 +1,17 @@
+// Attention Backward Preprocessing: Delta[b, h, q] = sum_d (dO[b, h, q, d] * O[b, h, q, d])
+// Required by FlashAttention-2/3 and Generalized FlexAttention backward passes.
+bean attn_bwd_preprocess(
+    O: f32[B, H, Nq, D],
+    dO: f32[B, H, Nq, D]
+) -> (Delta: f32[B, H, Nq]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..Nq {
+        let acc = tile_fold d in 0..D using Sum {
+          dO[b, h, q, d] * O[b, h, q, d]
+        }
+        Delta[b, h, q] := acc
+      }
+    }
+  }
+}

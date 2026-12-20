@@ -310,6 +310,450 @@ def test_gqa_flex_attention() -> None:
     print("  [PASS] 4D GQA FlexAttention (softcap + ALiBi + causal + sinks + sliding-window vs FP64 PyTorch)")
 
 
+def _call(la: BeanCudaLauncher, tensors: Dict[str, Any], dims: Dict[str, int], scalars: Dict[str, Any], sp: int) -> None:
+    args = dict(tensors)
+    args.update(scalars)
+    la.launch(args, dims, sp)
+
+
+def test_p2_flex_attention_backward() -> None:
+    sp = torch.cuda.current_stream().cuda_stream
+    B, H, H_kv, Nq, Nkv, D = 2, 4, 2, 19, 23, 32
+    G = H // H_kv
+    scale = 1.0 / math.sqrt(D)
+    softcap = 30.0
+    window = 11
+    sinks = 3
+    is_causal = 1
+
+    Q = (0.3 * torch.randn(B, H, Nq, D, device="cuda", dtype=torch.float32)).requires_grad_(True)
+    K = (0.3 * torch.randn(B, H_kv, Nkv, D, device="cuda", dtype=torch.float32)).requires_grad_(True)
+    V = (0.3 * torch.randn(B, H_kv, Nkv, D, device="cuda", dtype=torch.float32)).requires_grad_(True)
+    dO = 0.5 * torch.randn(B, H, Nq, D, device="cuda", dtype=torch.float32)
+    alibi = torch.linspace(0.01, 0.08, H, device="cuda", dtype=torch.float32)
+
+    # Independent FP64 PyTorch + autograd reference
+    Q64 = Q.detach().double().requires_grad_(True)
+    K64 = K.detach().double().requires_grad_(True)
+    V64 = V.detach().double().requires_grad_(True)
+    K64_exp = K64.repeat_interleave(G, dim=1)
+    V64_exp = V64.repeat_interleave(G, dim=1)
+    raw = torch.matmul(Q64, K64_exp.transpose(-2, -1)) * scale
+    capped = softcap * torch.tanh(raw / softcap)
+    q_idx = torch.arange(Nq, device="cuda", dtype=torch.float64)[:, None]
+    kv_idx = torch.arange(Nkv, device="cuda", dtype=torch.float64)[None, :]
+    biased = capped - alibi.double()[None, :, None, None] * (q_idx - kv_idx)[None, None, :, :]
+    active = (kv_idx <= q_idx) & ((kv_idx < sinks) | (kv_idx >= q_idx - window + 1))
+    scores = biased.masked_fill(~active[None, None, :, :], -1e30)
+    lse_ref = torch.logsumexp(scores, dim=-1)
+    P64 = torch.softmax(scores, dim=-1)
+    O_ref = torch.matmul(P64, V64_exp)
+    dQ_ref, dK_ref, dV_ref = torch.autograd.grad((O_ref * dO.double()).sum(), (Q64, K64, V64))
+
+    # 1. gqa_flex_attn_fwd_lse (BF16 native)
+    prog_lse, _, _ = load_bean_program(REPO_ROOT / "specs/attention/gqa_flex_attn_fwd_lse.bean")
+    cv_lse = compile_bean_cuda(prog_lse, dtype=None, optimize=False, verify_strict=False)
+    la_lse = BeanCudaLauncher(cv_lse, arch=_arch())
+    O_bf16 = torch.empty(B, H, Nq, D, device="cuda", dtype=torch.bfloat16)
+    LSE_out = torch.empty(B, H, Nq, device="cuda", dtype=torch.float32)
+    _call(
+        la_lse,
+        {"Q": Q.bfloat16(), "K": K.bfloat16(), "V": V.bfloat16(), "alibi_slopes": alibi, "O": O_bf16, "LSE": LSE_out},
+        {"B": B, "H": H, "H_kv": H_kv, "Nq": Nq, "Nkv": Nkv, "D": D},
+        {"scale": scale, "softcap": softcap, "window": window, "sinks": sinks, "is_causal": is_causal, "gqa_groups": G},
+        sp,
+    )
+    torch.cuda.synchronize()
+    _check("gqa_flex_attn_fwd_lse.O", O_bf16, O_ref, _tol("bf16", 1.5))
+    _check("gqa_flex_attn_fwd_lse.LSE", LSE_out, lse_ref, 5e-2)
+
+    # 2. attn_bwd_preprocess (FP32)
+    O_f32 = O_ref.float().contiguous()
+    LSE_f32 = lse_ref.float().contiguous()
+    la_pre = _launch("specs/attention/attn_bwd_preprocess.bean", "f32")
+    Delta = torch.empty(B, H, Nq, device="cuda", dtype=torch.float32)
+    _call(la_pre, {"O": O_f32, "dO": dO, "Delta": Delta}, {"B": B, "H": H, "Nq": Nq, "D": D}, {}, sp)
+    torch.cuda.synchronize()
+    _check("attn_bwd_preprocess", Delta, (dO.double() * O_ref).sum(-1), _tol("f32", 2.0))
+
+    # 3. gqa_flex_attn_bwd_dq, dK, dV + gqa_grad_reduce
+    common_dims = {"B": B, "H": H, "H_kv": H_kv, "Nq": Nq, "Nkv": Nkv, "D": D}
+    common_sc = {"scale": scale, "softcap": softcap, "window": window, "sinks": sinks, "is_causal": is_causal, "gqa_groups": G}
+    la_dq = _launch("specs/attention/gqa_flex_attn_bwd_dq.bean", "f32")
+    dQ_out = torch.empty_like(Q)
+    _call(la_dq, {"Q": Q.detach(), "K": K.detach(), "V": V.detach(), "dO": dO, "LSE": LSE_f32, "Delta": Delta, "alibi_slopes": alibi, "dQ": dQ_out}, common_dims, common_sc, sp)
+
+    la_dk = _launch("specs/attention/gqa_flex_attn_bwd_dk.bean", "f32")
+    dK_h = torch.empty(B, H, Nkv, D, device="cuda", dtype=torch.float32)
+    _call(la_dk, {"Q": Q.detach(), "K": K.detach(), "V": V.detach(), "dO": dO, "LSE": LSE_f32, "Delta": Delta, "alibi_slopes": alibi, "dK": dK_h}, common_dims, common_sc, sp)
+
+    la_dv = _launch("specs/attention/gqa_flex_attn_bwd_dv.bean", "f32")
+    dV_h = torch.empty(B, H, Nkv, D, device="cuda", dtype=torch.float32)
+    _call(la_dv, {"Q": Q.detach(), "K": K.detach(), "dO": dO, "LSE": LSE_f32, "alibi_slopes": alibi, "dV": dV_h}, common_dims, common_sc, sp)
+
+    la_red = _launch("specs/attention/gqa_grad_reduce.bean", "f32")
+    dK_kv = torch.empty(B, H_kv, Nkv, D, device="cuda", dtype=torch.float32)
+    dV_kv = torch.empty(B, H_kv, Nkv, D, device="cuda", dtype=torch.float32)
+    _call(la_red, {"dX_h": dK_h.view(B, H_kv, G, Nkv, D), "dX_kv": dK_kv}, {"B": B, "H_kv": H_kv, "G": G, "Nkv": Nkv, "D": D}, {}, sp)
+    _call(la_red, {"dX_h": dV_h.view(B, H_kv, G, Nkv, D), "dX_kv": dV_kv}, {"B": B, "H_kv": H_kv, "G": G, "Nkv": Nkv, "D": D}, {}, sp)
+    torch.cuda.synchronize()
+    _check("gqa_flex_attn_bwd_dq", dQ_out, dQ_ref, _tol("f32", 3.0))
+    _check("gqa_flex_attn_bwd_dk+gqa_grad_reduce", dK_kv, dK_ref, _tol("f32", 3.0))
+    _check("gqa_flex_attn_bwd_dv+gqa_grad_reduce", dV_kv, dV_ref, _tol("f32", 3.0))
+    print("  [PASS] P2 Generalized 4D GQA FlexAttention (fwd_lse + preprocess + bwd dQ/dK/dV + GQA reduce vs FP64 autograd)")
+
+
+def test_p2_optim_and_newton_schulz() -> None:
+    sp = torch.cuda.current_stream().cuda_stream
+    # 1. Fused AdamW (both wd=0.1 and wd=0.0)
+    N = 1031
+    P = torch.randn(N, device="cuda", dtype=torch.float32)
+    G = torch.randn(N, device="cuda", dtype=torch.float32)
+    M = 0.1 * torch.randn(N, device="cuda", dtype=torch.float32)
+    V = torch.rand(N, device="cuda", dtype=torch.float32) + 0.01
+    lr, b1, b2, eps, step = 3e-4, 0.9, 0.999, 1e-8, 7
+    inv_bc1 = 1.0 / (1.0 - b1 ** step)
+    inv_bc2 = 1.0 / (1.0 - b2 ** step)
+    la_adam = _launch("specs/optim/fused_adamw.bean", "f32")
+    for wd in (0.1, 0.0):
+        P_out, M_out, V_out = torch.empty_like(P), torch.empty_like(M), torch.empty_like(V)
+        _call(
+            la_adam,
+            {"P": P, "G": G, "M": M, "V": V, "P_out": P_out, "M_out": M_out, "V_out": V_out},
+            {"N": N},
+            {"lr": lr, "beta1": b1, "beta2": b2, "eps": eps, "wd": wd, "inv_bc1": inv_bc1, "inv_bc2": inv_bc2},
+            sp,
+        )
+        torch.cuda.synchronize()
+        m_ref = b1 * M.double() + (1.0 - b1) * G.double()
+        v_ref = b2 * V.double() + (1.0 - b2) * G.double().pow(2)
+        p_ref = P.double() * (1.0 - lr * wd) - lr * (m_ref * inv_bc1) / (torch.sqrt(v_ref * inv_bc2) + eps)
+        _check(f"fused_adamw.P(wd={wd})", P_out, p_ref, _tol("f32"))
+        _check(f"fused_adamw.M(wd={wd})", M_out, m_ref, _tol("f32"))
+        _check(f"fused_adamw.V(wd={wd})", V_out, v_ref, _tol("f32"))
+
+    # 2. Newton-Schulz Muon quintic step (gram + poly + apply)
+    B, Bm, K = 2, 19, 29
+    X = 0.2 * torch.randn(B, Bm, K, device="cuda", dtype=torch.float32)
+    a, b, c = 3.4445, -4.7750, 2.0315
+    A = torch.empty(B, Bm, Bm, device="cuda", dtype=torch.float32)
+    B_mat = torch.empty(B, Bm, Bm, device="cuda", dtype=torch.float32)
+    Y = torch.empty(B, Bm, K, device="cuda", dtype=torch.float32)
+    _call(_launch("specs/optim/newton_schulz_gram.bean", "f32"), {"X": X, "A": A}, {"B": B, "M": Bm, "K": K}, {}, sp)
+    _call(_launch("specs/optim/newton_schulz_poly.bean", "f32"), {"A": A, "B_mat": B_mat}, {"B": B, "M": Bm}, {"coeff_b": b, "coeff_c": c}, sp)
+    _call(_launch("specs/optim/newton_schulz_apply.bean", "f32"), {"X": X, "B_mat": B_mat, "Y": Y}, {"B": B, "M": Bm, "K": K}, {"coeff_a": a}, sp)
+    torch.cuda.synchronize()
+    X64 = X.double()
+    A64 = X64 @ X64.transpose(-2, -1)
+    Y_ref = a * X64 + b * (A64 @ X64) + c * (A64 @ (A64 @ X64))
+    _check("newton_schulz_quintic_chain", Y, Y_ref, _tol("f32", 5.0))
+    print("  [PASS] P2 Fused AdamW (wd=0.1 & wd=0.0) + Muon Newton-Schulz (gram + poly + apply vs FP64)")
+
+
+def test_p2_alignment_rl_flce_mlp() -> None:
+    sp = torch.cuda.current_stream().cuda_stream
+    # 1. FLCE fwd + bwd_dh (standard + softcap + z_loss + ignore_index=-100)
+    BT, D, V = 17, 37, 131
+    H = (0.3 * torch.randn(BT, D, device="cuda", dtype=torch.float32)).requires_grad_(True)
+    W = 0.3 * torch.randn(V, D, device="cuda", dtype=torch.float32)
+    tgt = torch.randint(0, V, (BT,), device="cuda", dtype=torch.int32)
+    tgt[0] = -100
+    dloss = torch.randn(BT, device="cuda", dtype=torch.float32)
+    la_ff = _launch("specs/loss/flce_fwd.bean", "f32")
+    la_fb = _launch("specs/loss/flce_bwd_dh.bean", "f32")
+    for use_sc, sc, zw in ((0, 30.0, 0.0), (1, 15.0, 1e-4)):
+        loss_o, lse_o = torch.empty(BT, device="cuda"), torch.empty(BT, device="cuda")
+        _call(la_ff, {"H": H.detach(), "W": W, "target": tgt, "loss": loss_o, "lse": lse_o}, {"BT": BT, "D": D, "V": V}, {"z_loss_weight": zw, "softcap": sc, "use_softcap": use_sc}, sp)
+        dH_o = torch.empty_like(H)
+        _call(la_fb, {"H": H.detach(), "W": W, "lse": lse_o, "dloss": dloss, "target": tgt, "dH": dH_o}, {"BT": BT, "D": D, "V": V}, {"label_smoothing": 0.0, "z_loss_weight": zw, "softcap": sc, "use_softcap": use_sc}, sp)
+        torch.cuda.synchronize()
+        H64 = H.detach().double().requires_grad_(True)
+        Z64 = H64 @ W.double().T
+        S64 = sc * torch.tanh(Z64 / sc) if use_sc else Z64
+        lse64 = torch.logsumexp(S64, dim=-1)
+        valid = tgt >= 0
+        tgt_safe = tgt.clamp(min=0).long()
+        z_tgt = S64.gather(1, tgt_safe[:, None]).squeeze(1)
+        loss64 = torch.where(valid, (lse64 - z_tgt) + zw * lse64.pow(2), torch.zeros_like(lse64))
+        (dH_ref,) = torch.autograd.grad((loss64 * dloss.double()).sum(), (H64,))
+        _check(f"flce_fwd(sc={use_sc})", loss_o, loss64, _tol("f32", 3.0))
+        _check(f"flce_bwd_dh(sc={use_sc})", dH_o, dH_ref, _tol("f32", 3.0))
+        assert float(loss_o[0].item()) == 0.0 and float(dH_o[0].abs().max().item()) == 0.0
+
+    # 2. Unified KL / Reverse-KL / Generalized JSD fwd + bwd
+    R, Vk = 23, 127
+    logP = F.log_softmax(torch.randn(R, Vk, device="cuda", dtype=torch.float32), dim=-1)
+    logQ = F.log_softmax(torch.randn(R, Vk, device="cuda", dtype=torch.float32), dim=-1)
+    dl = torch.randn(R, device="cuda", dtype=torch.float32)
+    la_kf = _launch("specs/loss/kl_jsd_fwd.bean", "f32")
+    la_kb = _launch("specs/loss/kl_jsd_bwd.bean", "f32")
+    for mode, beta in ((0, 0.5), (1, 0.5), (2, 0.35)):
+        lo = torch.empty(R, device="cuda")
+        dq = torch.empty_like(logQ)
+        _call(la_kf, {"logP": logP, "logQ": logQ, "loss": lo}, {"R": R, "V": Vk}, {"beta": beta, "mode": mode}, sp)
+        _call(la_kb, {"logP": logP, "logQ": logQ, "dloss": dl, "dlogQ": dq}, {"R": R, "V": Vk}, {"beta": beta, "mode": mode}, sp)
+        torch.cuda.synchronize()
+        lp64 = logP.double()
+        lq64 = logQ.double().requires_grad_(True)
+        p64, q64 = lp64.exp(), lq64.exp()
+        if mode == 0:
+            l_ref = (p64 * (lp64 - lq64)).sum(-1)
+        elif mode == 1:
+            l_ref = (q64 * (lq64 - lp64)).sum(-1)
+        else:
+            m64 = beta * p64 + (1.0 - beta) * q64
+            lm64 = torch.log(m64)
+            l_ref = (beta * p64 * (lp64 - lm64) + (1.0 - beta) * q64 * (lq64 - lm64)).sum(-1)
+        (dq_ref,) = torch.autograd.grad((l_ref * dl.double()).sum(), (lq64,))
+        _check(f"kl_jsd_fwd(mode={mode})", lo, l_ref, _tol("f32", 3.0))
+        _check(f"kl_jsd_bwd(mode={mode})", dq, dq_ref, _tol("f32", 3.0))
+
+    # 3. Unified GRPO / PPO / DAPO fwd + bwd
+    Ng = 521
+    lp = -torch.rand(Ng, device="cuda") * 3.0
+    old_lp = lp + 0.5 * torch.randn(Ng, device="cuda")
+    ref_lp = lp + 0.4 * torch.randn(Ng, device="cuda")
+    adv = torch.randn(Ng, device="cuda")
+    vmask = (torch.rand(Ng, device="cuda") > 0.2).float()
+    dlg = torch.randn(Ng, device="cuda")
+    eps_lo, eps_hi, beta_g = 0.2, 0.28, 0.04
+    lo_g, dlp_g = torch.empty(Ng, device="cuda"), torch.empty(Ng, device="cuda")
+    _call(_launch("specs/loss/grpo_loss_fwd.bean", "f32"), {"logp": lp, "old_logp": old_lp, "ref_logp": ref_lp, "adv": adv, "valid_mask": vmask, "loss": lo_g}, {"N": Ng}, {"eps_low": eps_lo, "eps_high": eps_hi, "beta": beta_g}, sp)
+    _call(_launch("specs/loss/grpo_loss_bwd.bean", "f32"), {"logp": lp, "old_logp": old_lp, "ref_logp": ref_lp, "adv": adv, "valid_mask": vmask, "dloss": dlg, "dlogp": dlp_g}, {"N": Ng}, {"eps_low": eps_lo, "eps_high": eps_hi, "beta": beta_g}, sp)
+    torch.cuda.synchronize()
+    lp64 = lp.double().requires_grad_(True)
+    r64 = torch.exp(lp64 - old_lp.double())
+    rc64 = r64.clamp(1.0 - eps_lo, 1.0 + eps_hi)
+    kl64 = torch.exp(ref_lp.double() - lp64) - (ref_lp.double() - lp64) - 1.0
+    l64 = vmask.double() * (-torch.minimum(r64 * adv.double(), rc64 * adv.double()) + beta_g * kl64)
+    (dlp_ref,) = torch.autograd.grad((l64 * dlg.double()).sum(), (lp64,))
+    _check("grpo_loss_fwd", lo_g, l64, _tol("f32", 3.0))
+    _check("grpo_loss_bwd", dlp_g, dlp_ref, _tol("f32", 3.0))
+
+    # 4. Unified DPO / SimPO / CPO fwd + bwd (including ±40 stress + label smoothing)
+    pi_w = torch.randn(Ng, device="cuda") * 4.0
+    pi_l = torch.randn(Ng, device="cuda") * 4.0
+    pi_w[0], pi_l[0] = 40.0, -40.0
+    pi_w[1], pi_l[1] = -40.0, 40.0
+    ref_w = torch.randn(Ng, device="cuda") * 2.0
+    ref_l = torch.randn(Ng, device="cuda") * 2.0
+    la_df = _launch("specs/loss/dpo_loss_fwd.bean", "f32")
+    la_db = _launch("specs/loss/dpo_loss_bwd.bean", "f32")
+    for ls, margin in ((0.0, 0.0), (0.1, 0.5)):
+        lo_d, dw_o, dl_o = torch.empty(Ng, device="cuda"), torch.empty(Ng, device="cuda"), torch.empty(Ng, device="cuda")
+        _call(la_df, {"pi_w": pi_w, "pi_l": pi_l, "ref_w": ref_w, "ref_l": ref_l, "loss": lo_d}, {"N": Ng}, {"beta": 0.2, "margin": margin, "label_smoothing": ls}, sp)
+        _call(la_db, {"pi_w": pi_w, "pi_l": pi_l, "ref_w": ref_w, "ref_l": ref_l, "dloss": dlg, "d_pi_w": dw_o, "d_pi_l": dl_o}, {"N": Ng}, {"beta": 0.2, "margin": margin, "label_smoothing": ls}, sp)
+        torch.cuda.synchronize()
+        pw64 = pi_w.double().requires_grad_(True)
+        pl64 = pi_l.double().requires_grad_(True)
+        z64 = 0.2 * ((pw64 - pl64) - (ref_w.double() - ref_l.double())) - margin
+        l64 = -(1.0 - ls) * F.logsigmoid(z64) - ls * F.logsigmoid(-z64)
+        dw_ref, dl_ref = torch.autograd.grad((l64 * dlg.double()).sum(), (pw64, pl64))
+        _check(f"dpo_loss_fwd(ls={ls})", lo_d, l64, _tol("f32", 3.0))
+        _check(f"dpo_loss_bwd.w(ls={ls})", dw_o, dw_ref, _tol("f32", 3.0))
+        _check(f"dpo_loss_bwd.l(ls={ls})", dl_o, dl_ref, _tol("f32", 3.0))
+
+    # 5. Fused SwiGLU Linear Forward (BF16 Tensor Core)
+    M, Nm, Km = 32, 64, 64
+    X = 0.3 * torch.randn(M, Km, device="cuda", dtype=torch.bfloat16)
+    Wg = 0.3 * torch.randn(Nm, Km, device="cuda", dtype=torch.bfloat16)
+    Wu = 0.3 * torch.randn(Nm, Km, device="cuda", dtype=torch.bfloat16)
+    Bg = 0.1 * torch.randn(Nm, device="cuda", dtype=torch.bfloat16)
+    Bu = 0.1 * torch.randn(Nm, device="cuda", dtype=torch.bfloat16)
+    Y_sw = torch.empty(M, Nm, device="cuda", dtype=torch.bfloat16)
+    _call(_launch("specs/act/fused_swiglu_linear_fwd.bean", "bf16"), {"X": X, "Wgate": Wg, "Wup": Wu, "Bgate": Bg, "Bup": Bu, "Y": Y_sw}, {"M": M, "N": Nm, "K": Km}, {}, sp)
+    torch.cuda.synchronize()
+    g_ref = X.double() @ Wg.double().T + Bg.double()
+    u_ref = X.double() @ Wu.double().T + Bu.double()
+    _check("fused_swiglu_linear_fwd", Y_sw, F.silu(g_ref) * u_ref, _tol("bf16", 2.0))
+    print("  [PASS] P2 FLCE (fwd+bwd_dh) + KL/RKL/JSD (fwd+bwd) + GRPO/DAPO (fwd+bwd) + DPO/SimPO (fwd+bwd) + Fused SwiGLU Linear")
+
+
+def test_p3_grn_v3_complete() -> None:
+    """Verify ALL 14 GRN-v3 Bean kernels against exact FP64 PyTorch + autograd + GatedRelayNet chunkwise==recurrent!"""
+    sp = torch.cuda.current_stream().cuda_stream
+    B, N, H, E = 2, 16, 4, 16
+    C_ch = 8
+    M = N // C_ch
+    BH = B * H
+    K_tap = 4
+    eps = 1e-6
+
+    # 1. Conv4 + SiLU fwd, bwd_dx, bwd_dw
+    C_dim = 24
+    NP = N + K_tap - 1
+    XP = torch.randn(B, NP, C_dim, device="cuda", dtype=torch.float32)
+    W_c = torch.randn(C_dim, K_tap, device="cuda", dtype=torch.float32)
+    dY_c = torch.randn(B, N, C_dim, device="cuda", dtype=torch.float32)
+    Y_c, C_pre = torch.empty(B, N, C_dim, device="cuda"), torch.empty(B, N, C_dim, device="cuda")
+    dXP_o, dWb_o = torch.empty_like(XP), torch.empty(B, C_dim, K_tap, device="cuda")
+
+    prog_cf, _, _ = load_bean_program(REPO_ROOT / "specs/grn/grn_conv4_silu_fwd.bean")
+    _call(BeanCudaLauncher(compile_bean_cuda(prog_cf, dtype="f32", optimize=False, verify_strict=False), arch=_arch()),
+          {"XP": XP, "W": W_c, "Y": Y_c, "C_pre": C_pre}, {"B": B, "N": N, "NP": NP, "C": C_dim, "K": K_tap}, {}, sp)
+    _call(_launch("specs/grn/grn_conv4_silu_bwd_dx.bean", "f32"),
+          {"C_pre": C_pre, "W": W_c, "dY": dY_c, "dXP": dXP_o}, {"B": B, "N": N, "NP": NP, "C": C_dim, "K": K_tap}, {}, sp)
+    prog_dw, _, _ = load_bean_program(REPO_ROOT / "specs/grn/grn_conv4_silu_bwd_dw.bean")
+    _call(BeanCudaLauncher(compile_bean_cuda(prog_dw, dtype="f32", optimize=False, verify_strict=False), arch=_arch()),
+          {"XP": XP, "C_pre": C_pre, "dY": dY_c, "dW_b": dWb_o}, {"B": B, "N": N, "NP": NP, "C": C_dim, "K": K_tap}, {}, sp)
+    torch.cuda.synchronize()
+    XP64 = XP.double().requires_grad_(True)
+    W64 = W_c.double().requires_grad_(True)
+    c_ref = sum(XP64[:, k:k + N, :] * W64[:, k] for k in range(K_tap))
+    y_ref = F.silu(c_ref)
+    dXP_ref, dW_ref = torch.autograd.grad((y_ref * dY_c.double()).sum(), (XP64, W64))
+    _check("grn_conv4_silu_fwd.Y", Y_c, y_ref, _tol("f32", 3.0))
+    _check("grn_conv4_silu_fwd.C_pre", C_pre, c_ref, _tol("f32", 3.0))
+    _check("grn_conv4_silu_bwd_dx", dXP_o, dXP_ref, _tol("f32", 3.0))
+    _check("grn_conv4_silu_bwd_dw", dWb_o.sum(dim=0), dW_ref, _tol("f32", 4.0))
+
+    # 2. Dual-Lag Prep (pure relay, pure semantic, and 50/50 mixed)
+    Q = torch.randn(B, N, H, E, device="cuda")
+    K = torch.randn(B, N, H, E, device="cuda")
+    V = torch.randn(B, N, H, E, device="cuda")
+    K_prev = F.normalize(torch.randn(B, H, E, device="cuda"), dim=-1, eps=eps)
+    R_log = torch.randn(B, N, H, device="cuda")
+    D_log = torch.randn(B, N, H, device="cuda") - 3.0
+    G1 = torch.randn(B, N, H, device="cuda") - 2.0
+    G2 = torch.randn(B, N, H, device="cuda")
+    W_log = torch.randn(B, N, H, E, device="cuda") - 2.5
+    la_prep = _launch("specs/grn/grn_dual_lag_prep_fwd.bean", "f32")
+    for h_r, use_ma in ((2, 0), (0, 1), (4, 1)):
+        Kw_o, Rv_o, Vw_o = torch.empty_like(K), torch.empty_like(Q), torch.empty_like(V)
+        Al_o, Be_o = torch.empty(B, N, H, device="cuda"), torch.empty(B, N, H, device="cuda")
+        _call(
+            la_prep,
+            {"Q": Q, "K": K, "V": V, "K_prev": K_prev, "R_logits": R_log, "D_logits": D_log, "G1": G1, "G2": G2, "W_logits": W_log,
+             "K_write": Kw_o, "R_vec": Rv_o, "V_write": Vw_o, "Alpha": Al_o, "Beta": Be_o},
+            {"B": B, "N": N, "H": H, "E": E},
+            {"eps": eps, "max_alpha": 0.99, "use_max_alpha": use_ma, "n_relay_heads": h_r},
+            sp,
+        )
+        torch.cuda.synchronize()
+        q_n = F.normalize(Q.double(), dim=-1, eps=eps)
+        k_n = F.normalize(K.double(), dim=-1, eps=eps)
+        rho = torch.sigmoid(R_log.double())
+        al_ref = torch.exp(-F.softplus(D_log.double())).clamp(min=1e-4, max=(0.99 if use_ma else 1.0))
+        be_ref = torch.sigmoid(G1.double()) * torch.sigmoid(G2.double())
+        vw_ref = torch.sigmoid(W_log.double()) * V.double()
+        if h_r == 0:
+            kw_ref, rv_ref = k_n, q_n
+        else:
+            k_shift = torch.cat([K_prev.double()[:, None, :h_r, :], k_n[:, :-1, :h_r, :]], dim=1)
+            r_rel = F.normalize((1.0 - rho[:, :, :h_r, None]) * k_n[:, :, :h_r, :] + rho[:, :, :h_r, None] * q_n[:, :, :h_r, :], dim=-1, eps=eps)
+            kw_ref = k_shift if h_r == H else torch.cat([k_shift, k_n[:, :, h_r:, :]], dim=2)
+            rv_ref = r_rel if h_r == H else torch.cat([r_rel, q_n[:, :, h_r:, :]], dim=2)
+        _check(f"grn_dual_lag_prep.Kw(hr={h_r})", Kw_o, kw_ref, _tol("f32", 2.0))
+        _check(f"grn_dual_lag_prep.R(hr={h_r})", Rv_o, rv_ref, _tol("f32", 2.0))
+        _check(f"grn_dual_lag_prep.Vw(hr={h_r})", Vw_o, vw_ref, _tol("f32", 2.0))
+        _check(f"grn_dual_lag_prep.Alpha(hr={h_r})", Al_o, al_ref, _tol("f32", 2.0))
+        _check(f"grn_dual_lag_prep.Beta(hr={h_r})", Be_o, be_ref, _tol("f32", 2.0))
+
+    # 3. Full Chunkwise WY vs Step-by-Step Recurrent Equivalence using ALL our GRN-v3 Bean kernels!
+    Kw_c = Kw_o.view(B, M, C_ch, H, E).permute(0, 3, 1, 2, 4).contiguous().view(BH, M, C_ch, E)
+    R_c = Rv_o.view(B, M, C_ch, H, E).permute(0, 3, 1, 2, 4).contiguous().view(BH, M, C_ch, E)
+    Vw_c = Vw_o.view(B, M, C_ch, H, E).permute(0, 3, 1, 2, 4).contiguous().view(BH, M, C_ch, E)
+    Al_c = Al_o.view(B, M, C_ch, H).permute(0, 3, 1, 2).contiguous().view(BH, M, C_ch)
+    Be_c = Be_o.view(B, M, C_ch, H).permute(0, 3, 1, 2).contiguous().view(BH, M, C_ch)
+    S0 = 0.1 * torch.randn(BH, E, E, device="cuda")
+
+    # 3a. Bean cumsum_log_decay + gram_decay
+    G_out = torch.empty(BH, M, C_ch, device="cuda")
+    Yp_out = torch.empty(BH, M, C_ch, E, device="cuda")
+    L_out = torch.empty(BH, M, C_ch, C_ch, device="cuda")
+    _call(_launch("specs/grn/grn_cumsum_log_decay_fwd.bean", "f32"),
+          {"Kw": Kw_c, "Alpha": Al_c, "Beta": Be_c, "G": G_out, "Yp": Yp_out}, {"BH": BH, "M": M, "Cq": C_ch, "Ck": C_ch, "E": E}, {}, sp)
+    _call(_launch("specs/grn/grn_gram_decay_fwd.bean", "f32"),
+          {"Kw": Kw_c, "G": G_out, "Beta": Be_c, "L_mat": L_out}, {"BH": BH, "M": M, "C": C_ch, "E": E}, {}, sp)
+    torch.cuda.synchronize()
+
+    # Solve unit lower-triangular L_out @ [U, P] = [Vw_c, Yp_out]
+    sol = torch.linalg.solve_triangular(L_out, torch.cat([Vw_c, Yp_out], dim=-1), upper=False)
+    U_all, P_all = sol.split(E, dim=-1)
+
+    # 3b. Bean WY inter-chunk state scan (grn_wy_w_fwd + grn_wy_s_update_fwd)
+    la_wy_w = _launch("specs/grn/grn_wy_w_fwd.bean", "f32")
+    la_wy_s = _launch("specs/grn/grn_wy_s_update_fwd.bean", "f32")
+    S_cur = S0.clone()
+    S_hist_list, W_list = [], []
+    for mi in range(M):
+        S_hist_list.append(S_cur.clone())
+        W_mi = torch.empty(BH, C_ch, E, device="cuda")
+        S_nxt = torch.empty(BH, E, E, device="cuda")
+        _call(la_wy_w, {"U": U_all[:, mi].contiguous(), "P": P_all[:, mi].contiguous(), "S_in": S_cur, "W_chunk": W_mi}, {"BH": BH, "C": C_ch, "E": E}, {}, sp)
+        _call(la_wy_s, {"S_in": S_cur, "W_chunk": W_mi, "Kw": Kw_c[:, mi].contiguous(), "G": G_out[:, mi].contiguous(), "G_last": G_out[:, mi, C_ch - 1].contiguous(), "S_out": S_nxt}, {"BH": BH, "C": C_ch, "Ev": E, "Ek": E}, {}, sp)
+        W_list.append(W_mi)
+        S_cur = S_nxt
+    S_hist = torch.stack(S_hist_list, dim=1).contiguous()
+    W_all = torch.stack(W_list, dim=1).contiguous()
+
+    # 3c. Bean chunk_output_inter_fwd + chunk_output_fwd
+    O_inter = torch.empty(BH, M, C_ch, E, device="cuda")
+    O_wy = torch.empty(BH, M, C_ch, E, device="cuda")
+    _call(_launch("specs/grn/grn_chunk_output_inter_fwd.bean", "f32"),
+          {"R": R_c, "S_hist": S_hist, "G": G_out, "O_inter": O_inter}, {"BH": BH, "M": M, "C": C_ch, "Ev": E, "Ek": E}, {}, sp)
+    _call(_launch("specs/grn/grn_chunk_output_fwd.bean", "f32"),
+          {"R": R_c, "Kw": Kw_c, "W_all": W_all, "O_inter": O_inter, "G_q": G_out, "G_k": G_out, "O": O_wy},
+          {"BH": BH, "M": M, "Cq": C_ch, "Ck": C_ch, "E": E}, {}, sp)
+
+    # 3d. Bean O(1) recurrent step iterated token-by-token -> MUST MATCH WY CHUNKWISE!
+    la_step = _launch("specs/grn/grn_recurrent_step_fwd.bean", "f32")
+    S_rec = S0.clone()
+    O_rec_list = []
+    Kw_seq = Kw_c.reshape(BH, N, E)
+    R_seq = R_c.reshape(BH, N, E)
+    Vw_seq = Vw_c.reshape(BH, N, E)
+    Al_seq = Al_c.reshape(BH, N)
+    Be_seq = Be_c.reshape(BH, N)
+    for t in range(N):
+        S_next_r = torch.empty_like(S_rec)
+        O_t = torch.empty(BH, E, device="cuda")
+        _call(la_step,
+              {"S": S_rec, "Kw": Kw_seq[:, t].contiguous(), "R": R_seq[:, t].contiguous(), "Vw": Vw_seq[:, t].contiguous(), "Alpha": Al_seq[:, t].contiguous(), "Beta": Be_seq[:, t].contiguous(), "S_new": S_next_r, "O": O_t},
+              {"BH": BH, "Ev": E, "Ek": E}, {}, sp)
+        S_rec = S_next_r
+        O_rec_list.append(O_t)
+    torch.cuda.synchronize()
+    O_rec = torch.stack(O_rec_list, dim=1).reshape(BH, M, C_ch, E)
+    _check("grn_wy_vs_recurrent.S_final", S_cur, S_rec.double(), _tol("f32", 4.0))
+    _check("grn_wy_vs_recurrent.O_seq", O_wy, O_rec.double(), _tol("f32", 4.0))
+
+    # 4. Chunk output backward dR (inter + intra) vs FP64 autograd
+    dO_c = torch.randn_like(O_wy)
+    dR_inter = torch.empty_like(R_c)
+    dR_out = torch.empty_like(R_c)
+    _call(_launch("specs/grn/grn_chunk_output_bwd_dr_inter.bean", "f32"),
+          {"dO": dO_c, "S_hist": S_hist, "G": G_out, "dR_inter": dR_inter}, {"BH": BH, "M": M, "C": C_ch, "Ev": E, "Ek": E}, {}, sp)
+    _call(_launch("specs/grn/grn_chunk_output_bwd_dr.bean", "f32"),
+          {"dO": dO_c, "Kw": Kw_c, "W_all": W_all, "dR_inter": dR_inter, "G_q": G_out, "G_k": G_out, "dR": dR_out},
+          {"BH": BH, "M": M, "Cq": C_ch, "Ck": C_ch, "E": E}, {}, sp)
+    torch.cuda.synchronize()
+    R64 = R_c.double().requires_grad_(True)
+    G64 = G_out.double()
+    Dm64 = (G64[..., :, None] - G64[..., None, :]).clamp(max=0.0).exp()
+    O64 = G64.exp()[..., None] * (R64 @ S_hist.double().transpose(-1, -2)) + (Dm64 * (R64 @ Kw_c.double().transpose(-1, -2))).tril(0) @ W_all.double()
+    (dR_ref,) = torch.autograd.grad((O64 * dO_c.double()).sum(), (R64,))
+    _check("grn_chunk_output_bwd_dr", dR_out, dR_ref, _tol("f32", 3.0))
+
+    # 5. Headwise RMSNorm + SiLU Gate fwd + bwd vs FP64 autograd
+    O_h = torch.randn(B, N, H, E, device="cuda")
+    W_h = torch.randn(H, E, device="cuda")
+    G_h = torch.randn(B, N, H, E, device="cuda")
+    dY_h = torch.randn(B, N, H, E, device="cuda")
+    Y_h, dO_h, dG_h = torch.empty_like(O_h), torch.empty_like(O_h), torch.empty_like(G_h)
+    _call(_launch("specs/grn/grn_head_rmsnorm_silu_gate_fwd.bean", "f32"), {"O": O_h, "W": W_h, "Gate": G_h, "Y": Y_h}, {"B": B, "N": N, "H": H, "E": E}, {"eps": eps}, sp)
+    _call(_launch("specs/grn/grn_head_rmsnorm_silu_gate_bwd.bean", "f32"), {"O": O_h, "W": W_h, "Gate": G_h, "dY": dY_h, "dO": dO_h, "dGate": dG_h}, {"B": B, "N": N, "H": H, "E": E}, {"eps": eps}, sp)
+    torch.cuda.synchronize()
+    O64h = O_h.double().requires_grad_(True)
+    G64h = G_h.double().requires_grad_(True)
+    Y64h = (O64h * torch.rsqrt(O64h.pow(2).mean(-1, keepdim=True) + eps) * W_h.double()[None, None, :, :]) * F.silu(G64h)
+    dO_href, dG_href = torch.autograd.grad((Y64h * dY_h.double()).sum(), (O64h, G64h))
+    _check("grn_head_rmsnorm_silu_gate_fwd", Y_h, Y64h, _tol("f32", 2.0))
+    _check("grn_head_rmsnorm_silu_gate_bwd.dO", dO_h, dO_href, _tol("f32", 3.0))
+    _check("grn_head_rmsnorm_silu_gate_bwd.dGate", dG_h, dG_href, _tol("f32", 3.0))
+    print("  [PASS] P3 GRN-v3 Complete 14-Kernel Suite (Conv4+SiLU + Dual-Lag + WY Chunkwise == O(1) Recurrent + Bwd dR + HeadRMSNorm+SiLU)")
+
+
 def main() -> int:
     print("=" * 92)
     print(" CuBean Independent Mathematical Specification Test Suite (PyTorch FP64 + Autograd + Stress)")
@@ -319,8 +763,12 @@ def main() -> int:
     test_activations_and_pos()
     test_softmax_and_cross_entropy_stress()
     test_gqa_flex_attention()
+    test_p2_flex_attention_backward()
+    test_p2_optim_and_newton_schulz()
+    test_p2_alignment_rl_flce_mlp()
+    test_p3_grn_v3_complete()
     print("=" * 92)
-    print(" ALL 20 BEAN MATHEMATICAL SPECS & ADVERSARIAL STRESS REGIMES PASSED!")
+    print(" ALL 54 BEAN MATHEMATICAL SPECS & ADVERSARIAL STRESS REGIMES PASSED!")
     print("=" * 92)
     return 0
 

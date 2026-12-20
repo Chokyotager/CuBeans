@@ -1,0 +1,21 @@
+// GRN-v3 General Causal Depthwise K-Tap Conv1D + SiLU Backward dXP (K=4 for GRN-v3)
+// Exact gradient w.r.t. padded input XP[B, NP, C] (where NP = N + K - 1) using saved C_pre.
+bean grn_conv4_silu_bwd_dx(
+    C_pre: f32[B, N, C],
+    W: f32[C, K],
+    dY: f32[B, N, C]
+) -> (dXP: f32[B, NP, C]) {
+  par b in 0..B {
+    par p in 0..NP {
+      par ch in 0..C {
+        let acc = tile_fold k in 0..K using Sum {
+          let c_val = C_pre[b, clamp_idx(p - k, N), ch]
+          let sig = 1.0 / (1.0 + exp(-c_val))
+          let dc = dY[b, clamp_idx(p - k, N), ch] * sig * (1.0 + c_val * (1.0 - sig))
+          mask((p - k >= 0) && (p - k < N), dc * W[ch, k], 0.0)
+        }
+        dXP[b, p, ch] := acc
+      }
+    }
+  }
+}

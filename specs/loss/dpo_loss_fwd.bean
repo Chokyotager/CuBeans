@@ -1,0 +1,21 @@
+// Unified Pairwise Preference Alignment Loss Forward (DPO / SimPO / CPO)
+//   logits = beta * ((pi_w - pi_l) - (ref_w - ref_l)) - margin
+//   loss   = -(1 - ls) * log_sigmoid(logits) - ls * log_sigmoid(-logits)
+// Set ref_w = ref_l = 0 for SimPO/CPO; margin = 0 for standard DPO.
+bean dpo_loss_fwd(
+    pi_w: f32[N],
+    pi_l: f32[N],
+    ref_w: f32[N],
+    ref_l: f32[N],
+    beta: f32,
+    margin: f32,
+    label_smoothing: f32
+) -> (loss: f32[N]) {
+  par i in 0..N {
+    let z = beta * ((pi_w[i] - pi_l[i]) - (ref_w[i] - ref_l[i])) - margin
+    let tail = log(1.0 + exp(-abs(z)))
+    let sp_neg = max(-z, 0.0) + tail
+    let sp_pos = max(z, 0.0) + tail
+    loss[i] := (1.0 - label_smoothing) * sp_neg + label_smoothing * sp_pos
+  }
+}

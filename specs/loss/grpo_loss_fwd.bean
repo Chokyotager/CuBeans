@@ -1,0 +1,24 @@
+// Unified PPO / GRPO / DAPO Clipped Surrogate Policy Loss + k3 KL Penalty Forward
+// Supports symmetric clipping (eps_low == eps_high) and asymmetric DAPO clipping (eps_low != eps_high).
+bean grpo_loss_fwd(
+    logp: f32[N],
+    old_logp: f32[N],
+    ref_logp: f32[N],
+    adv: f32[N],
+    valid_mask: f32[N],
+    eps_low: f32,
+    eps_high: f32,
+    beta: f32
+) -> (loss: f32[N]) {
+  par i in 0..N {
+    let lp = logp[i]
+    let ratio = exp(lp - old_logp[i])
+    let r_clip = min(max(ratio, 1.0 - eps_low), 1.0 + eps_high)
+    let a = adv[i]
+    let u1 = ratio * a
+    let u2 = r_clip * a
+    let d_ref = ref_logp[i] - lp
+    let kl_k3 = exp(d_ref) - d_ref - 1.0
+    loss[i] := valid_mask[i] * (-min(u1, u2) + beta * kl_k3)
+  }
+}

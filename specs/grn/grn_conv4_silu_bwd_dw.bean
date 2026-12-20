@@ -1,0 +1,21 @@
+// GRN-v3 General Causal Depthwise K-Tap Conv1D + SiLU Backward dW (K=4 for GRN-v3, zero atomics)
+// Computes per-batch filter gradient dW_b[B, C, K] (reduce over B when B > 1) using saved C_pre.
+bean grn_conv4_silu_bwd_dw(
+    XP: f32[B, NP, C],
+    C_pre: f32[B, N, C],
+    dY: f32[B, N, C]
+) -> (dW_b: f32[B, C, K]) {
+  par b in 0..B {
+    par ch in 0..C {
+      par k in 0..K {
+        let acc = tile_fold t in 0..N using Sum {
+          let c_val = C_pre[b, t, ch]
+          let sig = 1.0 / (1.0 + exp(-c_val))
+          let dc = dY[b, t, ch] * sig * (1.0 + c_val * (1.0 - sig))
+          dc * XP[b, clamp_idx(t + k, NP), ch]
+        }
+        dW_b[b, ch, k] := acc
+      }
+    }
+  }
+}

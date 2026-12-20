@@ -1,0 +1,29 @@
+// GRN-v3 Chunkwise Intra-Chunk Output + Inter-Chunk Merge Forward (Stage 3)
+//   O[bh, m, i, v] = O_inter[bh, m, i, v]
+//                  + sum_{j <= i} exp(min(G_q[i] - G_k[j], 0)) * (R_i @ Kw_j^T) * W_all[bh, m, j, v]
+// Note: Cq == Ck == C and G_q aliases G_k at runtime.
+bean grn_chunk_output_fwd(
+    R: f32[BH, M, Cq, E],
+    Kw: f32[BH, M, Ck, E],
+    W_all: f32[BH, M, Ck, E],
+    O_inter: f32[BH, M, Cq, E],
+    G_q: f32[BH, M, Cq],
+    G_k: f32[BH, M, Ck]
+) -> (O: f32[BH, M, Cq, E]) {
+  par bh in 0..BH {
+    par m in 0..M {
+      par i in 0..Cq {
+        let g_i = G_q[bh, m, i]
+        let intra = tile_fold j in 0..Ck using SumVec(E) {
+          let dm = exp(min(g_i - G_k[bh, m, j], 0.0))
+          let rk = contract(R[bh, m, i, :], Kw[bh, m, j, :]^T)
+          let w_causal = mask(j <= i, 1.0, 0.0)
+          (w_causal * dm * rk) * W_all[bh, m, j, :]
+        }
+        par v in 0..E {
+          O[bh, m, i, v] := O_inter[bh, m, i, v] + intra[v]
+        }
+      }
+    }
+  }
+}

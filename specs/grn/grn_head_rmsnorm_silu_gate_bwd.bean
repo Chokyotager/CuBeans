@@ -1,0 +1,39 @@
+// GRN-v3 Fused Headwise RMSNorm + SiLU Output Gate Backward (dO, dGate)
+// Exact VJP matching `grn_head_rmsnorm_silu_gate_fwd.bean`.
+bean grn_head_rmsnorm_silu_gate_bwd(
+    O: f32[B, N, H, E],
+    W: f32[H, E],
+    Gate: f32[B, N, H, E],
+    dY: f32[B, N, H, E],
+    eps: f32
+) -> (dO: f32[B, N, H, E], dGate: f32[B, N, H, E]) {
+  par b in 0..B {
+    par t in 0..N {
+      par h in 0..H {
+        let ss = tile_fold e in 0..E using Sum {
+          let x = O[b, t, h, e]
+          x * x
+        }
+        let inv_rms = rsqrt(ss / f32(E) + eps)
+        let dot_dw = tile_fold e in 0..E using Sum {
+          let g = Gate[b, t, h, e]
+          let silu_g = g / (1.0 + exp(-g))
+          (dY[b, t, h, e] * silu_g) * W[h, e] * O[b, t, h, e]
+        }
+        let coeff = dot_dw * inv_rms * inv_rms * inv_rms / f32(E)
+        par e in 0..E {
+          let x = O[b, t, h, e]
+          let w = W[h, e]
+          let g = Gate[b, t, h, e]
+          let sig = 1.0 / (1.0 + exp(-g))
+          let silu_g = g * sig
+          let dsilu_g = sig * (1.0 + g * (1.0 - sig))
+          let dy = dY[b, t, h, e]
+          let dy_norm = dy * silu_g
+          dO[b, t, h, e] := dy_norm * w * inv_rms - x * coeff
+          dGate[b, t, h, e] := dy * (x * inv_rms * w) * dsilu_g
+        }
+      }
+    }
+  }
+}

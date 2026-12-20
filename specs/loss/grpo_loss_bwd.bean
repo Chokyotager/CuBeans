@@ -1,0 +1,25 @@
+// Unified PPO / GRPO / DAPO Clipped Surrogate Policy Loss + k3 KL Penalty Backward
+// Exact subgradient dL/dlogp matching grpo_loss_fwd.bean.
+bean grpo_loss_bwd(
+    logp: f32[N],
+    old_logp: f32[N],
+    ref_logp: f32[N],
+    adv: f32[N],
+    valid_mask: f32[N],
+    dloss: f32[N],
+    eps_low: f32,
+    eps_high: f32,
+    beta: f32
+) -> (dlogp: f32[N]) {
+  par i in 0..N {
+    let lp = logp[i]
+    let ratio = exp(lp - old_logp[i])
+    let r_clip = min(max(ratio, 1.0 - eps_low), 1.0 + eps_high)
+    let a = adv[i]
+    let u1 = ratio * a
+    let u2 = r_clip * a
+    let d_surr = mask(u1 <= u2, -u1, 0.0)
+    let d_kl = beta * (1.0 - exp(ref_logp[i] - lp))
+    dlogp[i] := valid_mask[i] * dloss[i] * (d_surr + d_kl)
+  }
+}

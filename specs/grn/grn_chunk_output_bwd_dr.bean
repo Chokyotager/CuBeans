@@ -1,0 +1,29 @@
+// GRN-v3 Chunkwise Output Backward dR Intra-Chunk + Inter-Chunk Merge (Stage 3 Backward)
+//   dR[bh, m, i, k] = dR_inter[bh, m, i, k]
+//                   + sum_{j <= i} exp(min(G_q[i] - G_k[j], 0)) * (dO[i, :] @ W_all[j, :]^T) * Kw[j, k]
+// Note: Cq == Ck == C and G_q aliases G_k at runtime.
+bean grn_chunk_output_bwd_dr(
+    dO: f32[BH, M, Cq, E],
+    Kw: f32[BH, M, Ck, E],
+    W_all: f32[BH, M, Ck, E],
+    dR_inter: f32[BH, M, Cq, E],
+    G_q: f32[BH, M, Cq],
+    G_k: f32[BH, M, Ck]
+) -> (dR: f32[BH, M, Cq, E]) {
+  par bh in 0..BH {
+    par m in 0..M {
+      par i in 0..Cq {
+        let g_i = G_q[bh, m, i]
+        let dr_intra = tile_fold j in 0..Ck using SumVec(E) {
+          let dm = exp(min(g_i - G_k[bh, m, j], 0.0))
+          let dw = contract(dO[bh, m, i, :], W_all[bh, m, j, :]^T)
+          let w_causal = mask(j <= i, 1.0, 0.0)
+          (w_causal * dm * dw) * Kw[bh, m, j, :]
+        }
+        par k in 0..E {
+          dR[bh, m, i, k] := dR_inter[bh, m, i, k] + dr_intra[k]
+        }
+      }
+    }
+  }
+}

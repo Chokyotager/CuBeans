@@ -1,0 +1,12 @@
+// Muon / Polar Express Newton-Schulz Step Part 1: Batched Symmetric Gram Matrix A = X @ X^T
+bean newton_schulz_gram(
+    X: f32[B, M, K]
+) -> (A: f32[B, M, M]) {
+  par b in 0..B {
+    par i in 0..M {
+      par j in 0..M {
+        A[b, i, j] := contract(X[b, i, :], X[b, j, :]^T)
+      }
+    }
+  }
+}

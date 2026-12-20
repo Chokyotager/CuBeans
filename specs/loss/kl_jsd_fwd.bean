@@ -1,0 +1,33 @@
+// Unified Forward KL / Reverse KL / Generalized Jensen-Shannon Divergence Forward
+// Operates on normalized log-probabilities logP (teacher) and logQ (student):
+//   mode == 0: Forward KL(P || Q) = sum_v exp(logP) * (logP - logQ)
+//   mode == 1: Reverse KL(Q || P) = sum_v exp(logQ) * (logQ - logP)
+//   mode == 2: Generalized JSD_beta(P || Q) = sum_v [beta*p*(logP - logM) + (1-beta)*q*(logQ - logM)]
+//              with overflow-safe logM = log(beta*exp(logP) + (1-beta)*exp(logQ)).
+bean kl_jsd_fwd(
+    logP: f32[R, V],
+    logQ: f32[R, V],
+    beta: f32,
+    mode: i32
+) -> (loss: f32[R]) {
+  par r in 0..R {
+    let safe_b = mask(mode == 2, beta, 0.5)
+    let log_b = log(safe_b)
+    let log_1mb = log(1.0 - safe_b)
+    let acc = tile_fold v in 0..V using Sum {
+      let lp = logP[r, v]
+      let lq = logQ[r, v]
+      let p = exp(lp)
+      let q = exp(lq)
+      let fkl = p * (lp - lq)
+      let rkl = q * (lq - lp)
+      let a = lp + log_b
+      let b_t = lq + log_1mb
+      let mx = max(a, b_t)
+      let log_m = mx + log(exp(a - mx) + exp(b_t - mx))
+      let jsd = safe_b * p * (lp - log_m) + (1.0 - safe_b) * q * (lq - log_m)
+      mask(mode == 0, fkl, mask(mode == 1, rkl, jsd))
+    }
+    loss[r] := acc
+  }
+}

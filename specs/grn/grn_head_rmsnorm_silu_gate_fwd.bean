@@ -1,0 +1,27 @@
+// GRN-v3 Fused Headwise RMSNorm + SiLU Output Gate Forward
+//   Y[b, t, h, e] = (O[b, t, h, e] * rsqrt(mean(O^2) + eps) * W[h, e]) * SiLU(Gate[b, t, h, e])
+// Exact match to `_head_rms_norm(O, out_norm, eps) * F.silu(out_gate(x))` in `grn.py`.
+bean grn_head_rmsnorm_silu_gate_fwd(
+    O: f32[B, N, H, E],
+    W: f32[H, E],
+    Gate: f32[B, N, H, E],
+    eps: f32
+) -> (Y: f32[B, N, H, E]) {
+  par b in 0..B {
+    par t in 0..N {
+      par h in 0..H {
+        let ss = tile_fold e in 0..E using Sum {
+          let x = O[b, t, h, e]
+          x * x
+        }
+        let inv_rms = rsqrt(ss / f32(E) + eps)
+        par e in 0..E {
+          let normed = O[b, t, h, e] * inv_rms * W[h, e]
+          let g = Gate[b, t, h, e]
+          let silu_g = g / (1.0 + exp(-g))
+          Y[b, t, h, e] := normed * silu_g
+        }
+      }
+    }
+  }
+}

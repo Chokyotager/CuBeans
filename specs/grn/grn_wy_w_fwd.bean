@@ -1,0 +1,16 @@
+// GRN-v3 Inter-Chunk WY Effective Value Projection: W_chunk = U - P @ S_in^T
+// Exact match to `W_i = U_all[:, :, i] - P_all[:, :, i] @ S_cur.transpose(-1, -2)` in `grn.py`.
+bean grn_wy_w_fwd(
+    U: f32[BH, C, E],
+    P: f32[BH, C, E],
+    S_in: f32[BH, E, E]
+) -> (W_chunk: f32[BH, C, E]) {
+  par bh in 0..BH {
+    par c in 0..C {
+      par v in 0..E {
+        let ps = contract(P[bh, c, :], S_in[bh, v, :]^T)
+        W_chunk[bh, c, v] := U[bh, c, v] - ps
+      }
+    }
+  }
+}

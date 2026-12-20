@@ -1,0 +1,36 @@
+// Parameterized 4D Batched GQA FlexAttention Forward with Saved LogSumExp (LSE)
+// Exact companion to `gqa_flex_attn_bwd_dq.bean` and `gqa_flex_attn_bwd_dkv.bean`.
+bean gqa_flex_attn_fwd_lse(
+    Q: bf16[B, H, Nq, D],
+    K: bf16[B, H_kv, Nkv, D],
+    V: bf16[B, H_kv, Nkv, D],
+    alibi_slopes: f32[H],
+    scale: f32,
+    softcap: f32,
+    window: i32,
+    sinks: i32,
+    is_causal: i32,
+    gqa_groups: i32
+) -> (O: bf16[B, H, Nq, D], LSE: f32[B, H, Nq]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..Nq {
+        let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+        let slope = alibi_slopes[h]
+        let (m, l, O_vec) = tile_fold kv in 0..Nkv using OnlineSoftmax(D) {
+          let raw = contract(Q[b, h, q, :], K[b, kv_h, kv, :]^T) * scale
+          let safe_cap = mask(softcap > 0.0, softcap, 1.0)
+          let capped = mask(softcap > 0.0, safe_cap * tanh(raw / safe_cap), raw)
+          let biased = capped - slope * f32(q - kv)
+          let active = (is_causal == 0 || kv <= q) && (kv < sinks || kv >= q - window + 1)
+          let s_m = mask(active, biased, -1e30)
+          (lift_lse(s_m), V[b, kv_h, kv, :])
+        }
+        LSE[b, h, q] := m + log(l)
+        par d in 0..D {
+          O[b, h, q, d] := O_vec[d] / l
+        }
+      }
+    }
+  }
+}

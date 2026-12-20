@@ -1,0 +1,21 @@
+// Unified Pairwise Preference Alignment Loss Backward (DPO / SimPO / CPO)
+// Exact simplified gradient: dL/dz = label_smoothing - sigmoid(-z),
+//   d_pi_w = dloss * beta * (label_smoothing - sigmoid(-z)), d_pi_l = -d_pi_w.
+bean dpo_loss_bwd(
+    pi_w: f32[N],
+    pi_l: f32[N],
+    ref_w: f32[N],
+    ref_l: f32[N],
+    dloss: f32[N],
+    beta: f32,
+    margin: f32,
+    label_smoothing: f32
+) -> (d_pi_w: f32[N], d_pi_l: f32[N]) {
+  par i in 0..N {
+    let z = beta * ((pi_w[i] - pi_l[i]) - (ref_w[i] - ref_l[i])) - margin
+    let sig_neg = 1.0 / (1.0 + exp(z))
+    let g = dloss[i] * beta * (label_smoothing - sig_neg)
+    d_pi_w[i] := g
+    d_pi_l[i] := -g
+  }
+}

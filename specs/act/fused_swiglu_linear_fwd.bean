@@ -1,0 +1,17 @@
+// Fused Gate/Up Projection + SwiGLU MLP Forward (Tensor Core Dual-Contract)
+// Y[m, n] = SiLU(X[m, :] @ Wgate[n, :]^T + Bgate[n]) * (X[m, :] @ Wup[n, :]^T + Bup[n])
+bean fused_swiglu_linear_fwd(
+    X: bf16[M, K],
+    Wgate: bf16[N, K],
+    Wup: bf16[N, K],
+    Bgate: bf16[N],
+    Bup: bf16[N]
+) -> (Y: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let g = contract(X[m, :], Wgate[n, :]^T) + Bgate[n]
+      let u = contract(X[m, :], Wup[n, :]^T) + Bup[n]
+      Y[m, n] := (g / (1.0 + exp(-g))) * u
+    }
+  }
+}

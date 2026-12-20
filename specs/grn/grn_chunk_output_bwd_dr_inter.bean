@@ -1,0 +1,20 @@
+// GRN-v3 Chunkwise Output Backward dR Inter-Chunk Component
+//   dR_inter[bh, m, i, k] = exp(G[bh, m, i]) * sum_v dO[bh, m, i, v] * S_hist[bh, m, v, k]
+bean grn_chunk_output_bwd_dr_inter(
+    dO: f32[BH, M, C, Ev],
+    S_hist: f32[BH, M, Ev, Ek],
+    G: f32[BH, M, C]
+) -> (dR_inter: f32[BH, M, C, Ek]) {
+  par bh in 0..BH {
+    par m in 0..M {
+      par i in 0..C {
+        par k in 0..Ek {
+          let acc = tile_fold v in 0..Ev using Sum {
+            dO[bh, m, i, v] * S_hist[bh, m, v, k]
+          }
+          dR_inter[bh, m, i, k] := exp(G[bh, m, i]) * acc
+        }
+      }
+    }
+  }
+}

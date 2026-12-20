@@ -1,0 +1,24 @@
+// GRN-v3 Inter-Chunk Recurrent State Update (Parallel over BH * Ev * Ek)
+//   S_out[bh, v, k] = exp(G_last[bh]) * S_in[bh, v, k]
+//                   + sum_{c=0..C-1} W_chunk[bh, c, v] * Kw[bh, c, k] * exp(min(G_last[bh] - G[bh, c], 0))
+// Exact match to `S_cur = g_end * S_cur + W_i^T @ Kw_dec` in Chokyotager/GatedRelayNet (`grn.py`).
+bean grn_wy_s_update_fwd(
+    S_in: f32[BH, Ev, Ek],
+    W_chunk: f32[BH, C, Ev],
+    Kw: f32[BH, C, Ek],
+    G: f32[BH, C],
+    G_last: f32[BH]
+) -> (S_out: f32[BH, Ev, Ek]) {
+  par bh in 0..BH {
+    par v in 0..Ev {
+      par k in 0..Ek {
+        let g_last = G_last[bh]
+        let upd = tile_fold c in 0..C using Sum {
+          let d_end = exp(min(g_last - G[bh, c], 0.0))
+          W_chunk[bh, c, v] * (Kw[bh, c, k] * d_end)
+        }
+        S_out[bh, v, k] := exp(g_last) * S_in[bh, v, k] + upd
+      }
+    }
+  }
+}

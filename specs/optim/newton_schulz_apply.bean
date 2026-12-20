@@ -1,0 +1,17 @@
+// Muon / Polar Express Newton-Schulz Step Part 3: Fused Orthogonalisation Update Y = a*X + B @ X
+bean newton_schulz_apply(
+    X: f32[B, M, K],
+    B_mat: f32[B, M, M],
+    coeff_a: f32
+) -> (Y: f32[B, M, K]) {
+  par b in 0..B {
+    par i in 0..M {
+      par k in 0..K {
+        let bx = tile_fold j in 0..M using Sum {
+          B_mat[b, i, j] * X[b, j, k]
+        }
+        Y[b, i, k] := coeff_a * X[b, i, k] + bx
+      }
+    }
+  }
+}

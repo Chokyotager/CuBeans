@@ -1,0 +1,17 @@
+// GQA Shared-Gradient Reduction: sums per-query-head dK/dV [B, H_kv, G, Nkv, D] -> [B, H_kv, Nkv, D]
+bean gqa_grad_reduce(
+    dX_h: f32[B, H_kv, G, Nkv, D]
+) -> (dX_kv: f32[B, H_kv, Nkv, D]) {
+  par b in 0..B {
+    par kv_h in 0..H_kv {
+      par kv in 0..Nkv {
+        par d in 0..D {
+          let s = tile_fold g in 0..G using Sum {
+            dX_h[b, kv_h, g, kv, d]
+          }
+          dX_kv[b, kv_h, kv, d] := s
+        }
+      }
+    }
+  }
+}

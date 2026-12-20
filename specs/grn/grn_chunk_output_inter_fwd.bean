@@ -1,0 +1,17 @@
+// GRN-v3 Chunkwise Inter-Chunk Output Forward (Tensor Core Contract)
+//   O_inter[bh, m, i, v] = exp(G[bh, m, i]) * (R[bh, m, i, :] @ S_hist[bh, m, v, :]^T)
+bean grn_chunk_output_inter_fwd(
+    R: f32[BH, M, C, Ek],
+    S_hist: f32[BH, M, Ev, Ek],
+    G: f32[BH, M, C]
+) -> (O_inter: f32[BH, M, C, Ev]) {
+  par bh in 0..BH {
+    par m in 0..M {
+      par i in 0..C {
+        par v in 0..Ev {
+          O_inter[bh, m, i, v] := exp(G[bh, m, i]) * contract(R[bh, m, i, :], S_hist[bh, m, v, :]^T)
+        }
+      }
+    }
+  }
+}

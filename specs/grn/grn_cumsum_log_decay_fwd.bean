@@ -1,0 +1,24 @@
+// GRN-v3 Chunkwise Cumulative Log-Decay + WY Yp RHS Preparation
+// Exact match to `G = log(A_c).cumsum(-1)` and `Yp = (B_c * exp(G)) * Kw` in `grn.py`.
+// Note: Cq == Ck == C at runtime; Alpha >= 1e-4 so log(Alpha) is always finite.
+bean grn_cumsum_log_decay_fwd(
+    Kw: f32[BH, M, Cq, E],
+    Alpha: f32[BH, M, Ck],
+    Beta: f32[BH, M, Cq]
+) -> (G: f32[BH, M, Cq], Yp: f32[BH, M, Cq, E]) {
+  par bh in 0..BH {
+    par m in 0..M {
+      par i in 0..Cq {
+        let g_i = tile_fold k in 0..Ck using Sum {
+          let w_causal = mask(k <= i, 1.0, 0.0)
+          w_causal * log(Alpha[bh, m, k])
+        }
+        G[bh, m, i] := g_i
+        let bi_eg = Beta[bh, m, i] * exp(g_i)
+        par e in 0..E {
+          Yp[bh, m, i, e] := bi_eg * Kw[bh, m, i, e]
+        }
+      }
+    }
+  }
+}

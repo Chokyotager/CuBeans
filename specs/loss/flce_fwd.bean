@@ -1,0 +1,26 @@
+// Parameterized Zero-Memory Fused Linear Cross-Entropy Forward (FLCE)
+// Streams over vocabulary V without materializing [BT, V] logits!
+// Supports standalone FLCE, soft-capping, Z-loss, and ignore_index (target < 0).
+bean flce_fwd(
+    H: f32[BT, D],
+    W: f32[V, D],
+    target: i32[BT],
+    z_loss_weight: f32,
+    softcap: f32,
+    use_softcap: i32
+) -> (loss: f32[BT], lse: f32[BT]) {
+  par t in 0..BT {
+    let tgt = target[t]
+    let (m, l, z_tgt) = tile_fold v in 0..V using Product(OnlineLSE, Sum) {
+      let z_raw = contract(H[t, :], W[v, :]^T)
+      let s = mask(use_softcap == 0, z_raw, softcap * tanh(z_raw / softcap))
+      let lse_v = lift_lse(s)
+      let hit = mask(v == tgt, s, 0.0)
+      (lse_v, hit)
+    }
+    let lse_val = m + log(l)
+    let raw_loss = (lse_val - z_tgt) + z_loss_weight * lse_val * lse_val
+    lse[t] := lse_val
+    loss[t] := mask(tgt < 0, 0.0, raw_loss)
+  }
+}

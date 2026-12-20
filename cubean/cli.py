@@ -178,7 +178,7 @@ def main(argv=None) -> int:
     sp_e.add_argument("--scalars", default="")
     sp_e.add_argument("--mode-consts", default="")
     sp_e.add_argument("--dtype", default="")
-    sp_e.add_argument("--budget", type=int, default=2048)
+    sp_e.add_argument("--budget", type=int, default=4096)
     sp_e.add_argument("--iters", type=int, default=25)
     sp_e.add_argument("--gpu", type=int, default=0)
     sp_e.add_argument("--seed", type=int, default=20261220)
