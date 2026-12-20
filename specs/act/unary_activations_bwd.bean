@@ -1,0 +1,29 @@
+// Unified Parameterized Unary Activations Backward (exact analytical derivatives for all 9 modes)
+bean unary_activations_bwd(
+    X: f32[N],
+    dY: f32[N],
+    neg_slope: f32,
+    mode: i32
+) -> (dX: f32[N]) {
+  par i in 0..N {
+    let x = X[i]
+    let sig = 1.0 / (1.0 + exp(-x))
+    let g0 = sig * (1.0 + x * (1.0 - sig))
+    let g1 = 0.5 * (1.0 + erf(x * 0.7071067811865475)) + x * 0.3989422804014327 * exp(-0.5 * x * x)
+    let k_c = 0.7978845608028654
+    let th = tanh(k_c * (x + 0.044715 * x * x * x))
+    let g2 = 0.5 * (1.0 + th) + 0.5 * x * (1.0 - th * th) * k_c * (1.0 + 0.134145 * x * x)
+    let sq = 1.0 / (1.0 + exp(-1.702 * x))
+    let g3 = sq * (1.0 + 1.702 * x * (1.0 - sq))
+    let g4 = mask(x > 0.0, 1.0, 0.0)
+    let g5 = 2.0 * max(x, 0.0)
+    let g6 = mask(x >= 0.0, 1.0, neg_slope)
+    let sp = max(x, 0.0) + log(1.0 + exp(-abs(x)))
+    let tm = tanh(sp)
+    let g7 = tm + x * (1.0 - tm * tm) * sig
+    let g8 = sig
+    let a0 = mask(mode == 0, g0, mask(mode == 1, g1, mask(mode == 2, g2, g3)))
+    let a1 = mask(mode == 4, g4, mask(mode == 5, g5, mask(mode == 6, g6, mask(mode == 7, g7, g8))))
+    dX[i] := dY[i] * mask(mode < 4, a0, a1)
+  }
+}

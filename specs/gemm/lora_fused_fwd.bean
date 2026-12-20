@@ -1,0 +1,18 @@
+// P5 Fused LoRA Output Merge Forward (base linear + low-rank adapter projection in 1 kernel)
+//   Y[m, n] = (X[m, :] @ W_base[n, :]^T) + lora_scale * (H_lora[m, :] @ B_lora[n, :]^T)
+// where H_lora = X @ A_lora^T (rank R << K).
+bean lora_fused_fwd(
+    X: bf16[M, K],
+    W_base: bf16[N, K],
+    H_lora: bf16[M, R],
+    B_lora: bf16[N, R],
+    lora_scale: f32
+) -> (Y: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let base = contract(X[m, :], W_base[n, :]^T)
+      let delta = contract(H_lora[m, :], B_lora[n, :]^T)
+      Y[m, n] := base + lora_scale * delta
+    }
+  }
+}

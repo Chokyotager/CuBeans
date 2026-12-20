@@ -1,0 +1,30 @@
+// Unified O(1) Recurrent Step for Gated DeltaNet / DeltaNet / Gated Linear Attention (GLA)
+//   S_dec = alpha * S
+//   pred  = S_dec @ K
+//   delta = beta * (V - pred)              (set beta = 0, use V directly for pure GLA; alpha = 1 for DeltaNet)
+//   S_new = S_dec + (delta_mode ? beta*(V - pred) : V) @ K^T
+//   O     = S_new @ Q = alpha * (S @ Q) + eff_v * (K · Q)  [single-pass exact algebraic form]
+bean gated_deltanet_step_fwd(
+    S: f32[BH, Ev, Ek],
+    Q: f32[BH, Ek],
+    K: f32[BH, Ek],
+    V: f32[BH, Ev],
+    Alpha: f32[BH],
+    Beta: f32[BH],
+    use_delta: i32
+) -> (S_new: f32[BH, Ev, Ek], O: f32[BH, Ev]) {
+  par bh in 0..BH {
+    par v in 0..Ev {
+      let a = Alpha[bh]
+      let b = Beta[bh]
+      let kq = tile_fold k in 0..Ek using Sum { K[bh, k] * Q[bh, k] }
+      let sk = tile_fold k in 0..Ek using Sum { S[bh, v, k] * K[bh, k] }
+      let sq = tile_fold k in 0..Ek using Sum { S[bh, v, k] * Q[bh, k] }
+      let eff_v = mask(use_delta == 0, V[bh, v], b * (V[bh, v] - a * sk))
+      O[bh, v] := a * sq + eff_v * kq
+      par k in 0..Ek {
+        S_new[bh, v, k] := a * S[bh, v, k] + eff_v * K[bh, k]
+      }
+    }
+  }
+}

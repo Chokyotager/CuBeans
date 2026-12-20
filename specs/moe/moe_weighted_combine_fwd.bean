@@ -1,0 +1,15 @@
+// MoE Token-Weighted Expert Output Combination Forward
+//   Y[t, d] = sum_{k=0..K-1} W_route[t, k] * E_out[t, k, d]
+bean moe_weighted_combine_fwd(
+    E_out: f32[T, K, D],
+    W_route: f32[T, K]
+) -> (Y: f32[T, D]) {
+  par t in 0..T {
+    par d in 0..D {
+      let acc = tile_fold k in 0..K using Sum {
+        W_route[t, k] * E_out[t, k, d]
+      }
+      Y[t, d] := acc
+    }
+  }
+}

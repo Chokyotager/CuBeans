@@ -1,0 +1,20 @@
+// MoE Token-Weighted Expert Output Combination Backward (dE_out and dW_route)
+// Exact VJP of Y[t, d] = sum_k W_route[t, k] * E_out[t, k, d].
+bean moe_weighted_combine_bwd(
+    E_out: f32[T, K, D],
+    W_route: f32[T, K],
+    dY: f32[T, D]
+) -> (dE_out: f32[T, K, D], dW_route: f32[T, K]) {
+  par t in 0..T {
+    par k in 0..K {
+      let w = W_route[t, k]
+      let dw = tile_fold d in 0..D using Sum {
+        dY[t, d] * E_out[t, k, d]
+      }
+      dW_route[t, k] := dw
+      par d in 0..D {
+        dE_out[t, k, d] := w * dY[t, d]
+      }
+    }
+  }
+}

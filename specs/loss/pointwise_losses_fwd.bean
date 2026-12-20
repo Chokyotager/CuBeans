@@ -1,0 +1,23 @@
+// Unified Pointwise Losses Forward (BCE-with-Logits, MSE, L1, Huber/Smooth-L1):
+//   mode == 0: BCE-with-logits  max(x, 0) - x * y + log(1 + exp(-abs(x)))  [overflow-safe]
+//   mode == 1: MSE              (x - y)^2
+//   mode == 2: L1               abs(x - y)
+//   mode == 3: Huber(delta)     |e| <= delta ? 0.5*e^2 : delta*(|e| - 0.5*delta)
+bean pointwise_losses_fwd(
+    X: f32[N],
+    Target: f32[N],
+    delta: f32,
+    mode: i32
+) -> (Loss: f32[N]) {
+  par i in 0..N {
+    let x = X[i]
+    let y = Target[i]
+    let e = x - y
+    let ae = abs(e)
+    let l_bce = max(x, 0.0) - x * y + log(1.0 + exp(-abs(x)))
+    let l_mse = e * e
+    let l_l1 = ae
+    let l_hub = mask(ae <= delta, 0.5 * e * e, delta * (ae - 0.5 * delta))
+    Loss[i] := mask(mode == 0, l_bce, mask(mode == 1, l_mse, mask(mode == 2, l_l1, l_hub)))
+  }
+}

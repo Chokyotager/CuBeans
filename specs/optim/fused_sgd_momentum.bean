@@ -1,0 +1,23 @@
+// P5 Fused SGD + Classical / Nesterov Momentum + Weight Decay
+//   g_eff = g + wd * p
+//   v_new = momentum * v + g_eff
+//   upd   = nesterov ? (g_eff + momentum * v_new) : v_new
+//   p_out = p - lr * upd
+bean fused_sgd_momentum(
+    P: f32[N],
+    G: f32[N],
+    V: f32[N],
+    lr: f32,
+    momentum: f32,
+    wd: f32,
+    nesterov: i32
+) -> (P_out: f32[N], V_out: f32[N]) {
+  par i in 0..N {
+    let p = P[i]
+    let g_eff = G[i] + wd * p
+    let v_new = momentum * V[i] + g_eff
+    let upd = mask(nesterov == 0, v_new, g_eff + momentum * v_new)
+    P_out[i] := p - lr * upd
+    V_out[i] := v_new
+  }
+}

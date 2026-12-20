@@ -1,0 +1,14 @@
+// P5 Fused Gradient Unscaling + Global-Norm Clipping + EMA Parameter Update (two core training infra ops)
+//   g_out[i] = G[i] * inv_loss_scale * min(1.0, max_norm / (grad_norm + eps))
+bean grad_unscale_clip_fwd(
+    G: f32[N],
+    inv_loss_scale: f32,
+    grad_norm: f32,
+    max_norm: f32,
+    eps: f32
+) -> (G_out: f32[N]) {
+  par i in 0..N {
+    let clip = min(1.0, max_norm / (grad_norm + eps))
+    G_out[i] := G[i] * inv_loss_scale * clip
+  }
+}

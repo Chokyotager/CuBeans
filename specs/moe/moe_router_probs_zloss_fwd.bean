@@ -1,0 +1,21 @@
+// MoE Router Softmax / Sigmoid Routing Probabilities + Router Z-Loss Forward
+//   use_sigmoid == 0: Softmax routing probs + Z_loss = lse^2
+//   use_sigmoid == 1: Sigmoid routing probs (DeepSeek-V3 style) + Z_loss = lse^2
+bean moe_router_probs_zloss_fwd(
+    Logits: f32[T, E],
+    use_sigmoid: i32
+) -> (Probs: f32[T, E], Z_loss: f32[T]) {
+  par t in 0..T {
+    let (m, l) = tile_fold e in 0..E using OnlineLSE {
+      lift_lse(Logits[t, e])
+    }
+    let lse = m + log(l)
+    Z_loss[t] := lse * lse
+    par e in 0..E {
+      let z = Logits[t, e]
+      let p_soft = exp(z - lse)
+      let p_sig = 1.0 / (1.0 + exp(-z))
+      Probs[t, e] := mask(use_sigmoid == 0, p_soft, p_sig)
+    }
+  }
+}

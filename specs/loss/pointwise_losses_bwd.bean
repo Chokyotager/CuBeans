@@ -1,0 +1,21 @@
+// Unified Pointwise Losses Backward (exact analytical derivatives for BCE-with-Logits, MSE, L1, Huber)
+bean pointwise_losses_bwd(
+    X: f32[N],
+    Target: f32[N],
+    dLoss: f32[N],
+    delta: f32,
+    mode: i32
+) -> (dX: f32[N]) {
+  par i in 0..N {
+    let x = X[i]
+    let y = Target[i]
+    let e = x - y
+    let ae = abs(e)
+    let sgn = mask(e > 0.0, 1.0, mask(e < 0.0, -1.0, 0.0))
+    let g_bce = (1.0 / (1.0 + exp(-x))) - y
+    let g_mse = 2.0 * e
+    let g_l1 = sgn
+    let g_hub = mask(ae <= delta, e, delta * sgn)
+    dX[i] := dLoss[i] * mask(mode == 0, g_bce, mask(mode == 1, g_mse, mask(mode == 2, g_l1, g_hub)))
+  }
+}

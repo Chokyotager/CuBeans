@@ -1,0 +1,16 @@
+// Exact L2 Normalisation Forward (matching PyTorch F.normalize(X, p=2, dim=-1, eps=eps))
+bean l2norm_fwd(
+    X: f32[R, D],
+    eps: f32
+) -> (Y: f32[R, D]) {
+  par r in 0..R {
+    let ss = tile_fold d in 0..D using Sum {
+      let x = X[r, d]
+      x * x
+    }
+    let inv_nrm = 1.0 / max(sqrt(ss), eps)
+    par d in 0..D {
+      Y[r, d] := X[r, d] * inv_nrm
+    }
+  }
+}

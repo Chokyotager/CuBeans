@@ -1,0 +1,12 @@
+// P5 Fused Batched Matrix Transpose (+ Optional Dtype Cast when compiled to bf16/f16/f32)
+bean batched_transpose_fwd(
+    X: f32[B, M, N]
+) -> (Y: f32[B, N, M]) {
+  par b in 0..B {
+    par n in 0..N {
+      par m in 0..M {
+        Y[b, n, m] := X[b, m, n]
+      }
+    }
+  }
+}

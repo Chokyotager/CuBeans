@@ -1,0 +1,20 @@
+// P5 Per-Token Dynamic Absmax Symmetric Quantisation (covers INT8 qmax=127, FP8-E4M3 qmax=448, INT4 qmax=7)
+//   scale[r] = max(max_d |X[r, d]| / qmax, eps)
+//   Q[r, d]  = clamp(X[r, d] / scale[r], -qmax, qmax)
+bean per_token_absmax_quant_fwd(
+    X: f32[R, D],
+    qmax: f32,
+    eps: f32
+) -> (Q: f32[R, D], Scale: f32[R]) {
+  par r in 0..R {
+    let amax = tile_fold d in 0..D using Max {
+      abs(X[r, d])
+    }
+    let sc = max(amax / qmax, eps)
+    Scale[r] := sc
+    let inv_sc = 1.0 / sc
+    par d in 0..D {
+      Q[r, d] := min(max(X[r, d] * inv_sc, -qmax), qmax)
+    }
+  }
+}

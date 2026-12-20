@@ -1,0 +1,18 @@
+// P4 Fused Temperature-Scaled Gumbel-Max / Greedy Sampling Scorer
+//   mode == 0 (greedy):     Score[b, v] = Logits[b, v] * inv_temp
+//   mode == 1 (Gumbel-Max): Score[b, v] = Logits[b, v] * inv_temp - log(-log(clamp(U[b, v], 1e-7, 1-1e-7)))
+bean gumbel_max_score_fwd(
+    Logits: f32[B, V],
+    U_rand: f32[B, V],
+    inv_temp: f32,
+    use_gumbel: i32
+) -> (Scores: f32[B, V]) {
+  par b in 0..B {
+    par v in 0..V {
+      let z = Logits[b, v] * inv_temp
+      let u = min(max(U_rand[b, v], 0.0000001), 0.9999999)
+      let gumbel = -log(-log(u))
+      Scores[b, v] := mask(use_gumbel == 0, z, z + gumbel)
+    }
+  }
+}

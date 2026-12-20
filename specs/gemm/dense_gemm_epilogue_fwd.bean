@@ -1,0 +1,24 @@
+// P5 Unified Dense Tensor Core GEMM + Bias + Activation + Residual Epilogue
+//   C[m, n] = act(alpha * (A[m, :] @ B[n, :]^T) + bias_scale * Bias[n]) + beta * Res[m, n]
+//   act_mode == 0: linear, 1: SiLU, 2: ReLU, 3: GELU-exact
+bean dense_gemm_epilogue_fwd(
+    A: bf16[M, K],
+    B: bf16[N, K],
+    Bias: bf16[N],
+    Res: bf16[M, N],
+    alpha: f32,
+    beta: f32,
+    bias_scale: f32,
+    act_mode: i32
+) -> (C: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let z = alpha * contract(A[m, :], B[n, :]^T) + bias_scale * Bias[n]
+      let a_silu = z / (1.0 + exp(-z))
+      let a_relu = max(z, 0.0)
+      let a_gelu = 0.5 * z * (1.0 + erf(z * 0.7071067811865475))
+      let act = mask(act_mode == 0, z, mask(act_mode == 1, a_silu, mask(act_mode == 2, a_relu, a_gelu)))
+      C[m, n] := act + beta * Res[m, n]
+    }
+  }
+}

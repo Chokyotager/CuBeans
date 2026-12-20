@@ -1,0 +1,11 @@
+// P5 Fused Exponential Moving Average (EMA) Parameter Update
+//   EMA_out[i] = decay * EMA[i] + (1.0 - decay) * Param[i]
+bean ema_param_update(
+    EMA: f32[N],
+    Param: f32[N],
+    decay: f32
+) -> (EMA_out: f32[N]) {
+  par i in 0..N {
+    EMA_out[i] := decay * EMA[i] + (1.0 - decay) * Param[i]
+  }
+}

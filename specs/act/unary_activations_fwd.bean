@@ -1,0 +1,33 @@
+// Unified Parameterized Unary Activations Forward (9 activations in 1 spec):
+//   mode == 0: SiLU / Swish       x * sigmoid(x)
+//   mode == 1: GELU exact         0.5 * x * (1 + erf(x / sqrt(2)))
+//   mode == 2: GELU tanh approx   0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
+//   mode == 3: QuickGELU          x * sigmoid(1.702 * x)
+//   mode == 4: ReLU               max(x, 0)
+//   mode == 5: Squared ReLU       max(x, 0)^2
+//   mode == 6: LeakyReLU          x >= 0 ? x : neg_slope * x
+//   mode == 7: Mish               x * tanh(softplus(x))
+//   mode == 8: Softplus           max(x, 0) + log(1 + exp(-abs(x)))
+bean unary_activations_fwd(
+    X: f32[N],
+    neg_slope: f32,
+    mode: i32
+) -> (Y: f32[N]) {
+  par i in 0..N {
+    let x = X[i]
+    let y0 = x / (1.0 + exp(-x))
+    let y1 = 0.5 * x * (1.0 + erf(x * 0.7071067811865475))
+    let y2 = 0.5 * x * (1.0 + tanh(0.7978845608028654 * (x + 0.044715 * x * x * x)))
+    let y3 = x / (1.0 + exp(-1.702 * x))
+    let rx = max(x, 0.0)
+    let y4 = rx
+    let y5 = rx * rx
+    let y6 = mask(x >= 0.0, x, neg_slope * x)
+    let sp = max(x, 0.0) + log(1.0 + exp(-abs(x)))
+    let y7 = x * tanh(sp)
+    let y8 = sp
+    let a0 = mask(mode == 0, y0, mask(mode == 1, y1, mask(mode == 2, y2, y3)))
+    let a1 = mask(mode == 4, y4, mask(mode == 5, y5, mask(mode == 6, y6, mask(mode == 7, y7, y8))))
+    Y[i] := mask(mode < 4, a0, a1)
+  }
+}

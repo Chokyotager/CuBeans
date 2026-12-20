@@ -1,0 +1,32 @@
+// P5 Fused Residual + RMSNorm + Per-Token Dynamic Absmax Quantisation (FP8 / INT8 single HBM pass!)
+// Set res_scale = 0.0 for standalone RMSNorm + Quantisation, 1.0 for Residual + RMSNorm + Quantisation.
+bean rmsnorm_quant_fwd(
+    X: f32[R, D],
+    Res: f32[R, D],
+    W: f32[D],
+    eps: f32,
+    weight_offset: f32,
+    res_scale: f32,
+    qmax: f32,
+    q_eps: f32
+) -> (Q: f32[R, D], Scale: f32[R]) {
+  par r in 0..R {
+    let ss = tile_fold d in 0..D using Sum {
+      let h = X[r, d] + res_scale * Res[r, d]
+      h * h
+    }
+    let inv_rms = rsqrt(ss / f32(D) + eps)
+    let amax = tile_fold d in 0..D using Max {
+      let h = X[r, d] + res_scale * Res[r, d]
+      abs(h * inv_rms * (W[d] + weight_offset))
+    }
+    let sc = max(amax / qmax, q_eps)
+    Scale[r] := sc
+    let inv_sc = 1.0 / sc
+    par d in 0..D {
+      let h = X[r, d] + res_scale * Res[r, d]
+      let y = h * inv_rms * (W[d] + weight_offset)
+      Q[r, d] := min(max(y * inv_sc, -qmax), qmax)
+    }
+  }
+}

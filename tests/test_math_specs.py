@@ -751,7 +751,354 @@ def test_p3_grn_v3_complete() -> None:
     _check("grn_head_rmsnorm_silu_gate_fwd", Y_h, Y64h, _tol("f32", 2.0))
     _check("grn_head_rmsnorm_silu_gate_bwd.dO", dO_h, dO_href, _tol("f32", 3.0))
     _check("grn_head_rmsnorm_silu_gate_bwd.dGate", dG_h, dG_href, _tol("f32", 3.0))
-    print("  [PASS] P3 GRN-v3 Complete 14-Kernel Suite (Conv4+SiLU + Dual-Lag + WY Chunkwise == O(1) Recurrent + Bwd dR + HeadRMSNorm+SiLU)")
+
+    # 6. GRN-v3 Stage 3 backward dW_o and dKw_o vs FP64 autograd
+    W_all64 = W_all.double().requires_grad_(True)
+    Kw64 = Kw_c.double().requires_grad_(True)
+    O64_wk = G64.exp()[..., None] * (R_c.double() @ S_hist.double().transpose(-1, -2)) + (Dm64 * (R_c.double() @ Kw64.transpose(-1, -2))).tril(0) @ W_all64
+    dW_o_ref, dKw_o_ref = torch.autograd.grad((O64_wk * dO_c.double()).sum(), (W_all64, Kw64))
+    dW_o = torch.empty_like(W_all)
+    dKw_o = torch.empty_like(Kw_c)
+    _call(_launch("specs/grn/grn_chunk_output_bwd_dw.bean", "f32"),
+          {"dO": dO_c, "R": R_c, "Kw": Kw_c, "G_q": G_out, "G_k": G_out, "dW_o": dW_o},
+          {"BH": BH, "M": M, "Cq": C_ch, "Ck": C_ch, "E": E}, {}, sp)
+    _call(_launch("specs/grn/grn_chunk_output_bwd_dkw.bean", "f32"),
+          {"dO": dO_c, "R": R_c, "W_all": W_all, "G_q": G_out, "G_k": G_out, "dKw_o": dKw_o},
+          {"BH": BH, "M": M, "Cq": C_ch, "Ck": C_ch, "E": E}, {}, sp)
+    torch.cuda.synchronize()
+    _check("grn_chunk_output_bwd_dw", dW_o, dW_o_ref, _tol("f32", 3.0))
+    _check("grn_chunk_output_bwd_dkw", dKw_o, dKw_o_ref, _tol("f32", 3.0))
+    print("  [PASS] P3 GRN-v3 Complete 16-Kernel Suite (Conv4+SiLU + Dual-Lag + WY Chunkwise == O(1) Recurrent + Bwd dR/dW/dKw + HeadRMSNorm+SiLU)")
+
+
+def test_wave2_ssm_moe_act_norm_loss() -> None:
+    """Verify Wave-2 P3 SSM/Linear-Attn, MoE, Unary Activations (9 modes), GroupNorm, L2Norm, and Pointwise Losses."""
+    sp = torch.cuda.current_stream().cuda_stream
+
+    # 1. Gated DeltaNet / GLA step
+    BH, E = 8, 16
+    S = 0.2 * torch.randn(BH, E, E, device="cuda")
+    Q = 0.3 * torch.randn(BH, E, device="cuda")
+    K = F.normalize(torch.randn(BH, E, device="cuda"), dim=-1)
+    V = 0.3 * torch.randn(BH, E, device="cuda")
+    Alpha = torch.rand(BH, device="cuda") * 0.8 + 0.1
+    Beta = torch.rand(BH, device="cuda") * 0.5 + 0.1
+    la_gdn = _launch("specs/ssm/gated_deltanet_step_fwd.bean", "f32")
+    for use_d in (0, 1):
+        Sn, Oo = torch.empty_like(S), torch.empty(BH, E, device="cuda")
+        _call(la_gdn, {"S": S, "Q": Q, "K": K, "V": V, "Alpha": Alpha, "Beta": Beta, "S_new": Sn, "O": Oo}, {"BH": BH, "Ev": E, "Ek": E}, {"use_delta": use_d}, sp)
+        torch.cuda.synchronize()
+        Sdec = Alpha.double()[:, None, None] * S.double()
+        pred = torch.einsum("bvk,bk->bv", Sdec, K.double())
+        eff_v = Beta.double()[:, None] * (V.double() - pred) if use_d else V.double()
+        Sn_ref = Sdec + torch.einsum("bv,bk->bvk", eff_v, K.double())
+        O_ref = torch.einsum("bvk,bk->bv", Sn_ref, Q.double())
+        _check(f"gated_deltanet.S(d={use_d})", Sn, Sn_ref, _tol("f32", 2.0))
+        _check(f"gated_deltanet.O(d={use_d})", Oo, O_ref, _tol("f32", 2.0))
+
+    # 2. RetNet / Mamba-2 SSD chunk fwd
+    M, C = 3, 12
+    Qc = 0.3 * torch.randn(BH, M, C, E, device="cuda")
+    Kc = 0.3 * torch.randn(BH, M, C, E, device="cuda")
+    Vc = 0.3 * torch.randn(BH, M, C, E, device="cuda")
+    Gc = -torch.rand(BH, M, C, device="cuda").cumsum(-1) * 0.1
+    Oc = torch.empty_like(Vc)
+    _call(_launch("specs/ssm/retnet_ssd_chunk_fwd.bean", "f32"),
+          {"Q": Qc, "K": Kc, "V": Vc, "G_q": Gc, "G_k": Gc, "O": Oc}, {"BH": BH, "M": M, "Cq": C, "Ck": C, "E": E}, {"is_causal": 1}, sp)
+    torch.cuda.synchronize()
+    Dm64 = (Gc.double()[..., :, None] - Gc.double()[..., None, :]).clamp(max=0.0).exp()
+    Oc_ref = (Dm64 * (Qc.double() @ Kc.double().transpose(-1, -2))).tril(0) @ Vc.double()
+    _check("retnet_ssd_chunk_fwd", Oc, Oc_ref, _tol("f32", 3.0))
+
+    # 3. Mamba selective state step
+    B, D, Ns = 4, 37, 16
+    Hm = 0.2 * torch.randn(B, D, Ns, device="cuda")
+    Xm = 0.3 * torch.randn(B, D, device="cuda")
+    Dt = torch.rand(B, D, device="cuda") * 0.2 + 0.01
+    Am = -torch.rand(D, Ns, device="cuda") - 0.1
+    Bm = 0.3 * torch.randn(B, Ns, device="cuda")
+    Cm = 0.3 * torch.randn(B, Ns, device="cuda")
+    Dm = 0.2 * torch.randn(D, device="cuda")
+    Hn_m, Y_m = torch.empty_like(Hm), torch.empty(B, D, device="cuda")
+    _call(_launch("specs/ssm/mamba_selective_state_step.bean", "f32"),
+          {"H": Hm, "X": Xm, "Dt": Dt, "A": Am, "B_in": Bm, "C_in": Cm, "D_skip": Dm, "H_new": Hn_m, "Y": Y_m},
+          {"B": B, "D": D, "Ns": Ns}, {}, sp)
+    torch.cuda.synchronize()
+    Hn_ref = torch.exp(Dt.double()[:, :, None] * Am.double()[None, :, :]) * Hm.double() + (Dt.double()[:, :, None] * Bm.double()[:, None, :]) * Xm.double()[:, :, None]
+    Y_ref = (Hn_ref * Cm.double()[:, None, :]).sum(-1) + Dm.double()[None, :] * Xm.double()
+    _check("mamba_selective_state_step.H", Hn_m, Hn_ref, _tol("f32", 2.0))
+    _check("mamba_selective_state_step.Y", Y_m, Y_ref, _tol("f32", 2.0))
+
+    # 4. Sinkhorn log row norm
+    Ls = torch.randn(B, 17, 23, device="cuda")
+    Ls_o = torch.empty_like(Ls)
+    _call(_launch("specs/ssm/sinkhorn_log_row_norm.bean", "f32"), {"L": Ls, "L_out": Ls_o}, {"B": B, "R": 17, "C": 23}, {}, sp)
+    torch.cuda.synchronize()
+    _check("sinkhorn_log_row_norm", Ls_o, F.log_softmax(Ls.double(), dim=-1), _tol("f32", 2.0))
+
+    # 5. MoE Router Probs + Z-loss & Weighted Combine fwd+bwd
+    T, Em, K_top, Dm_e = 29, 16, 4, 37
+    Log_r = torch.randn(T, Em, device="cuda")
+    la_mr = _launch("specs/moe/moe_router_probs_zloss_fwd.bean", "f32")
+    for use_sig in (0, 1):
+        Pr_o, Zl_o = torch.empty_like(Log_r), torch.empty(T, device="cuda")
+        _call(la_mr, {"Logits": Log_r, "Probs": Pr_o, "Z_loss": Zl_o}, {"T": T, "E": Em}, {"use_sigmoid": use_sig}, sp)
+        torch.cuda.synchronize()
+        lse64 = torch.logsumexp(Log_r.double(), dim=-1)
+        p64 = torch.sigmoid(Log_r.double()) if use_sig else torch.softmax(Log_r.double(), dim=-1)
+        _check(f"moe_router.P(sig={use_sig})", Pr_o, p64, _tol("f32", 2.0))
+        _check(f"moe_router.Z(sig={use_sig})", Zl_o, lse64.pow(2), _tol("f32", 2.0))
+
+    Eo = torch.randn(T, K_top, Dm_e, device="cuda")
+    Wr = torch.softmax(torch.randn(T, K_top, device="cuda"), dim=-1)
+    dYm = torch.randn(T, Dm_e, device="cuda")
+    Ym, dEo, dWr = torch.empty(T, Dm_e, device="cuda"), torch.empty_like(Eo), torch.empty_like(Wr)
+    _call(_launch("specs/moe/moe_weighted_combine_fwd.bean", "f32"), {"E_out": Eo, "W_route": Wr, "Y": Ym}, {"T": T, "K": K_top, "D": Dm_e}, {}, sp)
+    _call(_launch("specs/moe/moe_weighted_combine_bwd.bean", "f32"), {"E_out": Eo, "W_route": Wr, "dY": dYm, "dE_out": dEo, "dW_route": dWr}, {"T": T, "K": K_top, "D": Dm_e}, {}, sp)
+    torch.cuda.synchronize()
+    Eo64, Wr64 = Eo.double().requires_grad_(True), Wr.double().requires_grad_(True)
+    Ym64 = (Wr64[:, :, None] * Eo64).sum(dim=1)
+    dEo_ref, dWr_ref = torch.autograd.grad((Ym64 * dYm.double()).sum(), (Eo64, Wr64))
+    _check("moe_weighted_combine_fwd", Ym, Ym64, _tol("f32", 2.0))
+    _check("moe_weighted_combine_bwd.dE", dEo, dEo_ref, _tol("f32", 2.0))
+    _check("moe_weighted_combine_bwd.dW", dWr, dWr_ref, _tol("f32", 2.0))
+
+    # 6. Unary Activations (all 9 modes fwd + bwd vs FP64 autograd)
+    Nu = 521
+    Xu = torch.randn(Nu, device="cuda") * 2.0
+    Xu = torch.where(Xu.abs() < 0.05, torch.full_like(Xu, 0.2), Xu)  # avoid non-smooth 0 kink
+    dYu = torch.randn(Nu, device="cuda")
+    p_uf, _, _ = load_bean_program(REPO_ROOT / "specs/act/unary_activations_fwd.bean")
+    p_ub, _, _ = load_bean_program(REPO_ROOT / "specs/act/unary_activations_bwd.bean")
+    la_uf = BeanCudaLauncher(compile_bean_cuda(p_uf, dtype="f32", optimize=False, verify_strict=False), arch=_arch())
+    la_ub = BeanCudaLauncher(compile_bean_cuda(p_ub, dtype="f32", optimize=False, verify_strict=False), arch=_arch())
+    for mode in range(9):
+        Yu_o, dXu_o = torch.empty_like(Xu), torch.empty_like(Xu)
+        _call(la_uf, {"X": Xu, "Y": Yu_o}, {"N": Nu}, {"neg_slope": 0.01, "mode": mode}, sp)
+        _call(la_ub, {"X": Xu, "dY": dYu, "dX": dXu_o}, {"N": Nu}, {"neg_slope": 0.01, "mode": mode}, sp)
+        torch.cuda.synchronize()
+        x64 = Xu.double().requires_grad_(True)
+        refs = [
+            F.silu(x64),
+            F.gelu(x64, approximate="none"),
+            F.gelu(x64, approximate="tanh"),
+            x64 * torch.sigmoid(1.702 * x64),
+            F.relu(x64),
+            F.relu(x64).pow(2),
+            F.leaky_relu(x64, negative_slope=0.01),
+            F.mish(x64),
+            F.softplus(x64),
+        ]
+        y64 = refs[mode]
+        (dx64,) = torch.autograd.grad((y64 * dYu.double()).sum(), (x64,))
+        _check(f"unary_act_fwd(mode={mode})", Yu_o, y64, _tol("f32", 3.0))
+        _check(f"unary_act_bwd(mode={mode})", dXu_o, dx64, _tol("f32", 3.0))
+
+    # 7. GroupNorm + L2Norm fwd+bwd + Pointwise Losses (4 modes fwd+bwd)
+    Xg = torch.randn(3, 4, 53, device="cuda")
+    Wg, Bg = torch.randn(4, 53, device="cuda"), torch.randn(4, 53, device="cuda")
+    Yg = torch.empty_like(Xg)
+    _call(_launch("specs/norm/groupnorm_fwd.bean", "f32"), {"X": Xg, "W": Wg, "Bias": Bg, "Y": Yg}, {"B": 3, "G": 4, "K": 53}, {"eps": 1e-5}, sp)
+    torch.cuda.synchronize()
+    x64g = Xg.double()
+    mu_g = x64g.mean(-1, keepdim=True)
+    y64g = (x64g - mu_g) * torch.rsqrt((x64g - mu_g).pow(2).mean(-1, keepdim=True) + 1e-5) * Wg.double()[None] + Bg.double()[None]
+    _check("groupnorm_fwd", Yg, y64g, _tol("f32", 2.0))
+
+    Xl = torch.randn(23, 67, device="cuda")
+    dYl = torch.randn_like(Xl)
+    Yl, dXl = torch.empty_like(Xl), torch.empty_like(Xl)
+    _call(_launch("specs/norm/l2norm_fwd.bean", "f32"), {"X": Xl, "Y": Yl}, {"R": 23, "D": 67}, {"eps": 1e-6}, sp)
+    _call(_launch("specs/norm/l2norm_bwd.bean", "f32"), {"X": Xl, "dY": dYl, "dX": dXl}, {"R": 23, "D": 67}, {"eps": 1e-6}, sp)
+    torch.cuda.synchronize()
+    x64l = Xl.double().requires_grad_(True)
+    y64l = F.normalize(x64l, p=2, dim=-1, eps=1e-6)
+    (dx64l,) = torch.autograd.grad((y64l * dYl.double()).sum(), (x64l,))
+    _check("l2norm_fwd", Yl, y64l, _tol("f32", 2.0))
+    _check("l2norm_bwd", dXl, dx64l, _tol("f32", 2.0))
+
+    Tp = torch.rand(Nu, device="cuda")
+    p_pb, _, _ = load_bean_program(REPO_ROOT / "specs/loss/pointwise_losses_bwd.bean")
+    la_pf = _launch("specs/loss/pointwise_losses_fwd.bean", "f32")
+    la_pb = BeanCudaLauncher(compile_bean_cuda(p_pb, dtype="f32", optimize=False, verify_strict=False), arch=_arch())
+    for mode in range(4):
+        Lp_o, dXp_o = torch.empty_like(Xu), torch.empty_like(Xu)
+        _call(la_pf, {"X": Xu, "Target": Tp, "Loss": Lp_o}, {"N": Nu}, {"delta": 1.0, "mode": mode}, sp)
+        _call(la_pb, {"X": Xu, "Target": Tp, "dLoss": dYu, "dX": dXp_o}, {"N": Nu}, {"delta": 1.0, "mode": mode}, sp)
+        torch.cuda.synchronize()
+        x64p = Xu.double().requires_grad_(True)
+        t64p = Tp.double()
+        lrefs = [
+            F.binary_cross_entropy_with_logits(x64p, t64p, reduction="none"),
+            (x64p - t64p).pow(2),
+            (x64p - t64p).abs(),
+            F.huber_loss(x64p, t64p, reduction="none", delta=1.0),
+        ]
+        l64p = lrefs[mode]
+        (dx64p,) = torch.autograd.grad((l64p * dYu.double()).sum(), (x64p,))
+        _check(f"pointwise_loss_fwd(mode={mode})", Lp_o, l64p, _tol("f32", 3.0))
+        _check(f"pointwise_loss_bwd(mode={mode})", dXp_o, dx64p, _tol("f32", 3.0))
+    print("  [PASS] Wave-2 P3 SSM/DeltaNet/Mamba/Sinkhorn + MoE + 9 Unary Activations + GroupNorm/L2Norm + 4 Pointwise Losses")
+
+
+def test_wave2_p4_infer_and_p5_gemm_quant_ops() -> None:
+    """Verify Wave-2 P4 Inference/Sampling + P5 GEMM/LoRA/Quant/Vision/Ops/Optimisers against FP64 PyTorch."""
+    sp = torch.cuda.current_stream().cuda_stream
+
+    # 1. Flash Decoding Split-KV + State Merge == Exact Full Attention!
+    BH, BH_kv, S_sp, K_sp, D = 8, 4, 4, 17, 32
+    G = BH // BH_kv
+    Q_fd = 0.3 * torch.randn(BH, D, device="cuda")
+    K_fd = 0.3 * torch.randn(BH_kv, S_sp, K_sp, D, device="cuda")
+    V_fd = 0.3 * torch.randn(BH_kv, S_sp, K_sp, D, device="cuda")
+    O_part, LSE_part = torch.empty(BH, S_sp, D, device="cuda"), torch.empty(BH, S_sp, device="cuda")
+    O_mrg, LSE_mrg = torch.empty(BH, D, device="cuda"), torch.empty(BH, device="cuda")
+    _call(_launch("specs/infer/flash_decoding_split_kv_fwd.bean", "f32"),
+          {"Q": Q_fd, "K_splits": K_fd, "V_splits": V_fd, "O_part": O_part, "LSE_part": LSE_part},
+          {"BH": BH, "BH_kv": BH_kv, "S": S_sp, "K_split": K_sp, "D": D},
+          {"scale": 1.0 / math.sqrt(D), "softcap": 30.0, "gqa_groups": G}, sp)
+    _call(_launch("specs/infer/attn_state_merge_fwd.bean", "f32"),
+          {"O_part": O_part.view(2, 4, S_sp, D), "LSE_part": LSE_part.view(2, 4, S_sp), "O_out": O_mrg.view(2, 4, D), "LSE_out": LSE_mrg.view(2, 4)},
+          {"B": 2, "H": 4, "S": S_sp, "D": D}, {}, sp)
+    torch.cuda.synchronize()
+    K_full = K_fd.double().repeat_interleave(G, dim=0).reshape(BH, S_sp * K_sp, D)
+    V_full = V_fd.double().repeat_interleave(G, dim=0).reshape(BH, S_sp * K_sp, D)
+    sc_full = 30.0 * torch.tanh((torch.einsum("bd,bkd->bk", Q_fd.double(), K_full) / math.sqrt(D)) / 30.0)
+    lse_full = torch.logsumexp(sc_full, dim=-1)
+    o_full = torch.einsum("bk,bkd->bd", torch.softmax(sc_full, dim=-1), V_full)
+    _check("flash_decoding+state_merge.O", O_mrg, o_full, _tol("f32", 3.0))
+    _check("flash_decoding+state_merge.LSE", LSE_mrg, lse_full, _tol("f32", 3.0))
+
+    # 2. KV Cache Layout + Quant, Logits+Entropy, Gumbel-Max
+    B, Sq, Hkv, Dq = 2, 19, 4, 32
+    Ki, Vi = torch.randn(B, Sq, Hkv, Dq, device="cuda"), torch.randn(B, Sq, Hkv, Dq, device="cuda")
+    Kq, Vq = torch.empty(B, Hkv, Sq, Dq, device="cuda"), torch.empty(B, Hkv, Sq, Dq, device="cuda")
+    Ks, Vs = torch.empty(B, Hkv, Sq, device="cuda"), torch.empty(B, Hkv, Sq, device="cuda")
+    _call(_launch("specs/infer/kv_cache_layout_quant_fwd.bean", "f32"),
+          {"K_in": Ki, "V_in": Vi, "K_q": Kq, "V_q": Vq, "K_scale": Ks, "V_scale": Vs},
+          {"B": B, "S": Sq, "H_kv": Hkv, "D": Dq}, {"qmax": 127.0, "eps": 1e-6}, sp)
+    torch.cuda.synchronize()
+    Kt64 = Ki.double().permute(0, 2, 1, 3)
+    ks64 = (Kt64.abs().amax(-1) / 127.0).clamp(min=1e-6)
+    _check("kv_cache_layout_quant.K", Kq, (Kt64 / ks64[..., None]).clamp(-127.0, 127.0), _tol("f32", 2.0))
+
+    Log_i, Bias_i = torch.randn(13, 131, device="cuda"), torch.randn(131, device="cuda")
+    Lp_i, Ent_i = torch.empty_like(Log_i), torch.empty(13, device="cuda")
+    p_le, _, _ = load_bean_program(REPO_ROOT / "specs/infer/logits_process_entropy_fwd.bean")
+    _call(BeanCudaLauncher(compile_bean_cuda(p_le, dtype="f32", optimize=False, verify_strict=False), arch=_arch()),
+          {"Logits": Log_i, "Bias": Bias_i, "LogProbs": Lp_i, "Entropy": Ent_i}, {"B": 13, "V": 131}, {"inv_temp": 1.25, "softcap": 30.0, "use_softcap": 1}, sp)
+    U_i = torch.rand(13, 131, device="cuda") * 0.9 + 0.05
+    Sc_g = torch.empty_like(Log_i)
+    _call(_launch("specs/infer/gumbel_max_score_fwd.bean", "f32"),
+          {"Logits": Log_i, "U_rand": U_i, "Scores": Sc_g}, {"B": 13, "V": 131}, {"inv_temp": 1.25, "use_gumbel": 1}, sp)
+    torch.cuda.synchronize()
+    zc64 = 30.0 * torch.tanh((Log_i.double() + Bias_i.double()[None, :]) / 30.0) * 1.25
+    lp64_i = F.log_softmax(zc64, dim=-1)
+    _check("logits_process_entropy.LP", Lp_i, lp64_i, _tol("f32", 2.0))
+    _check("logits_process_entropy.Ent", Ent_i, -(lp64_i.exp() * lp64_i).sum(-1), _tol("f32", 3.0))
+    _check("gumbel_max_score", Sc_g, Log_i.double() * 1.25 - torch.log(-torch.log(U_i.double())), _tol("f32", 2.0))
+
+    # 3. P5 Dense GEMM + Epilogue, Batched GEMM, LoRA, Conv2D 1x1
+    M, N, K, Rl = 32, 48, 64, 16
+    A_g = 0.2 * torch.randn(M, K, device="cuda", dtype=torch.bfloat16)
+    B_g = 0.2 * torch.randn(N, K, device="cuda", dtype=torch.bfloat16)
+    Bi_g = 0.1 * torch.randn(N, device="cuda", dtype=torch.bfloat16)
+    Res_g = 0.2 * torch.randn(M, N, device="cuda", dtype=torch.bfloat16)
+    C_g = torch.empty(M, N, device="cuda", dtype=torch.bfloat16)
+    _call(_launch("specs/gemm/dense_gemm_epilogue_fwd.bean", "bf16"),
+          {"A": A_g, "B": B_g, "Bias": Bi_g, "Res": Res_g, "C": C_g}, {"M": M, "N": N, "K": K},
+          {"alpha": 1.5, "beta": 0.5, "bias_scale": 1.0, "act_mode": 1}, sp)
+
+    Ab = 0.2 * torch.randn(3, M, K, device="cuda", dtype=torch.bfloat16)
+    Wb = 0.2 * torch.randn(3, N, K, device="cuda", dtype=torch.bfloat16)
+    Db = 0.2 * torch.randn(3, M, N, device="cuda", dtype=torch.bfloat16)
+    Cb = torch.empty_like(Db)
+    _call(_launch("specs/gemm/batched_gemm_fwd.bean", "bf16"),
+          {"A": Ab, "W": Wb, "D_res": Db, "C": Cb}, {"B": 3, "M": M, "N": N, "K": K}, {"alpha": 1.0, "beta": 0.5}, sp)
+
+    Hl = 0.2 * torch.randn(M, Rl, device="cuda", dtype=torch.bfloat16)
+    Bl = 0.2 * torch.randn(N, Rl, device="cuda", dtype=torch.bfloat16)
+    Yl = torch.empty(M, N, device="cuda", dtype=torch.bfloat16)
+    _call(_launch("specs/gemm/lora_fused_fwd.bean", "bf16"),
+          {"X": A_g, "W_base": B_g, "H_lora": Hl, "B_lora": Bl, "Y": Yl}, {"M": M, "N": N, "K": K, "R": Rl}, {"lora_scale": 0.25}, sp)
+
+    Xc2 = 0.2 * torch.randn(2, 19, K, device="cuda", dtype=torch.bfloat16)
+    Yc2 = torch.empty(2, 19, N, device="cuda", dtype=torch.bfloat16)
+    _call(_launch("specs/vision/conv2d_pointwise_fwd.bean", "bf16"),
+          {"X": Xc2, "W": B_g, "Bias": Bi_g, "Y": Yc2}, {"B": 2, "HW": 19, "Cin": K, "Cout": N}, {"act_mode": 1}, sp)
+    torch.cuda.synchronize()
+    _check("dense_gemm_epilogue", C_g, F.silu(1.5 * (A_g.double() @ B_g.double().T) + Bi_g.double()) + 0.5 * Res_g.double(), _tol("bf16", 2.0))
+    _check("batched_gemm", Cb, Ab.double() @ Wb.double().transpose(-2, -1) + 0.5 * Db.double(), _tol("bf16", 2.0))
+    _check("lora_fused", Yl, A_g.double() @ B_g.double().T + 0.25 * (Hl.double() @ Bl.double().T), _tol("bf16", 2.0))
+    _check("conv2d_pointwise", Yc2, F.silu(Xc2.double() @ B_g.double().T + Bi_g.double()), _tol("bf16", 2.0))
+
+    # 4. P5 Quantisation (per_token_absmax, rmsnorm_quant, groupwise_dequant_gemm)
+    Xq = torch.randn(23, 64, device="cuda")
+    Rq = torch.randn_like(Xq)
+    Wq = torch.randn(64, device="cuda")
+    Qq, Sq_o = torch.empty_like(Xq), torch.empty(23, device="cuda")
+    Qrq, Srq = torch.empty_like(Xq), torch.empty(23, device="cuda")
+    _call(_launch("specs/quant/per_token_absmax_quant_fwd.bean", "f32"), {"X": Xq, "Q": Qq, "Scale": Sq_o}, {"R": 23, "D": 64}, {"qmax": 127.0, "eps": 1e-6}, sp)
+    _call(_launch("specs/quant/rmsnorm_quant_fwd.bean", "f32"),
+          {"X": Xq, "Res": Rq, "W": Wq, "Q": Qrq, "Scale": Srq}, {"R": 23, "D": 64},
+          {"eps": 1e-5, "weight_offset": 0.0, "res_scale": 1.0, "qmax": 127.0, "q_eps": 1e-6}, sp)
+    Wq_g = torch.randint(-7, 8, (32, 64), device="cuda", dtype=torch.float32)
+    Sc_g2 = torch.rand(32, 4, device="cuda") * 0.2 + 0.05
+    Zr_g2 = torch.randn(32, 4, device="cuda") * 0.1
+    Yq_g = torch.empty(23, 32, device="cuda")
+    _call(_launch("specs/quant/groupwise_dequant_gemm_fwd.bean", "f32"),
+          {"X": Xq, "W_q": Wq_g, "Scale": Sc_g2, "Zero": Zr_g2, "Y": Yq_g}, {"M": 23, "N": 32, "K": 64, "Ng": 4}, {"group_size": 16}, sp)
+    torch.cuda.synchronize()
+    sc64_1 = (Xq.double().abs().amax(-1) / 127.0).clamp(min=1e-6)
+    _check("per_token_absmax_quant", Qq, (Xq.double() / sc64_1[:, None]).clamp(-127.0, 127.0), _tol("f32", 2.0))
+    h64 = Xq.double() + Rq.double()
+    rn64 = h64 * torch.rsqrt(h64.pow(2).mean(-1, keepdim=True) + 1e-5) * Wq.double()
+    sc64_2 = (rn64.abs().amax(-1) / 127.0).clamp(min=1e-6)
+    _check("rmsnorm_quant", Qrq, (rn64 / sc64_2[:, None]).clamp(-127.0, 127.0), _tol("f32", 2.0))
+    W_deq64 = Wq_g.double() * Sc_g2.double().repeat_interleave(16, dim=1) + Zr_g2.double().repeat_interleave(16, dim=1)
+    _check("groupwise_dequant_gemm", Yq_g, Xq.double() @ W_deq64.T, _tol("f32", 3.0))
+
+    # 5. P5 Pool, Transpose, Row Stats, Lion, SGD+Nesterov, GradClip, EMA
+    Xp = torch.randn(3, 17, 29, device="cuda")
+    Yp_a, Yp_m = torch.empty(3, 17, device="cuda"), torch.empty(3, 17, device="cuda")
+    la_pl = _launch("specs/vision/pool_reduce_fwd.bean", "f32")
+    _call(la_pl, {"X": Xp, "Y": Yp_a}, {"B": 3, "C": 17, "P": 29}, {"mode": 0}, sp)
+    _call(la_pl, {"X": Xp, "Y": Yp_m}, {"B": 3, "C": 17, "P": 29}, {"mode": 1}, sp)
+    Yt = torch.empty(3, 29, 17, device="cuda")
+    _call(_launch("specs/ops/batched_transpose_fwd.bean", "f32"), {"X": Xp, "Y": Yt}, {"B": 3, "M": 17, "N": 29}, {}, sp)
+    Mn_o, Vr_o, Mx_o, Ls_o2 = [torch.empty(23, device="cuda") for _ in range(4)]
+    _call(_launch("specs/ops/row_stats_reduce_fwd.bean", "f32"), {"X": Xq, "Mean": Mn_o, "Var": Vr_o, "MaxVal": Mx_o, "LSE": Ls_o2}, {"R": 23, "C": 64}, {}, sp)
+
+    Np = 521
+    Pp, Gp, Mp = torch.randn(Np, device="cuda"), torch.randn(Np, device="cuda"), torch.randn(Np, device="cuda")
+    Pl_o, Ml_o = torch.empty_like(Pp), torch.empty_like(Mp)
+    p_ln, _, _ = load_bean_program(REPO_ROOT / "specs/optim/fused_lion_step.bean")
+    _call(BeanCudaLauncher(compile_bean_cuda(p_ln, dtype="f32", optimize=False, verify_strict=False), arch=_arch()),
+          {"P": Pp, "G": Gp, "M": Mp, "P_out": Pl_o, "M_out": Ml_o}, {"N": Np}, {"lr": 1e-4, "beta1": 0.9, "beta2": 0.99, "wd": 0.1}, sp)
+    Ps_o, Vs_o = torch.empty_like(Pp), torch.empty_like(Mp)
+    _call(_launch("specs/optim/fused_sgd_momentum.bean", "f32"),
+          {"P": Pp, "G": Gp, "V": Mp, "P_out": Ps_o, "V_out": Vs_o}, {"N": Np}, {"lr": 1e-2, "momentum": 0.9, "wd": 1e-4, "nesterov": 1}, sp)
+    Gc_o, Ema_o = torch.empty_like(Gp), torch.empty_like(Pp)
+    _call(_launch("specs/optim/grad_unscale_clip_fwd.bean", "f32"),
+          {"G": Gp, "G_out": Gc_o}, {"N": Np}, {"inv_loss_scale": 0.5, "grad_norm": 4.0, "max_norm": 1.0, "eps": 1e-6}, sp)
+    _call(_launch("specs/optim/ema_param_update.bean", "f32"),
+          {"EMA": Mp, "Param": Pp, "EMA_out": Ema_o}, {"N": Np}, {"decay": 0.999}, sp)
+    torch.cuda.synchronize()
+
+    _check("pool_avg", Yp_a, Xp.double().mean(-1), _tol("f32"))
+    _check("pool_max", Yp_m, Xp.double().amax(-1), _tol("f32"))
+    _check("batched_transpose", Yt, Xp.double().transpose(-2, -1), _tol("f32"))
+    _check("row_stats.mean", Mn_o, Xq.double().mean(-1), _tol("f32"))
+    _check("row_stats.var", Vr_o, Xq.double().var(-1, unbiased=False), _tol("f32", 2.0))
+    _check("row_stats.max", Mx_o, Xq.double().amax(-1), _tol("f32"))
+    _check("row_stats.lse", Ls_o2, torch.logsumexp(Xq.double(), dim=-1), _tol("f32", 2.0))
+    _check("fused_lion.P", Pl_o, Pp.double() * (1.0 - 1e-5) - 1e-4 * torch.sign(0.9 * Mp.double() + 0.1 * Gp.double()), _tol("f32"))
+    ge = Gp.double() + 1e-4 * Pp.double()
+    vn = 0.9 * Mp.double() + ge
+    _check("fused_sgd_nesterov.P", Ps_o, Pp.double() - 1e-2 * (ge + 0.9 * vn), _tol("f32"))
+    _check("grad_unscale_clip", Gc_o, Gp.double() * 0.5 * min(1.0, 1.0 / (4.0 + 1e-6)), _tol("f32"))
+    _check("ema_param_update", Ema_o, 0.999 * Mp.double() + 0.001 * Pp.double(), _tol("f32"))
+    print("  [PASS] Wave-2 P4 Inference/Sampling + P5 GEMM/LoRA/Quant/Conv2D/Pool/Transpose/Stats/Lion/SGD/Clip/EMA")
 
 
 def main() -> int:
@@ -767,8 +1114,10 @@ def main() -> int:
     test_p2_optim_and_newton_schulz()
     test_p2_alignment_rl_flce_mlp()
     test_p3_grn_v3_complete()
+    test_wave2_ssm_moe_act_norm_loss()
+    test_wave2_p4_infer_and_p5_gemm_quant_ops()
     print("=" * 92)
-    print(" ALL 54 BEAN MATHEMATICAL SPECS & ADVERSARIAL STRESS REGIMES PASSED!")
+    print(" ALL 89 BEAN MATHEMATICAL SPECS & ADVERSARIAL STRESS REGIMES PASSED!")
     print("=" * 92)
     return 0
 

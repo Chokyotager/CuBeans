@@ -1,0 +1,19 @@
+// P5 Pointwise 1x1 Conv2D + Bias + Activation Forward (NHWC layout: [B, HW, Cin] x [Cout, Cin]^T)
+//   act_mode == 0: linear, 1: SiLU, 2: ReLU
+bean conv2d_pointwise_fwd(
+    X: bf16[B, HW, Cin],
+    W: bf16[Cout, Cin],
+    Bias: bf16[Cout],
+    act_mode: i32
+) -> (Y: bf16[B, HW, Cout]) {
+  par b in 0..B {
+    par p in 0..HW {
+      par co in 0..Cout {
+        let z = contract(X[b, p, :], W[co, :]^T) + Bias[co]
+        let a_silu = z / (1.0 + exp(-z))
+        let a_relu = max(z, 0.0)
+        Y[b, p, co] := mask(act_mode == 0, z, mask(act_mode == 1, a_silu, a_relu))
+      }
+    }
+  }
+}

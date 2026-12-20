@@ -1,0 +1,16 @@
+// P5 Batched GEMM Forward (Tensor Core Contract): C[b, m, n] = alpha * (A[b, m, :] @ B[b, n, :]^T) + beta * D[b, m, n]
+bean batched_gemm_fwd(
+    A: bf16[B, M, K],
+    W: bf16[B, N, K],
+    D_res: bf16[B, M, N],
+    alpha: f32,
+    beta: f32
+) -> (C: bf16[B, M, N]) {
+  par b in 0..B {
+    par m in 0..M {
+      par n in 0..N {
+        C[b, m, n] := alpha * contract(A[b, m, :], W[b, n, :]^T) + beta * D_res[b, m, n]
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+// Unified Chunkwise Decayed Linear Attention / RetNet Retention / Mamba-2 SSD Intra-Chunk Forward
+//   O[bh, m, i, v] = sum_{j <= i} exp(min(G_q[i] - G_k[j], 0)) * (Q_i · K_j) * V_j
+// Set G_q[i] = i * log(gamma) for RetNet, cumulative log-decay for Mamba-2 SSD / GLA, or 0 for Linear Attention.
+bean retnet_ssd_chunk_fwd(
+    Q: f32[BH, M, Cq, E],
+    K: f32[BH, M, Ck, E],
+    V: f32[BH, M, Ck, E],
+    G_q: f32[BH, M, Cq],
+    G_k: f32[BH, M, Ck],
+    is_causal: i32
+) -> (O: f32[BH, M, Cq, E]) {
+  par bh in 0..BH {
+    par m in 0..M {
+      par i in 0..Cq {
+        let g_i = G_q[bh, m, i]
+        let out_v = tile_fold j in 0..Ck using SumVec(E) {
+          let dm = exp(min(g_i - G_k[bh, m, j], 0.0))
+          let qk = contract(Q[bh, m, i, :], K[bh, m, j, :]^T)
+          let w = mask(is_causal == 0 || j <= i, 1.0, 0.0)
+          (w * dm * qk) * V[bh, m, j, :]
+        }
+        par v in 0..E {
+          O[bh, m, i, v] := out_v[v]
+        }
+      }
+    }
+  }
+}

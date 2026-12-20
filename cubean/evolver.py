@@ -10,7 +10,7 @@ Ultra-high-throughput multi-GPU architecture (~150-250+ real Tier-1 GPU evals/s)
 """
 
 from __future__ import annotations
-from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait as _cf_wait
 import ctypes as ct
 from dataclasses import dataclass, asdict
 import itertools
@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import queue
 import random
+import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -110,6 +111,7 @@ class _PreparedCampaign:
     hd_un: HostFixtureData
     hd_bns: List[HostFixtureData]
     cb_initial: _CompiledBatch
+    remaining_initial: List[Tuple[List[int], str]]
 
 
 def _split_bean_cuda(src: str, orig_kname: str, new_kname: str) -> Tuple[str, str]:
@@ -267,11 +269,15 @@ def _prepare_campaign_on_cpu(
                 break
             initial_list.append((q_r, "random"))
 
-    cb_initial = _lower_and_compile_batch(cv0, arch_cc, initial_list, nvrtc_threads)
+    # Compile only the first 256 upfront so GPUs start evaluating in <2s; stream the rest double-buffered!
+    first_chunk = initial_list[:256]
+    rem_initial = initial_list[256:]
+    cb_initial = _lower_and_compile_batch(cv0, arch_cc, first_chunk, nvrtc_threads)
     return _PreparedCampaign(
         prog=prog, spec_hash=spec_hash, cv0=cv0, dims_vec=dims_vec, default_q=default_q,
         total_space=total_space, exhaustive=exhaustive, bench_shapes=b_shapes,
         hd_al=hd_al, hd_ir=hd_ir, hd_un=hd_un, hd_bns=hd_bns, cb_initial=cb_initial,
+        remaining_initial=rem_initial,
     )
 
 
@@ -537,37 +543,79 @@ def evolve_bean_kernel(
     total_tier1_evals = 0
 
     try:
-        # 1. Execute prefetched initial batch (exhaustive ALL configs if total_space<=budget, else Seed + Matched-Random)
-        tg0 = time.perf_counter()
-        res_init = _execute_compiled_batch_on_gpu(
-            ctx, prep.cb_initial, fix_al, fix_ir, fix_bns, eff_screen, bench_iters, float("inf"),
-        )
-        t_gpu_active += time.perf_counter() - tg0
-        total_tier1_evals += len(res_init)
+        # 1. Execute prefetched initial batch + stream any remaining initial schedules double-buffered!
+        rem_q = list(prep.remaining_initial)
+        with ThreadPoolExecutor(max_workers=1) as init_bg:
+            next_init_fut: Optional[Future] = None
+            if rem_q and compile_pool is not None:
+                nxt_chunk = rem_q[:256]
+                rem_q = rem_q[256:]
+                next_init_fut = init_bg.submit(
+                    _compile_batch_parallel, compile_pool, prep.cv0, ctx.arch_cc, nxt_chunk, eff_threads, 4
+                )
 
-        seed_ev, seed_cv, seed_cubin, seed_kname = res_init[0]
-        rand_best = seed_ev
-        best_ev, best_cv, best_cubin, best_kname = seed_ev, seed_cv, seed_cubin, seed_kname
-        evo_evals: List[ScheduleEval] = [seed_ev]
+            tg0 = time.perf_counter()
+            res_init = _execute_compiled_batch_on_gpu(
+                ctx, prep.cb_initial, fix_al, fix_ir, fix_bns, eff_screen, bench_iters, float("inf"),
+            )
+            t_gpu_active += time.perf_counter() - tg0
+            total_tier1_evals += len(res_init)
 
-        if prep.exhaustive:
-            for ev_x, cv_x, cb_x, kn_x in res_init[1:]:
-                evo_evals.append(ev_x)
-                if ev_x.passed and (not best_ev.passed or ev_x.cand_ms < best_ev.cand_ms):
-                    best_ev, best_cv, best_cubin, best_kname = ev_x, cv_x, cb_x, kn_x
-            rand_best = best_ev
-        else:
-            for ev_r, _, _, _ in res_init[1:]:
-                if ev_r.passed and (not rand_best.passed or ev_r.cand_ms < rand_best.cand_ms):
-                    rand_best = ev_r
+            seed_ev, seed_cv, seed_cubin, seed_kname = res_init[0]
+            rand_best = seed_ev
+            best_ev, best_cv, best_cubin, best_kname = seed_ev, seed_cv, seed_cubin, seed_kname
+            evo_evals: List[ScheduleEval] = [seed_ev]
+
+            def _ingest_init_results(batch_res: List[Tuple[ScheduleEval, Optional[CompiledVariant], Optional[bytes], str]]) -> None:
+                nonlocal rand_best, best_ev, best_cv, best_cubin, best_kname
+                if prep.exhaustive:
+                    for ev_x, cv_x, cb_x, kn_x in batch_res:
+                        evo_evals.append(ev_x)
+                        if ev_x.passed and (not best_ev.passed or ev_x.cand_ms < best_ev.cand_ms):
+                            best_ev, best_cv, best_cubin, best_kname = ev_x, cv_x, cb_x, kn_x
+                    rand_best = best_ev
+                else:
+                    for ev_r, _, _, _ in batch_res:
+                        if ev_r.passed and (not rand_best.passed or ev_r.cand_ms < rand_best.cand_ms):
+                            rand_best = ev_r
+
+            _ingest_init_results(res_init[1:])
+
+            while next_init_fut is not None or rem_q:
+                if next_init_fut is not None:
+                    cb_chunk = next_init_fut.result()
+                    next_init_fut = None
+                else:
+                    nxt_chunk = rem_q[:256]
+                    rem_q = rem_q[256:]
+                    cb_chunk = _compile_batch_parallel(compile_pool, prep.cv0, ctx.arch_cc, nxt_chunk, eff_threads, 4)
+                if rem_q:
+                    nxt_chunk = rem_q[:256]
+                    rem_q = rem_q[256:]
+                    next_init_fut = init_bg.submit(
+                        _compile_batch_parallel, compile_pool, prep.cv0, ctx.arch_cc, nxt_chunk, eff_threads, 4
+                    )
+                cur_ref_ms = best_ev.cand_ms if (prep.exhaustive and best_ev.passed) else (rand_best.cand_ms if rand_best.passed else float("inf"))
+                tg_c = time.perf_counter()
+                chunk_res = _execute_compiled_batch_on_gpu(
+                    ctx, cb_chunk, fix_al, fix_ir, fix_bns, eff_screen, bench_iters, cur_ref_ms,
+                )
+                t_gpu_active += time.perf_counter() - tg_c
+                total_tier1_evals += len(chunk_res)
+                _ingest_init_results(chunk_res)
+
+        if not prep.exhaustive:
 
             # 2. Double-Buffered PT-DHMC + MAP-Elites QD Evolution
             evo_seen = {tuple(default_q)}
             niches: Dict[Tuple[int, int], ScheduleEval] = {}
             coord_sum: List[List[float]] = [[0.0] * sz for sz in dims_vec]
             coord_cnt: List[List[int]] = [[0] * sz for sz in dims_vec]
+            passed_cnt = 0
+            passed_lm_sum = 0.0
 
             def _record_evo(ev: ScheduleEval) -> None:
+                nonlocal passed_cnt, passed_lm_sum
                 evo_evals.append(ev)
                 if not ev.passed:
                     return
@@ -575,13 +623,14 @@ def evolve_bean_kernel(
                 if n_key not in niches or ev.cand_ms < niches[n_key].cand_ms:
                     niches[n_key] = ev
                 lm = math.log(max(ev.cand_ms, 1e-6))
+                passed_cnt += 1
+                passed_lm_sum += lm
                 for d, v in enumerate(ev.q_vec):
                     coord_sum[d][v] += lm
                     coord_cnt[d][v] += 1
 
             def _surrogate_energy(q: List[int]) -> float:
-                passed_ev = [e for e in evo_evals if e.passed]
-                mean_lm = sum(math.log(max(e.cand_ms, 1e-6)) for e in passed_ev) / max(len(passed_ev), 1)
+                mean_lm = passed_lm_sum / passed_cnt if passed_cnt > 0 else 0.0
                 e = mean_lm
                 for d, v in enumerate(q):
                     c = coord_cnt[d][v]
@@ -768,58 +817,95 @@ def evolve_campaigns_multi_gpu(
     arch_cc = ctxs[0].arch_cc
 
     ready_q: "queue.Queue[Optional[Tuple[int, Dict[str, Any], _PreparedCampaign]]]" = queue.Queue(maxsize=n_gpus * 2 + 2)
+    stop_ev = threading.Event()
     lean_futs: List[Tuple[int, Future]] = []
     lean_pool = ThreadPoolExecutor(max_workers=4)
 
+    def _put_q(item: Optional[Tuple[int, Dict[str, Any], _PreparedCampaign]]) -> bool:
+        while not stop_ev.is_set():
+            try:
+                ready_q.put(item, timeout=0.5)
+                return True
+            except queue.Full:
+                continue
+        return False
+
     def _prefetch_all() -> None:
+        # Bounded sliding-window prefetch (max_inflight = n_gpus + 2): zero RAM blowup, zero NVRTC thread thrashing!
+        max_inflight = n_gpus + 2
+        inflight: Dict[Future, Tuple[int, Dict[str, Any]]] = {}
+        it = iter(enumerate(campaigns))
+        exhausted = False
         try:
-            futs = []
-            for idx, raw_c in enumerate(campaigns):
-                c = dict(raw_c)
-                sp = Path(c["spec_path"])
-                b_sh = c.get("bench_shapes") or ([c["bench_dims"]] if "bench_dims" in c else [])
-                fut = compile_proc_pool.submit(
-                    _prepare_campaign_on_cpu,
-                    sp,
-                    arch_cc=arch_cc,
-                    dtype=c.get("dtype"),
-                    mode_consts=c.get("mode_consts"),
-                    verify_dims_aligned=c["verify_dims_aligned"],
-                    verify_dims_irregular=c["verify_dims_irregular"],
-                    verify_dims_unseen=c["verify_dims_unseen"],
-                    bench_shapes=b_sh,
-                    scalar_overrides=c.get("scalar_overrides"),
-                    budget=c.get("budget", 4096),
-                    seed=c.get("seed", 20261220),
-                    optimize=c.get("optimize", True),
-                    verify_strict=c.get("verify_strict", True),
-                    allow_fast_math=c.get("allow_fast_math", False),
-                    nvrtc_threads=per_gpu_thr,
-                    run_random_baseline=c.get("run_random_baseline", True),
-                )
-                futs.append((idx, c, fut))
-            for idx, c, fut in futs:
-                ready_q.put((idx, c, fut.result()))
+            while (not exhausted or inflight) and not stop_ev.is_set():
+                while not exhausted and len(inflight) < max_inflight and not stop_ev.is_set():
+                    try:
+                        idx, raw_c = next(it)
+                    except StopIteration:
+                        exhausted = True
+                        break
+                    c = dict(raw_c)
+                    sp = Path(c["spec_path"])
+                    b_sh = c.get("bench_shapes") or ([c["bench_dims"]] if "bench_dims" in c else [])
+                    fut = compile_proc_pool.submit(
+                        _prepare_campaign_on_cpu,
+                        sp,
+                        arch_cc=arch_cc,
+                        dtype=c.get("dtype"),
+                        mode_consts=c.get("mode_consts"),
+                        verify_dims_aligned=c["verify_dims_aligned"],
+                        verify_dims_irregular=c["verify_dims_irregular"],
+                        verify_dims_unseen=c["verify_dims_unseen"],
+                        bench_shapes=b_sh,
+                        scalar_overrides=c.get("scalar_overrides"),
+                        budget=c.get("budget", 4096),
+                        seed=c.get("seed", 20261220),
+                        optimize=c.get("optimize", True),
+                        verify_strict=c.get("verify_strict", True),
+                        allow_fast_math=c.get("allow_fast_math", False),
+                        nvrtc_threads=per_gpu_thr,
+                        run_random_baseline=c.get("run_random_baseline", True),
+                    )
+                    inflight[fut] = (idx, c)
+                if inflight:
+                    done, _ = _cf_wait(list(inflight.keys()), timeout=0.5, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        idx, c = inflight.pop(fut)
+                        if not _put_q((idx, c, fut.result())):
+                            return
+        except Exception:
+            stop_ev.set()
+            raise
         finally:
             for _ in range(n_gpus):
-                ready_q.put(None)
+                try:
+                    ready_q.put_nowait(None)
+                except queue.Full:
+                    pass
 
     def _gpu_worker(ctx: PersistentGpuContext) -> None:
-        while True:
-            item = ready_q.get()
-            if item is None:
-                return
-            idx, cfg, prep = item
-            sp = Path(cfg.pop("spec_path"))
-            prefix = cfg.pop("out_prefix")
-            cfg["gpu_id"] = ctx.gpu_id
-            cfg["persistent_ctx"] = ctx
-            cfg["prepared"] = prep
-            cfg["lean_pool"] = lean_pool
-            cfg["compile_pool"] = compile_proc_pool
-            cfg.setdefault("nvrtc_threads", per_gpu_thr)
-            fut = evolve_bean_kernel(sp, prefix, **cfg)
-            lean_futs.append((idx, fut))
+        try:
+            while not stop_ev.is_set():
+                try:
+                    item = ready_q.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    return
+                idx, cfg, prep = item
+                sp = Path(cfg.pop("spec_path"))
+                prefix = cfg.pop("out_prefix")
+                cfg["gpu_id"] = ctx.gpu_id
+                cfg["persistent_ctx"] = ctx
+                cfg["prepared"] = prep
+                cfg["lean_pool"] = lean_pool
+                cfg["compile_pool"] = compile_proc_pool
+                cfg.setdefault("nvrtc_threads", per_gpu_thr)
+                fut = evolve_bean_kernel(sp, prefix, **cfg)
+                lean_futs.append((idx, fut))
+        except Exception:
+            stop_ev.set()
+            raise
 
     try:
         with ThreadPoolExecutor(max_workers=1 + n_gpus) as pool:

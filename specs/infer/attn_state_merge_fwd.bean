@@ -1,0 +1,20 @@
+// P4 Exact Attention-State Merger (Flash Decoding / Split-KV / Cascade / Ring Attention)
+// Merges S partial outputs O_part[B, H, S, D] and LSE_part[B, H, S] in exact log-sum-exp space:
+//   LSE_out = logsumexp_s(LSE_part[b, h, s])
+//   O_out[d] = sum_s exp(LSE_part[b, h, s] - LSE_out) * O_part[b, h, s, d]
+bean attn_state_merge_fwd(
+    O_part: f32[B, H, S, D],
+    LSE_part: f32[B, H, S]
+) -> (O_out: f32[B, H, D], LSE_out: f32[B, H]) {
+  par b in 0..B {
+    par h in 0..H {
+      let (m, l, O_vec) = tile_fold s in 0..S using OnlineSoftmax(D) {
+        (lift_lse(LSE_part[b, h, s]), O_part[b, h, s, :])
+      }
+      LSE_out[b, h] := m + log(l)
+      par d in 0..D {
+        O_out[b, h, d] := O_vec[d] / l
+      }
+    }
+  }
+}

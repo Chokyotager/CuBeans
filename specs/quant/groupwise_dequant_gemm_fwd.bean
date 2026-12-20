@@ -1,0 +1,20 @@
+// P5 Groupwise Dequantisation + GEMM (W4A16 / W8A16 / GPTQ / AWQ / MX-block style)
+//   Y[m, n] = sum_{k=0..K-1} X[m, k] * (W_q[n, k] * Scale[n, k // group_size] + Zero[n, k // group_size])
+bean groupwise_dequant_gemm_fwd(
+    X: f32[M, K],
+    W_q: f32[N, K],
+    Scale: f32[N, Ng],
+    Zero: f32[N, Ng],
+    group_size: i32
+) -> (Y: f32[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = tile_fold k in 0..K using Sum {
+        let g = clamp_idx(floordiv(k, group_size), Ng)
+        let w = W_q[n, k] * Scale[n, g] + Zero[n, g]
+        X[m, k] * w
+      }
+      Y[m, n] := acc
+    }
+  }
+}

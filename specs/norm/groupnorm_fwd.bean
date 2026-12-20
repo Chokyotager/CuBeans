@@ -1,0 +1,23 @@
+// Parameterized GroupNorm / InstanceNorm Forward (set G == C for InstanceNorm, G == 1 for LayerNorm)
+// X[B, G, K] where K = (C / G) * H * W; W[G, Cg], Bias[G, Cg] with HW spatial stride.
+bean groupnorm_fwd(
+    X: f32[B, G, K],
+    W: f32[G, K],
+    Bias: f32[G, K],
+    eps: f32
+) -> (Y: f32[B, G, K]) {
+  par b in 0..B {
+    par g in 0..G {
+      let sum_x = tile_fold k in 0..K using Sum { X[b, g, k] }
+      let mu = sum_x / f32(K)
+      let var_sum = tile_fold k in 0..K using Sum {
+        let d = X[b, g, k] - mu
+        d * d
+      }
+      let inv_std = rsqrt(var_sum / f32(K) + eps)
+      par k in 0..K {
+        Y[b, g, k] := (X[b, g, k] - mu) * inv_std * W[g, k] + Bias[g, k]
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+// P5 Fused Lion Optimiser Step (decoupled weight decay + sign-interpolated momentum)
+//   c_t   = beta1 * m + (1 - beta1) * g
+//   p_out = p * (1 - lr * wd) - lr * sign(c_t)
+//   m_out = beta2 * m + (1 - beta2) * g
+bean fused_lion_step(
+    P: f32[N],
+    G: f32[N],
+    M: f32[N],
+    lr: f32,
+    beta1: f32,
+    beta2: f32,
+    wd: f32
+) -> (P_out: f32[N], M_out: f32[N]) {
+  par i in 0..N {
+    let p = P[i]
+    let g = G[i]
+    let m = M[i]
+    let c = beta1 * m + (1.0 - beta1) * g
+    let sgn = mask(c > 0.0, 1.0, mask(c < 0.0, -1.0, 0.0))
+    P_out[i] := p * (1.0 - lr * wd) - lr * sgn
+    M_out[i] := beta2 * m + (1.0 - beta2) * g
+  }
+}

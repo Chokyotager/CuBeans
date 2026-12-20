@@ -1,0 +1,26 @@
+// GRN-v3 Chunkwise Output Backward dKw_o (Stage 3 Backward — Parallel over BH * M * Ck)
+//   dKw_o[bh, m, ck, k] = sum_{cq >= ck} exp(min(G_q[cq] - G_k[ck], 0)) * (W_all_ck · dO_cq) * R[bh, m, cq, k]
+bean grn_chunk_output_bwd_dkw(
+    dO: f32[BH, M, Cq, E],
+    R: f32[BH, M, Cq, E],
+    W_all: f32[BH, M, Ck, E],
+    G_q: f32[BH, M, Cq],
+    G_k: f32[BH, M, Ck]
+) -> (dKw_o: f32[BH, M, Ck, E]) {
+  par bh in 0..BH {
+    par m in 0..M {
+      par ck in 0..Ck {
+        let g_ck = G_k[bh, m, ck]
+        let dkw_vec = tile_fold cq in 0..Cq using SumVec(E) {
+          let dm = exp(min(G_q[bh, m, cq] - g_ck, 0.0))
+          let dow = contract(W_all[bh, m, ck, :], dO[bh, m, cq, :]^T)
+          let w_causal = mask(cq >= ck, 1.0, 0.0)
+          (w_causal * dm * dow) * R[bh, m, cq, :]
+        }
+        par k in 0..E {
+          dKw_o[bh, m, ck, k] := dkw_vec[k]
+        }
+      }
+    }
+  }
+}

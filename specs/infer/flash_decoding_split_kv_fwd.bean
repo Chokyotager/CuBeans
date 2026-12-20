@@ -1,0 +1,26 @@
+// P4 Flash Decoding / Split-KV Partial Attention Forward (4D tensor layout: BH = B*H, BH_kv = B*H_kv)
+// Splits KV cache [BH_kv, S, K_split, D] across S parallel threadblocks for full SM occupancy!
+bean flash_decoding_split_kv_fwd(
+    Q: f32[BH, D],
+    K_splits: f32[BH_kv, S, K_split, D],
+    V_splits: f32[BH_kv, S, K_split, D],
+    scale: f32,
+    softcap: f32,
+    gqa_groups: i32
+) -> (O_part: f32[BH, S, D], LSE_part: f32[BH, S]) {
+  par bh in 0..BH {
+    par s in 0..S {
+      let kv_bh = clamp_idx(floordiv(bh, gqa_groups), BH_kv)
+      let safe_cap = mask(softcap > 0.0, softcap, 1.0)
+      let (m, l, O_vec) = tile_fold k in 0..K_split using OnlineSoftmax(D) {
+        let raw = contract(Q[bh, :], K_splits[kv_bh, s, k, :]^T) * scale
+        let sc = mask(softcap > 0.0, safe_cap * tanh(raw / safe_cap), raw)
+        (lift_lse(sc), V_splits[kv_bh, s, k, :])
+      }
+      LSE_part[bh, s] := m + log(l)
+      par d in 0..D {
+        O_part[bh, s, d] := O_vec[d] / l
+      }
+    }
+  }
+}

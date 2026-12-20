@@ -40,10 +40,9 @@ status:
 	python3 -m cubean status
 
 math_lean:
-	@out=$$(lean verify/CuBeanMathSpecs.lean 2>&1); \
-	status=$$?; \
+	@set -e; \
+	out=$$(lean verify/CuBeanMathSpecs.lean 2>&1) || { printf '%s\n' "$$out"; exit 1; }; \
 	printf '%s\n' "$$out"; \
-	test $$status -eq 0; \
 	if printf '%s\n' "$$out" | grep -q 'sorryAx'; then \
 	  echo "FAIL: sorryAx found in verify/CuBeanMathSpecs.lean!" >&2; \
 	  exit 1; \

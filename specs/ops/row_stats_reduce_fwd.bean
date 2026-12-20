@@ -1,0 +1,20 @@
+// P5 Row-Wise Reductions Suite (Sum, Mean, Variance, Max, LogSumExp in one fused pass)
+bean row_stats_reduce_fwd(
+    X: f32[R, C]
+) -> (Mean: f32[R], Var: f32[R], MaxVal: f32[R], LSE: f32[R]) {
+  par r in 0..R {
+    let s = tile_fold c in 0..C using Sum { X[r, c] }
+    let mu = s / f32(C)
+    let vs = tile_fold c in 0..C using Sum {
+      let d = X[r, c] - mu
+      d * d
+    }
+    let (mx, l) = tile_fold c in 0..C using OnlineLSE {
+      lift_lse(X[r, c])
+    }
+    Mean[r] := mu
+    Var[r] := vs / f32(C)
+    MaxVal[r] := mx
+    LSE[r] := mx + log(l)
+  }
+}

@@ -7,6 +7,7 @@ PCIe re-uploads, and 3x redundant NVRTC compiles while enforcing identical anti-
 
 from __future__ import annotations
 import ctypes as ct
+import math
 import os
 from pathlib import Path
 import struct
@@ -181,6 +182,13 @@ class HostFixtureData:
                         q_inputs[p.name] = float(inputs[p.name])
                 else:
                     raw = inputs[p.name]
+                    if p.dtype != "i32":
+                        if p.name in ("Alpha", "alpha"):
+                            raw = [0.1 + 0.89 / (1.0 + math.exp(-max(-10.0, min(10.0, float(v))))) for v in raw]
+                        elif p.name in ("Beta", "beta"):
+                            raw = [0.05 + 0.9 / (1.0 + math.exp(-max(-10.0, min(10.0, float(v))))) for v in raw]
+                        elif p.name == "V" and "adam" in tp.program.name.lower():
+                            raw = [abs(float(v)) + 0.05 for v in raw]
                     if p.dtype == "bf16":
                         q_inputs[p.name] = [_bf16_bits_to_float(_float_to_bf16_bits(v)) for v in raw]
                     elif p.dtype == "f16":

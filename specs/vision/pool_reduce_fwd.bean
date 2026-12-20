@@ -1,0 +1,14 @@
+// P5 Unified Global / Windowed Pooling Forward (Max Pooling & Average Pooling)
+//   mode == 0: Average Pooling (mean over P), mode == 1: Max Pooling (max over P)
+bean pool_reduce_fwd(
+    X: f32[B, C, P],
+    mode: i32
+) -> (Y: f32[B, C]) {
+  par b in 0..B {
+    par c in 0..C {
+      let s_val = tile_fold p in 0..P using Sum { X[b, c, p] }
+      let m_val = tile_fold p in 0..P using Max { X[b, c, p] }
+      Y[b, c] := mask(mode == 0, s_val / f32(P), m_val)
+    }
+  }
+}

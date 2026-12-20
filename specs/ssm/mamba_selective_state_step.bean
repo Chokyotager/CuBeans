@@ -1,0 +1,27 @@
+// Mamba / Mamba-2 O(1) Selective State-Space Update + Readout Step
+//   h_new[b, d, n] = exp(dt[b, d] * A[d, n]) * h[b, d, n] + (dt[b, d] * B_in[b, n]) * x[b, d]
+//   y[b, d]        = sum_n h_new[b, d, n] * C_in[b, n] + D_skip[d] * x[b, d]
+bean mamba_selective_state_step(
+    H: f32[B, D, Ns],
+    X: f32[B, D],
+    Dt: f32[B, D],
+    A: f32[D, Ns],
+    B_in: f32[B, Ns],
+    C_in: f32[B, Ns],
+    D_skip: f32[D]
+) -> (H_new: f32[B, D, Ns], Y: f32[B, D]) {
+  par b in 0..B {
+    par d in 0..D {
+      let dt = Dt[b, d]
+      let x = X[b, d]
+      let y_acc = tile_fold n in 0..Ns using Sum {
+        let hn = exp(dt * A[d, n]) * H[b, d, n] + (dt * B_in[b, n]) * x
+        hn * C_in[b, n]
+      }
+      Y[b, d] := y_acc + D_skip[d] * x
+      par n in 0..Ns {
+        H_new[b, d, n] := exp(dt * A[d, n]) * H[b, d, n] + (dt * B_in[b, n]) * x
+      }
+    }
+  }
+}

@@ -1,0 +1,31 @@
+// P4 Fused Inference Logits Processing + Log-Probability & Entropy Extraction
+// Applies logit bias + soft-capping + temperature scaling + exact log-softmax + Shannon entropy H(p).
+bean logits_process_entropy_fwd(
+    Logits: f32[B, V],
+    Bias: f32[V],
+    inv_temp: f32,
+    softcap: f32,
+    use_softcap: i32
+) -> (LogProbs: f32[B, V], Entropy: f32[B]) {
+  par b in 0..B {
+    let safe_cap = mask(softcap > 0.0, softcap, 1.0)
+    let (m, l) = tile_fold v in 0..V using OnlineLSE {
+      let z0 = Logits[b, v] + Bias[v]
+      let zc = mask(use_softcap == 0, z0, safe_cap * tanh(z0 / safe_cap))
+      lift_lse(zc * inv_temp)
+    }
+    let lse = m + log(l)
+    let ent = tile_fold v in 0..V using Sum {
+      let z0 = Logits[b, v] + Bias[v]
+      let zc = mask(use_softcap == 0, z0, safe_cap * tanh(z0 / safe_cap))
+      let lp = zc * inv_temp - lse
+      0.0 - exp(lp) * lp
+    }
+    Entropy[b] := ent
+    par v in 0..V {
+      let z0 = Logits[b, v] + Bias[v]
+      let zc = mask(use_softcap == 0, z0, safe_cap * tanh(z0 / safe_cap))
+      LogProbs[b, v] := zc * inv_temp - lse
+    }
+  }
+}

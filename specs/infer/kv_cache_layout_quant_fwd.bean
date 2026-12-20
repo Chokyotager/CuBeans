@@ -1,0 +1,27 @@
+// P4 KV Cache Layout Conversion + Per-Head Dynamic Absmax Quantisation (BHSD <-> BSHD + FP8/INT8 KV cache)
+// Converts [B, S, H_kv, D] -> [B, H_kv, S, D] with per-(b, h, s) dynamic absmax quantization!
+bean kv_cache_layout_quant_fwd(
+    K_in: f32[B, S, H_kv, D],
+    V_in: f32[B, S, H_kv, D],
+    qmax: f32,
+    eps: f32
+) -> (K_q: f32[B, H_kv, S, D], V_q: f32[B, H_kv, S, D], K_scale: f32[B, H_kv, S], V_scale: f32[B, H_kv, S]) {
+  par b in 0..B {
+    par h in 0..H_kv {
+      par s in 0..S {
+        let k_amax = tile_fold d in 0..D using Max { abs(K_in[b, s, h, d]) }
+        let v_amax = tile_fold d in 0..D using Max { abs(V_in[b, s, h, d]) }
+        let ks = max(k_amax / qmax, eps)
+        let vs = max(v_amax / qmax, eps)
+        K_scale[b, h, s] := ks
+        V_scale[b, h, s] := vs
+        let iks = 1.0 / ks
+        let ivs = 1.0 / vs
+        par d in 0..D {
+          K_q[b, h, s, d] := min(max(K_in[b, s, h, d] * iks, -qmax), qmax)
+          V_q[b, h, s, d] := min(max(V_in[b, s, h, d] * ivs, -qmax), qmax)
+        }
+      }
+    }
+  }
+}

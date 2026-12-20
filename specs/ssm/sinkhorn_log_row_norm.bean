@@ -1,0 +1,18 @@
+// Manifold-Constrained Hyper-Connections (mHC) Log-Domain Sinkhorn Normalisation Step
+// Normalizes each row of log-matrix L[B, R, C] to sum-to-1 in probability space:
+//   L_out[b, r, c] = L[b, r, c] - logsumexp_c(L[b, r, :])  (apply alternately with transpose for doubly stochastic)
+bean sinkhorn_log_row_norm(
+    L: f32[B, R, C]
+) -> (L_out: f32[B, R, C]) {
+  par b in 0..B {
+    par r in 0..R {
+      let (m, l) = tile_fold c in 0..C using OnlineLSE {
+        lift_lse(L[b, r, c])
+      }
+      let lse = m + log(l)
+      par c in 0..C {
+        L_out[b, r, c] := L[b, r, c] - lse
+      }
+    }
+  }
+}
