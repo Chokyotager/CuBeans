@@ -6,6 +6,7 @@ LDFLAGS := -lnvrtc -lcuda
 BIN_DIR := build
 TARGETS := $(BIN_DIR)/evolve_flex_attn_ada \
            $(BIN_DIR)/libcubean_bean_emitter.so \
+           $(BIN_DIR)/libcubean_evo_worker.so \
            $(BIN_DIR)/libbench_flex_nvrtc.so \
            $(BIN_DIR)/test_dropin_header
 
@@ -21,6 +22,9 @@ $(BIN_DIR)/evolve_flex_attn_ada: orchestrator/evolve_flex_attn_ada.cu include/cu
 
 $(BIN_DIR)/libcubean_bean_emitter.so: bean_bridge/bean_emitter_ffi.cu include/cubean/flex_attn_ada.h include/cubean/arch_profile.h | $(BIN_DIR)
 	$(NVCC) -O3 -std=c++17 -arch=$(ARCH) -shared -Xcompiler -fPIC -Iinclude -I. $< -o $@
+
+$(BIN_DIR)/libcubean_evo_worker.so: tier1/cubean_evo_worker.cu | $(BIN_DIR)
+	$(NVCC) -O3 -std=c++17 -arch=$(ARCH) -shared -Xcompiler -fPIC -Wno-deprecated-gpu-targets $< -o $@ $(LDFLAGS) -lpthread
 
 $(BIN_DIR)/libbench_flex_nvrtc.so: scripts/bench_flex_nvrtc_lib.cu include/cubean/arch_profile.h tier1/nvrtc_driver.h | $(BIN_DIR)
 	$(NVCC) -O3 -std=c++17 -arch=$(ARCH) -shared -Xcompiler -fPIC -Iinclude -I. $< -o $@ $(LDFLAGS)

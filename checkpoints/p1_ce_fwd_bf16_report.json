@@ -8,8 +8,11 @@
   },
   "schema_dim": 6,
   "total_space": 144,
-  "budget": 16,
-  "elapsed_s": 29.05,
+  "budget": 64,
+  "elapsed_s": 6.48,
+  "tier1_evals": 127,
+  "evals_per_sec": 19.6,
+  "gpu_duty_pct": 64.6,
   "dims": {
     "aligned": {
       "R": 32,
@@ -39,14 +42,14 @@
     ],
     "source": "seed",
     "passed": true,
-    "cand_ms": 0.3226,
+    "cand_ms": 0.2979840040206909,
     "regs": 30,
     "spill_bytes": 0,
     "smem_bytes": 0,
     "max_err_aligned": 0.0,
     "max_err_irregular": 0.0,
     "max_err_unseen": Infinity,
-    "compile_ms": 31.11377003369853,
+    "compile_ms": 0.9117600275203586,
     "strict_v1_ok": null,
     "fail_reason": "",
     "schedule_dict": {
@@ -61,53 +64,23 @@
   "matched_random_best": {
     "q_vec": [
       3,
-      1,
-      0,
-      2,
-      1,
-      1
-    ],
-    "source": "random",
-    "passed": true,
-    "cand_ms": 0.2898,
-    "regs": 29,
-    "spill_bytes": 0,
-    "smem_bytes": 0,
-    "max_err_aligned": 0.0,
-    "max_err_irregular": 0.0,
-    "max_err_unseen": Infinity,
-    "compile_ms": 37.836815987247974,
-    "strict_v1_ok": null,
-    "fail_reason": "",
-    "schedule_dict": {
-      "p0.block_size": 512,
-      "f0.reduce_mode": "smem_tree",
-      "f0.math_mode": "ieee",
-      "f0.unroll": 4,
-      "f1.reduce_mode": "smem_tree",
-      "f1.unroll": 2
-    }
-  },
-  "evolved_best": {
-    "q_vec": [
-      3,
       0,
       0,
       0,
       0,
       0
     ],
-    "source": "dhmc",
+    "source": "random",
     "passed": true,
-    "cand_ms": 0.2816,
+    "cand_ms": 0.27136000990867615,
     "regs": 32,
     "spill_bytes": 0,
     "smem_bytes": 0,
     "max_err_aligned": 0.0,
     "max_err_irregular": 0.0,
-    "max_err_unseen": 0.0,
-    "compile_ms": 32.1386189898476,
-    "strict_v1_ok": true,
+    "max_err_unseen": Infinity,
+    "compile_ms": 0.6649899878539145,
+    "strict_v1_ok": null,
     "fail_reason": "",
     "schedule_dict": {
       "p0.block_size": 512,
@@ -118,9 +91,129 @@
       "f1.unroll": 1
     }
   },
-  "speedup_vs_seed": 1.1456,
-  "speedup_vs_matched_random": 1.0291,
+  "evolved_best": {
+    "q_vec": [
+      3,
+      1,
+      0,
+      2,
+      1,
+      0
+    ],
+    "source": "dhmc",
+    "passed": true,
+    "cand_ms": 0.27136000990867615,
+    "regs": 33,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": 0.0,
+    "compile_ms": 0.820469984319061,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 512,
+      "f0.reduce_mode": "smem_tree",
+      "f0.math_mode": "ieee",
+      "f0.unroll": 4,
+      "f1.reduce_mode": "smem_tree",
+      "f1.unroll": 1
+    }
+  },
+  "speedup_vs_seed": 1.0981,
+  "speedup_vs_matched_random": 1.0,
   "pareto_front": [
+    {
+      "q_vec": [
+        3,
+        1,
+        0,
+        2,
+        1,
+        0
+      ],
+      "source": "dhmc",
+      "passed": true,
+      "cand_ms": 0.27136000990867615,
+      "regs": 33,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": 0.0,
+      "compile_ms": 0.820469984319061,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 512,
+        "f0.reduce_mode": "smem_tree",
+        "f0.math_mode": "ieee",
+        "f0.unroll": 4,
+        "f1.reduce_mode": "smem_tree",
+        "f1.unroll": 1
+      }
+    },
+    {
+      "q_vec": [
+        3,
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "source": "dhmc",
+      "passed": true,
+      "cand_ms": 0.27136000990867615,
+      "regs": 32,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": Infinity,
+      "compile_ms": 1.0874810395762324,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 512,
+        "f0.reduce_mode": "smem_tree",
+        "f0.math_mode": "ieee",
+        "f0.unroll": 1,
+        "f1.reduce_mode": "warp_shfl",
+        "f1.unroll": 1
+      }
+    },
+    {
+      "q_vec": [
+        3,
+        0,
+        0,
+        2,
+        1,
+        0
+      ],
+      "source": "dhmc",
+      "passed": true,
+      "cand_ms": 0.27136000990867615,
+      "regs": 30,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": Infinity,
+      "compile_ms": 1.0344900074414909,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 512,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.math_mode": "ieee",
+        "f0.unroll": 4,
+        "f1.reduce_mode": "smem_tree",
+        "f1.unroll": 1
+      }
+    },
     {
       "q_vec": [
         3,
@@ -132,21 +225,51 @@
       ],
       "source": "dhmc",
       "passed": true,
-      "cand_ms": 0.2816,
+      "cand_ms": 0.27136000990867615,
       "regs": 32,
       "spill_bytes": 0,
       "smem_bytes": 0,
       "max_err_aligned": 0.0,
       "max_err_irregular": 0.0,
-      "max_err_unseen": 0.0,
-      "compile_ms": 32.1386189898476,
-      "strict_v1_ok": true,
+      "max_err_unseen": Infinity,
+      "compile_ms": 1.0586000280454755,
+      "strict_v1_ok": null,
       "fail_reason": "",
       "schedule_dict": {
         "p0.block_size": 512,
         "f0.reduce_mode": "warp_shfl",
         "f0.math_mode": "ieee",
         "f0.unroll": 1,
+        "f1.reduce_mode": "warp_shfl",
+        "f1.unroll": 1
+      }
+    },
+    {
+      "q_vec": [
+        3,
+        1,
+        0,
+        2,
+        0,
+        0
+      ],
+      "source": "dhmc",
+      "passed": true,
+      "cand_ms": 0.27136000990867615,
+      "regs": 32,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": Infinity,
+      "compile_ms": 1.0163999977521598,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 512,
+        "f0.reduce_mode": "smem_tree",
+        "f0.math_mode": "ieee",
+        "f0.unroll": 4,
         "f1.reduce_mode": "warp_shfl",
         "f1.unroll": 1
       }

@@ -133,6 +133,28 @@ def _find_atomic_outputs(prog: BeanProgram) -> List[str]:
     })
 
 
+def compile_schedule_only(base_cv: CompiledVariant, q_vec: List[int]) -> CompiledVariant:
+    """Fast-path schedule lowering reusing frozen `base_cv.tp` & `base_cv.schema` (skips redundant opt/typecheck)."""
+    t0 = time.perf_counter()
+    schema = base_cv.schema
+    q = [int(x) % k.limit for x, k in zip(q_vec, schema.knobs)]
+    sdict = schema.unpack(q)
+    km = lower_typed_program(base_cv.tp, "cuda", sdict, q)
+    cuda_src = emit_cuda(km, km.name)
+    compile_ms = (time.perf_counter() - t0) * 1000.0
+    return CompiledVariant(
+        prog=base_cv.prog,
+        orig_prog=base_cv.orig_prog,
+        tp=base_cv.tp,
+        schema=schema,
+        q_vec=q,
+        km=km,
+        cuda_src=cuda_src,
+        compile_ms=compile_ms,
+        skip_plans_count=base_cv.skip_plans_count,
+    )
+
+
 def compile_bean_cuda(
     prog: BeanProgram,
     *,
