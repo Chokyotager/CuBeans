@@ -2,6 +2,7 @@ NVCC := /usr/local/cuda/bin/nvcc
 ARCH ?= native
 NVCC_FLAGS := -O3 -std=c++17 -arch=$(ARCH) -Wno-deprecated-gpu-targets -Iinclude -I.
 LDFLAGS := -lnvrtc -lcuda
+PY_TORCH ?= $(shell if [ -x /home/hilbert/miniconda3/envs/distogram/bin/python3 ]; then echo /home/hilbert/miniconda3/envs/distogram/bin/python3; else echo python3; fi)
 
 BIN_DIR := build
 TARGETS := $(BIN_DIR)/evolve_flex_attn_ada \
@@ -10,7 +11,7 @@ TARGETS := $(BIN_DIR)/evolve_flex_attn_ada \
            $(BIN_DIR)/libbench_flex_nvrtc.so \
            $(BIN_DIR)/test_dropin_header
 
-.PHONY: all clean bean_build test status
+.PHONY: all clean bean_build math_lean math_specs test status
 
 all: $(TARGETS)
 
@@ -38,7 +39,20 @@ bean_build: all
 status:
 	python3 -m cubean status
 
-test: bean_build
+math_lean:
+	@out=$$(lean verify/CuBeanMathSpecs.lean 2>&1); \
+	status=$$?; \
+	printf '%s\n' "$$out"; \
+	test $$status -eq 0; \
+	if printf '%s\n' "$$out" | grep -q 'sorryAx'; then \
+	  echo "FAIL: sorryAx found in verify/CuBeanMathSpecs.lean!" >&2; \
+	  exit 1; \
+	fi
+
+math_specs:
+	$(PY_TORCH) -u tests/test_math_specs.py
+
+test: bean_build math_lean math_specs
 	./$(BIN_DIR)/test_dropin_header
 	python3 -m cubean regress
 

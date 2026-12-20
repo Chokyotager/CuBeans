@@ -1,16 +1,18 @@
 # CuBean (CuBeans) — Comprehensive GPU Kernel Optimisation Suite
 
-**CuBean** is a modular, automated GPU kernel evolution and formal verification suite built on unmodified upstream **[Bean](https://github.com/Chokyotager/Bean)** (`a973631`), combining **Parallel-Tempered Discontinuous Hamiltonian Monte Carlo (PT-DHMC)** + **MAP-Elites Quality-Diversity**, defense-in-depth **anti-reward-hacking** auditing, and **Lean 4 `strict_v1`** translation validation (`0 sorryAx`).
+**CuBean** is a modular, automated GPU kernel evolution and formal verification suite built on unmodified upstream **[Bean](https://github.com/Chokyotager/Bean)** (`v0.2`, `ded6831`), combining **Parallel-Tempered Discontinuous Hamiltonian Monte Carlo (PT-DHMC)** + **MAP-Elites Quality-Diversity**, defense-in-depth **anti-reward-hacking** auditing, **Lean 4 `strict_v1`** compiler-correctness proofs (`0 sorryAx`), and **Lean 4 + FP64 PyTorch autograd** mathematical-specification proofs (`0 sorryAx`).
 
-## Architecture (Migrated to Upstream Bean `a973631`)
+## Architecture (Migrated to Upstream Bean `ded6831` / `v0.2`)
 
 - **Immutable Mathematical Specs (`specs/`)**: Pure-math, parameterized `.bean` and lossless `.gbean` v2 specifications frozen by SHA-256 `spec_hash` during schedule search.
-- **Hybrid Codegen & Strict Verification (`cubean/bean_engine.py`, `bean_bridge/`)**:
-  - Uses unmodified upstream `external/Bean` (`a973631`) for generic CUDA/ROCm/CPU/PyTorch compilation, multi-dtype (`bf16`/`f16`/`f32`) & `i32` mode specialization, 1- & 2-segment `IntervalSkip.lean` proofs, `.gbean` v2 encoding, multi-schedule Pareto `.cuh`/PyTorch bundles (`bean_bundle.py`), and **Lean 4 `strict_v1`** compiler-correctness verification (`verify_ml_strict`, `verify_dispatch_implies_strict`, `verify_interval_skip_strict`).
-  - Retains pluggable Tensor-Core accelerator backends (`include/cubean/flex_attn_ada.h`, `export/cubean_flex_attention.cuh`) triggered structurally from `.bean` ASTs.
-- **Automated Schedule Evolver (`cubean/evolver.py`)**:
-  - Always compares **Seed vs Matched-Budget Random Search vs PT-DHMC + MAP-Elites QD** on identical budgets, recording Pareto frontiers across `(latency_ms, smem_bytes, max_abs_err)`.
-  - Precomputes `AuditFixture` binaries & FP64 oracles once per campaign and parallelizes CPU NVRTC compilation/verification across cores while keeping GPU L2-flushed timing strictly serialized per GPU.
+- **Two-Layer Formal & Numerical Verification**:
+  - **Compiler Correctness (`cubean/bean_engine.py`, `external/Bean`)**: Unmodified upstream Bean `ded6831` (`v0.2`) proves the emitted CUDA refines the `.bean` AST (`strict_v1`, `0 sorryAx`) across multi-dtype (`bf16`/`f16`/`f32`) and `i32` mode specializations, lossless `.gbean` v2 encoding, and multi-schedule Pareto `.cuh`/PyTorch bundles (`bean_bundle.py`).
+  - **Mathematical Specification Correctness (`verify/CuBeanMathSpecs.lean`, `tests/test_math_specs.py`)**:
+    - `verify/CuBeanMathSpecs.lean`: **17 Lean 4 Core theorems** (`Lean.Grind.CommRing`, **`0 sorryAx`**, zero custom axioms) proving RoPE orthogonality/norm preservation/adjoint, exact analytical first-order VJPs for SwiGLU, GeGLU, RMSNorm/Gemma, Modulated RMSNorm, LayerNorm, Softmax, LogSoftmax, shift-invariances, unified Cross-Entropy gradient & row-sum conservation, softcap chain rule, and FlashAttention online-softmax tile merge exactness.
+    - `tests/test_math_specs.py`: Independent **FP64 PyTorch + `torch.autograd.grad`** + adversarial stress suite (extreme `±50` logits, zero-variance constant rows, irregular prime shapes, every `i32` mode/branch) verifying all **20 `.bean` specs** directly against compiled CUDA execution.
+- **High-Throughput Multi-GPU Schedule Evolver (`cubean/evolver.py`, `cubean/gpu_worker.py`, `tier1/cubean_evo_worker.cu`)**:
+  - Always compares **Seed vs Matched-Budget Random Search vs PT-DHMC + MAP-Elites QD** (default `budget = 2,048`, auto-exhaustive when `total_space <= budget`), optimizing **multi-shape geometric-mean latency** across `bench_shapes` and exporting regime-dispatched `WorkloadRule(dim_bounds=...)` Pareto bundles.
+  - Persistent CUDA contexts, VRAM-resident fixtures, GPU-side 16 KB canary + FP32-oracle reduction, fat-CUBIN NVRTC batching (`k_per_tu=6`), pipelined `>= 2.6× L2`-flushed event-array timing, and two-stage screen/confirm evaluation (`137 – 332 evals/s`, `97% – 100%` GPU duty).
   - Enforces `0 B` spill/lmem, Poison-NaN + 16 KB canary guard bands, aligned/irregular (prime)/unseen held-out shapes, and Lean 4 `strict_v1` IEEE FP contracts.
 - **L2-Flushed Benchmark & Gradient Suite (`cubean/bench.py`, `scripts/bench_p1_vs_liger.py`)**:
   - Compiles any Bean-evolved CUDA kernel into an in-process `.so` for zero-copy PyTorch CUDA tensor execution (`data_ptr()`), verifying independent FP64 PyTorch forward references and FP64 autograd gradients alongside 51-iteration interleaved `A/B/B/A` timing with `256 MB` (`>= 4× L2`) cache flush.
@@ -70,8 +72,10 @@ Every P1 kernel below is synthesized from a clean 10–30 line `.bean` spec, exp
 # Build CuBean core + upstream Bean Lean core & CUDA runtime
 make bean_build
 
-# Run P0 regression suite + registry audit
+# Run full verification: Lean 4 math-spec proofs + FP64 PyTorch autograd + P0 regression + registry audit
 make test
+make math_lean
+make math_specs
 python3 -m cubean status
 python3 -m cubean audit
 
