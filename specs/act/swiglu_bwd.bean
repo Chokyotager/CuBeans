@@ -1,0 +1,18 @@
+// SwiGLU Backward (Liger LigerSiLUMulFunction backward): computes exact dG and dU
+bean swiglu_bwd(
+    G: f32[R, D],
+    U: f32[R, D],
+    dY: f32[R, D]
+) -> (dG: f32[R, D], dU: f32[R, D]) {
+  par r in 0..R {
+    par d in 0..D {
+      let g = G[r, d]
+      let u = U[r, d]
+      let dy = dY[r, d]
+      let sig = 1.0 / (1.0 + exp(-g))
+      let silu = g * sig
+      dU[r, d] := dy * silu
+      dG[r, d] := dy * u * sig * (1.0 + g * (1.0 - sig))
+    }
+  }
+}

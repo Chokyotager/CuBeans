@@ -1,0 +1,151 @@
+{
+  "out_prefix": "p1_rope_fwd_bf16",
+  "spec_path": "specs/pos/rope_fwd.bean",
+  "spec_hash": "a0a73ef4d037b34c",
+  "dtype": "bf16",
+  "mode_consts": {},
+  "schema_dim": 2,
+  "total_space": 12,
+  "budget": 16,
+  "elapsed_s": 19.75,
+  "dims": {
+    "aligned": {
+      "BH": 4,
+      "T": 32,
+      "Dh": 32
+    },
+    "irregular": {
+      "BH": 5,
+      "T": 29,
+      "Dh": 37
+    },
+    "unseen": {
+      "BH": 3,
+      "T": 41,
+      "Dh": 48
+    },
+    "bench": {
+      "BH": 64,
+      "T": 2048,
+      "Dh": 64
+    }
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.1413,
+    "regs": 36,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": Infinity,
+    "compile_ms": 8.81724600913003,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p2.unroll": 2
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      0,
+      1
+    ],
+    "source": "random",
+    "passed": true,
+    "cand_ms": 0.1219,
+    "regs": 36,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": Infinity,
+    "compile_ms": 8.05734598543495,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p2.unroll": 2
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      0,
+      1
+    ],
+    "source": "dhmc",
+    "passed": true,
+    "cand_ms": 0.1208,
+    "regs": 36,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": 0.0,
+    "compile_ms": 8.4126649890095,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p2.unroll": 2
+    }
+  },
+  "speedup_vs_seed": 1.1697,
+  "speedup_vs_matched_random": 1.0091,
+  "pareto_front": [
+    {
+      "q_vec": [
+        0,
+        1
+      ],
+      "source": "dhmc",
+      "passed": true,
+      "cand_ms": 0.1208,
+      "regs": 36,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": 0.0,
+      "compile_ms": 8.4126649890095,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p2.unroll": 2
+      }
+    },
+    {
+      "q_vec": [
+        0,
+        0
+      ],
+      "source": "dhmc",
+      "passed": true,
+      "cand_ms": 0.1208,
+      "regs": 36,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": Infinity,
+      "compile_ms": 8.059174986556172,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p2.unroll": 1
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/p1_rope_fwd_bf16_best.cu",
+    "gbean": "checkpoints/p1_rope_fwd_bf16_best.gbean"
+  }
+}

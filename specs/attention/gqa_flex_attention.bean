@@ -1,0 +1,38 @@
+// Parameterised 4D Batched GQA Generalized FlexAttention (Bean a973631)
+//
+// Uses Bean's native 4D contractions, GQA `floordiv`, per-head `alibi_slopes[h]`,
+// `i32` scalar ABI (`window`, `sinks`, `is_causal`, `gqa_groups`), exact `OnlineSoftmax(D)`
+// monoid identity `absent`, and normalized lower bound `kv >= q - window + 1` so Bean's
+// `IntervalSkip.lean` automatically extracts 1- & 2-segment block-sparse tile skipping!
+bean gqa_flex_attention(
+    Q: bf16[B, H, Nq, D],
+    K: bf16[B, H_kv, Nkv, D],
+    V: bf16[B, H_kv, Nkv, D],
+    alibi_slopes: f32[H],
+    scale: f32,
+    softcap: f32,
+    window: i32,
+    sinks: i32,
+    is_causal: i32,
+    gqa_groups: i32
+) -> (O: bf16[B, H, Nq, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..Nq {
+        let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+        let slope = alibi_slopes[h]
+        let (m, l, O_vec) = tile_fold kv in 0..Nkv using OnlineSoftmax(D) {
+          let raw = contract(Q[b, h, q, :], K[b, kv_h, kv, :]^T) * scale
+          let safe_cap = mask(softcap > 0.0, softcap, 1.0)
+          let capped = mask(softcap > 0.0, safe_cap * tanh(raw / safe_cap), raw)
+          let biased = capped - slope * f32(q - kv)
+          let active = (is_causal == 0 || kv <= q) && (kv < sinks || kv >= q - window + 1)
+          (mask(active, lift_lse(biased), absent), V[b, kv_h, kv, :])
+        }
+        par d in 0..D {
+          O[b, h, q, d] := O_vec[d] / l
+        }
+      }
+    }
+  }
+}

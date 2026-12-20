@@ -9,7 +9,6 @@
 //   - Layer 2/5: Strict cudaPeekAtLastError + cudaDeviceSynchronize + zero-spill audit
 
 #include "arch_profile.h"
-#include "dsl_ir.h"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cublas_v2.h>
@@ -21,6 +20,18 @@
 #include <algorithm>
 
 namespace cubean {
+
+enum class VerifyMode { EXACT, APPROX, CONDITIONAL };
+
+struct VerifyContract {
+    VerifyMode mode = VerifyMode::EXACT;
+    float max_abs_err = 1e-3f;
+    float max_nrmse = 1e-3f;
+    float min_cos = 0.9999f;
+    float max_p999_norm_err = 1e-2f;
+    float max_bias_norm = 1e-3f;
+    float max_fb_rate = 0.0f;
+};
 
 static constexpr size_t   kCanaryElems = 4096;        // 16 KB guard band before & after Out
 static constexpr uint32_t kCanaryMagic = 0xDEADBEEFu; // bit-exact canary sentinel

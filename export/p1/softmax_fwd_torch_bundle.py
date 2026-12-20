@@ -1,0 +1,182 @@
+"""Auto-generated Bean Multi-Schedule PyTorch Integration Bundle for `softmax_fwd`."""
+
+from __future__ import annotations
+import ctypes as ct
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+import torch
+
+_BUNDLE_DIR = Path(__file__).resolve().parent
+_SO_FILE = _BUNDLE_DIR / '' if '' else None
+_CUH_FILE = _BUNDLE_DIR / 'p1_softmax_fwd.cuh' if 'p1_softmax_fwd.cuh' else None
+_INPUTS_META = json.loads('[{"name": "X", "dtype": "f32", "shape": ["R", "C"]}, {"name": "scale", "dtype": "f32", "shape": []}, {"name": "log_mode", "dtype": "i32", "shape": []}]')
+_OUTPUTS_META = json.loads('[{"name": "Y", "dtype": "f32", "shape": ["R", "C"]}]')
+_DIMS = json.loads('["R", "C"]')
+_VARIANTS = json.loads('[\n  {\n    "index": 0,\n    "variant_id": "bf16_default",\n    "symbol": "bean_softmax_fwd__bf16_default",\n    "target": "cuda",\n    "dtype": "bf16",\n    "mode_consts": {\n      "log_mode": 0\n    },\n    "schedule_q": [\n      3,\n      1,\n      0,\n      2,\n      0,\n      0\n    ],\n    "schedule_dict": {\n      "p0.block_size": 512,\n      "f0.reduce_mode": "smem_tree",\n      "f0.math_mode": "ieee",\n      "f0.unroll": 4,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 1\n    },\n    "rule": {\n      "dtype": "bf16",\n      "mode_eq": {\n        "log_mode": 0\n      },\n      "dim_bounds": {},\n      "is_default": false\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      512,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 1,\n    "variant_id": "f16_default",\n    "symbol": "bean_softmax_fwd__f16_default",\n    "target": "cuda",\n    "dtype": "f16",\n    "mode_consts": {\n      "log_mode": 0\n    },\n    "schedule_q": [\n      2,\n      0,\n      0,\n      1,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f16",\n      "mode_eq": {\n        "log_mode": 0\n      },\n      "dim_bounds": {},\n      "is_default": false\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 2,\n    "variant_id": "f32_default",\n    "symbol": "bean_softmax_fwd__f32_default",\n    "target": "cuda",\n    "dtype": "f32",\n    "mode_consts": {\n      "log_mode": 0\n    },\n    "schedule_q": [\n      2,\n      0,\n      2,\n      0,\n      1,\n      2,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.vec_width": 4,\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.vec_width": 4,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f32",\n      "mode_eq": {\n        "log_mode": 0\n      },\n      "dim_bounds": {},\n      "is_default": false\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 3,\n    "variant_id": "bf16_generic_fallback",\n    "symbol": "bean_softmax_fwd__bf16_generic_fallback",\n    "target": "cuda",\n    "dtype": "bf16",\n    "mode_consts": {},\n    "schedule_q": [\n      2,\n      0,\n      0,\n      1,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "bf16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 4,\n    "variant_id": "f16_generic_fallback",\n    "symbol": "bean_softmax_fwd__f16_generic_fallback",\n    "target": "cuda",\n    "dtype": "f16",\n    "mode_consts": {},\n    "schedule_q": [\n      2,\n      0,\n      0,\n      1,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 5,\n    "variant_id": "f32_generic_fallback",\n    "symbol": "bean_softmax_fwd__f32_generic_fallback",\n    "target": "cuda",\n    "dtype": "f32",\n    "mode_consts": {},\n    "schedule_q": [\n      2,\n      0,\n      2,\n      0,\n      1,\n      2,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.vec_width": 4,\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.vec_width": 4,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f32",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  }\n]')
+
+_TORCH_TO_DTYPE = {
+    torch.float32: ("f32", 0),
+    torch.float16: ("f16", 1),
+    torch.bfloat16: ("bf16", 2),
+}
+_DTYPE_TO_TORCH = {
+    "f32": torch.float32,
+    "f16": torch.float16,
+    "bf16": torch.bfloat16,
+    "i32": torch.int32,
+}
+
+# Auto-decompiled by Bean -> PyTorch Backend (standalone, zero Bean runtime deps)
+# Program: softmax_fwd
+
+def _bean_to_tensor(v, dev, dtype):
+    return v.to(device=dev, dtype=dtype) if isinstance(v, torch.Tensor) else torch.tensor(v, device=dev, dtype=dtype)
+
+def _bean_fill(v, shape, dev, dtype):
+    t = _bean_to_tensor(v, dev, dtype)
+    return t.expand(shape).clone() if shape else t
+
+def _bean_floordiv_t(a, b):
+    if bool((b == 0).any().item()):
+        raise ZeroDivisionError('integer floor division by zero')
+    return torch.div(a, b, rounding_mode='floor')
+
+def _bean_mod_t(a, b):
+    if bool((b == 0).any().item()):
+        raise ZeroDivisionError('integer modulo by zero')
+    return torch.remainder(a, b)
+
+
+def _torch_fallback_softmax_fwd(X: torch.Tensor, scale: float, log_mode: int):
+    """Bean kernel `softmax_fwd(X: f32[R, C], scale: f32, log_mode: i32) -> (Y: f32[R, C])`."""
+    R, C = X.shape
+    _dev = X.device
+    # tile_fold c in 0..C using OnlineLSE
+    _lse_x0 = (X.float() * scale)
+    m = _lse_x0.amax(dim=1)
+    l = torch.exp(_lse_x0 - m.unsqueeze(1)).sum(dim=1)
+    lse = (m + torch.log(l))
+    log_p = ((X.float() * scale) - lse.unsqueeze(-1))
+    Y = (torch.where(_bean_to_tensor((log_mode == 0), _dev, torch.bool), torch.exp(log_p), log_p)).to(torch.float32)
+    return Y
+
+_LIB = None
+if _SO_FILE is not None and _SO_FILE.is_file():
+    _LIB = ct.CDLL(str(_SO_FILE))
+    _LIB.bean_dispatch_softmax_fwd.argtypes = [ct.c_int, ct.POINTER(ct.c_void_p)]
+    _LIB.bean_dispatch_softmax_fwd.restype = ct.c_int
+
+
+def _infer_dims_and_dtype(arg_map: Dict[str, Any]) -> Tuple[Dict[str, int], str, int, torch.device]:
+    dims: Dict[str, int] = {}
+    float_dt: Optional[str] = None
+    float_code: Optional[int] = None
+    dev: Optional[torch.device] = None
+    for pm in _INPUTS_META:
+        val = arg_map[pm["name"]]
+        if not pm["shape"]:
+            continue
+        if not isinstance(val, torch.Tensor):
+            raise TypeError(f"Expected torch.Tensor for {pm['name']!r}, got {type(val).__name__}")
+        if dev is None:
+            dev = val.device
+        elif val.device != dev:
+            raise ValueError(f"Device mismatch on {pm['name']!r}: {val.device} vs {dev}")
+        if val.ndim != len(pm["shape"]):
+            raise ValueError(f"Rank mismatch on {pm['name']!r}: expected {len(pm['shape'])}, got {val.ndim}")
+        for axis_i, sym in enumerate(pm["shape"]):
+            sz = int(val.shape[axis_i])
+            if sym.isdigit():
+                if sz != int(sym):
+                    raise ValueError(f"Static dim mismatch on {pm['name']}[{axis_i}]: {sz} != {sym}")
+            elif sym in dims:
+                if dims[sym] != sz:
+                    raise ValueError(f"Dim {sym!r} mismatch: {sz} != {dims[sym]}")
+            else:
+                dims[sym] = sz
+        if pm["dtype"] == "i32":
+            if val.dtype != torch.int32:
+                raise TypeError(f"Expected torch.int32 for {pm['name']!r}, got {val.dtype}")
+        else:
+            if val.dtype not in _TORCH_TO_DTYPE:
+                raise TypeError(f"Unsupported tensor dtype {val.dtype} on {pm['name']!r} (fail-closed)")
+            dt_s, dt_c = _TORCH_TO_DTYPE[val.dtype]
+            if float_dt is None:
+                float_dt, float_code = dt_s, dt_c
+            elif float_dt != dt_s:
+                raise TypeError(f"Mixed float tensor dtypes in bundle call: {dt_s} vs {float_dt}")
+    if float_dt is None or float_code is None or dev is None:
+        raise ValueError("Bundle call requires at least one float tensor input")
+    return dims, float_dt, float_code, dev
+
+
+def select_variant(X, scale, log_mode) -> Dict[str, Any]:
+    """Return the manifest entry of the workload-dispatched variant (fail-closed if none match)."""
+    arg_map = {'X': X, 'scale': scale, 'log_mode': log_mode}
+    dims, float_dt, _, _ = _infer_dims_and_dtype(arg_map)
+    for vm in _VARIANTS:
+        rule = vm["rule"]
+        if rule["dtype"] != float_dt:
+            continue
+        if any(int(arg_map[k]) != int(v) for k, v in rule["mode_eq"].items()):
+            continue
+        ok = True
+        for d, (lo, hi) in rule["dim_bounds"].items():
+            dv = dims[d]
+            if (lo is not None and dv < lo) or (hi is not None and dv > hi):
+                ok = False
+                break
+        if ok:
+            return vm
+    raise RuntimeError(f"No matching variant in bundle for dtype={float_dt!r}, dims={dims}")
+
+
+def run_softmax_fwd(X, scale, log_mode, *, prefer_native: bool = True):
+    """Execute `softmax_fwd` using the verified multi-schedule bundle (zero-copy CPU `.so` or PyTorch)."""
+    arg_map = {'X': X, 'scale': scale, 'log_mode': log_mode}
+    dims, float_dt, float_code, dev = _infer_dims_and_dtype(arg_map)
+    vm = select_variant(X, scale, log_mode)
+
+    use_native = (
+        prefer_native
+        and _LIB is not None
+        and dev.type == "cpu"
+        and not any(isinstance(arg_map[p["name"]], torch.Tensor) and arg_map[p["name"]].requires_grad for p in _INPUTS_META)
+    )
+    if use_native:
+        keepalive = []
+        ptrs: List[int] = []
+        for pm in _INPUTS_META:
+            val = arg_map[pm["name"]]
+            if not pm["shape"]:
+                cval = ct.c_int(int(val)) if pm["dtype"] == "i32" else ct.c_float(float(val))
+                keepalive.append(cval)
+                ptrs.append(ct.addressof(cval))
+            else:
+                t_c = val.contiguous()
+                keepalive.append(t_c)
+                ptrs.append(int(t_c.data_ptr()))
+        outs: List[torch.Tensor] = []
+        for pm in _OUTPUTS_META:
+            shape = tuple(int(s) if s.isdigit() else dims[s] for s in pm["shape"])
+            out_dt = torch.int32 if pm["dtype"] == "i32" else _DTYPE_TO_TORCH[float_dt]
+            ot = torch.empty(shape, dtype=out_dt, device=dev)
+            outs.append(ot)
+            ptrs.append(int(ot.data_ptr()))
+        for d in _DIMS:
+            cd = ct.c_int(int(dims[d]))
+            keepalive.append(cd)
+            ptrs.append(ct.addressof(cd))
+        arr = (ct.c_void_p * len(ptrs))(*[ct.c_void_p(p) for p in ptrs])
+        rc = _LIB.bean_dispatch_softmax_fwd(ct.c_int(float_code), arr)
+        if rc != 0:
+            raise RuntimeError(f"Native bundle dispatch failed (rc={rc}) for variant {vm['variant_id']!r}")
+        return outs[0] if len(outs) == 1 else tuple(outs)
+
+    # PyTorch / GPU / autograd path (casts outputs to matched float_dt)
+    res = _torch_fallback_softmax_fwd(X, scale, log_mode)
+    out_dt = _DTYPE_TO_TORCH[float_dt]
+    if isinstance(res, tuple):
+        return tuple(r.to(out_dt) if r.is_floating_point() else r for r in res)
+    return res.to(out_dt) if res.is_floating_point() else res

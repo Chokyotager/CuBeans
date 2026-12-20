@@ -1,0 +1,17 @@
+// Parameterized Softmax / Scaled Softmax / LogSoftmax Forward (log_mode=0 -> Softmax, log_mode=1 -> LogSoftmax)
+bean softmax_fwd(
+    X: f32[R, C],
+    scale: f32,
+    log_mode: i32
+) -> (Y: f32[R, C]) {
+  par r in 0..R {
+    let (m, l) = tile_fold c in 0..C using OnlineLSE {
+      lift_lse(X[r, c] * scale)
+    }
+    let lse = m + log(l)
+    par c in 0..C {
+      let log_p = X[r, c] * scale - lse
+      Y[r, c] := mask(log_mode == 0, exp(log_p), log_p)
+    }
+  }
+}

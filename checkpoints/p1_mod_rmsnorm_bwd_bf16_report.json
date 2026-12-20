@@ -1,0 +1,165 @@
+{
+  "out_prefix": "p1_mod_rmsnorm_bwd_bf16",
+  "spec_path": "specs/norm/modulated_rmsnorm_bwd.bean",
+  "spec_hash": "4de6b596aa6bf542",
+  "dtype": "bf16",
+  "mode_consts": {},
+  "schema_dim": 7,
+  "total_space": 864,
+  "budget": 16,
+  "elapsed_s": 35.81,
+  "dims": {
+    "aligned": {
+      "R": 32,
+      "D": 128
+    },
+    "irregular": {
+      "R": 37,
+      "D": 131
+    },
+    "unseen": {
+      "R": 23,
+      "D": 197
+    },
+    "bench": {
+      "R": 4096,
+      "D": 4096
+    }
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.3348,
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 3.814697e-06,
+    "max_err_irregular": 3.814697e-06,
+    "max_err_unseen": 2.384186e-06,
+    "compile_ms": 52.34855198068544,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p0.math_mode": "ieee",
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 2,
+      "f1.reduce_mode": "warp_shfl",
+      "f1.unroll": 2,
+      "p1.unroll": 2
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      2,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.3348,
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 3.814697e-06,
+    "max_err_irregular": 3.814697e-06,
+    "max_err_unseen": 2.384186e-06,
+    "compile_ms": 52.34855198068544,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p0.math_mode": "ieee",
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 2,
+      "f1.reduce_mode": "warp_shfl",
+      "f1.unroll": 2,
+      "p1.unroll": 2
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      2,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.3348,
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 3.814697e-06,
+    "max_err_irregular": 3.814697e-06,
+    "max_err_unseen": 2.384186e-06,
+    "compile_ms": 52.34855198068544,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p0.math_mode": "ieee",
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 2,
+      "f1.reduce_mode": "warp_shfl",
+      "f1.unroll": 2,
+      "p1.unroll": 2
+    }
+  },
+  "speedup_vs_seed": 1.0,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        2,
+        0,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      "source": "seed",
+      "passed": true,
+      "cand_ms": 0.3348,
+      "regs": 40,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 3.814697e-06,
+      "max_err_irregular": 3.814697e-06,
+      "max_err_unseen": 2.384186e-06,
+      "compile_ms": 52.34855198068544,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 256,
+        "p0.math_mode": "ieee",
+        "f0.reduce_mode": "warp_shfl",
+        "f0.unroll": 2,
+        "f1.reduce_mode": "warp_shfl",
+        "f1.unroll": 2,
+        "p1.unroll": 2
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/p1_mod_rmsnorm_bwd_bf16_best.cu",
+    "gbean": "checkpoints/p1_mod_rmsnorm_bwd_bf16_best.gbean"
+  }
+}

@@ -1,0 +1,20 @@
+// GeGLU Backward (Liger LigerGELUMulFunction backward): computes exact dG and dU
+bean geglu_bwd(
+    G: f32[R, D],
+    U: f32[R, D],
+    dY: f32[R, D]
+) -> (dG: f32[R, D], dU: f32[R, D]) {
+  par r in 0..R {
+    par d in 0..D {
+      let g = G[r, d]
+      let u = U[r, d]
+      let dy = dY[r, d]
+      let k = 0.7978845608
+      let t = tanh(k * (g + 0.044715 * g * g * g))
+      let gelu = 0.5 * g * (1.0 + t)
+      let dgelu = 0.5 * (1.0 + t) + 0.5 * g * (1.0 - t * t) * k * (1.0 + 0.134145 * g * g)
+      dU[r, d] := dy * gelu
+      dG[r, d] := dy * u * dgelu
+    }
+  }
+}

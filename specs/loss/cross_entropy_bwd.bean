@@ -1,0 +1,30 @@
+// Parameterized Cross-Entropy Backward (covers Standalone CE, Label Smoothing, Soft-Capping, and Z-Loss)
+// Computes exact dZ[R, V] given Z[R, V], saved lse[R], dloss[R], and target[R].
+bean cross_entropy_bwd(
+    Z: f32[R, V],
+    lse: f32[R],
+    dloss: f32[R],
+    target: i32[R],
+    label_smoothing: f32,
+    z_loss_weight: f32,
+    softcap: f32,
+    use_softcap: i32
+) -> (dZ: f32[R, V]) {
+  par r in 0..R {
+    let lse_r = lse[r]
+    let dl_r = mask(target[r] < 0, 0.0, dloss[r])
+    let p_scale = 1.0 + 2.0 * z_loss_weight * lse_r
+    let one_m_ls = 1.0 - label_smoothing
+    let ls_inv_v = label_smoothing / f32(V)
+    par v in 0..V {
+      let z_val = Z[r, v]
+      let t = mask(use_softcap == 0, 0.0, tanh(z_val / softcap))
+      let s = mask(use_softcap == 0, z_val, softcap * t)
+      let p = exp(s - lse_r)
+      let hit = mask(v == target[r], 1.0, 0.0)
+      let d_s = (p_scale * p - one_m_ls * hit - ls_inv_v) * dl_r
+      let ds_dz = mask(use_softcap == 0, 1.0, 1.0 - t * t)
+      dZ[r, v] := d_s * ds_dz
+    }
+  }
+}

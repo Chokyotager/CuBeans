@@ -1,0 +1,29 @@
+// Fused Headwise QK-RMSNorm + Half-Split RoPE Forward (Qwen3 / Gemma3 / Llama4)
+// Input Q has shape [BH, T, 2, Dh] (head dim D = 2 * Dh), W has shape [2, Dh].
+bean qknorm_rope_fwd(
+    Q: f32[BH, T, 2, Dh],
+    W: f32[2, Dh],
+    Cos: f32[T, Dh],
+    Sin: f32[T, Dh],
+    eps: f32,
+    weight_offset: f32
+) -> (Out: f32[BH, T, 2, Dh]) {
+  par bh in 0..BH {
+    par t in 0..T {
+      let s_sq = tile_fold d in 0..Dh using Sum {
+        let a = Q[bh, t, 0, d]
+        let b = Q[bh, t, 1, d]
+        a * a + b * b
+      }
+      let inv_rms = rsqrt(s_sq / (2.0 * f32(Dh)) + eps)
+      par d in 0..Dh {
+        let q0 = Q[bh, t, 0, d] * inv_rms * (W[0, d] + weight_offset)
+        let q1 = Q[bh, t, 1, d] * inv_rms * (W[1, d] + weight_offset)
+        let c = Cos[t, d]
+        let s = Sin[t, d]
+        Out[bh, t, 0, d] := q0 * c - q1 * s
+        Out[bh, t, 1, d] := q1 * c + q0 * s
+      }
+    }
+  }
+}

@@ -1,0 +1,1193 @@
+[
+  {
+    "op": "rmsnorm_fwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      4096
+    ],
+    "q_vec": [
+      1,
+      0,
+      1,
+      0,
+      0
+    ],
+    "cubean_compile_ms": 10.31,
+    "inductor_compile_ms": 910.05,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.015368628498697134,
+        "rel_l2": 0.001677454868210943,
+        "cos_sim": 0.9999985930805521
+      },
+      "irregular": {
+        "max_abs_err": 0.015341080383095118,
+        "rel_l2": 0.0016993285591463798,
+        "cos_sim": 0.9999985608267759
+      },
+      "unseen": {
+        "max_abs_err": 0.02971373303761915,
+        "rel_l2": 0.0016772999188798276,
+        "cos_sim": 0.9999985939988821
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.12493,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.12288,
+        "peak_mem_mb": 0.0,
+        "gb_s": 537.2
+      },
+      "pytorch_eager": {
+        "median_ms": 0.9769,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.97382,
+        "peak_mem_mb": 160.0,
+        "gb_s": 68.7
+      },
+      "torch_compile": {
+        "median_ms": 0.11571,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.11366,
+        "peak_mem_mb": 32.0,
+        "gb_s": 580.0
+      },
+      "liger": {
+        "median_ms": 0.11469,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.11264,
+        "peak_mem_mb": 32.016,
+        "gb_s": 585.2
+      }
+    },
+    "vs_eager_x": 7.82,
+    "vs_compile_x": 0.926,
+    "vs_liger_x": 0.918,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "residual_rmsnorm_fwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      4096
+    ],
+    "q_vec": [
+      3,
+      0,
+      1,
+      2,
+      0
+    ],
+    "cubean_compile_ms": 14.89,
+    "inductor_compile_ms": 26.74,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.015612343787258176,
+        "rel_l2": 0.0016608470776548784,
+        "cos_sim": 0.9999986212173669
+      },
+      "irregular": {
+        "max_abs_err": 0.025543441137907408,
+        "rel_l2": 0.0016126185271056687,
+        "cos_sim": 0.9999987012132824
+      },
+      "unseen": {
+        "max_abs_err": 0.015620911760271916,
+        "rel_l2": 0.0016636411836728343,
+        "cos_sim": 0.9999986173272026
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.2345,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.23245,
+        "peak_mem_mb": 0.0,
+        "gb_s": 572.4
+      },
+      "pytorch_eager": {
+        "median_ms": 1.13869,
+        "iqr_ms": 0.00307,
+        "min_ms": 1.13459,
+        "peak_mem_mb": 192.0,
+        "gb_s": 117.9
+      },
+      "torch_compile": {
+        "median_ms": 0.22835,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.2263,
+        "peak_mem_mb": 64.0,
+        "gb_s": 587.8
+      },
+      "liger": {
+        "median_ms": 0.22938,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.22733,
+        "peak_mem_mb": 64.016,
+        "gb_s": 585.2
+      }
+    },
+    "vs_eager_x": 4.856,
+    "vs_compile_x": 0.974,
+    "vs_liger_x": 0.978,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "rmsnorm_bwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      4096
+    ],
+    "q_vec": [
+      3,
+      0,
+      0,
+      0,
+      1,
+      2,
+      2
+    ],
+    "cubean_compile_ms": 30.73,
+    "inductor_compile_ms": 41.31,
+    "accuracy": {
+      "aligned": {
+        "dX": {
+          "max_abs_err": 0.02215924567233607,
+          "rel_l2": 0.0016370837909438437,
+          "cos_sim": 0.9999986609466848
+        },
+        "dW": {
+          "max_abs_err": 4.971910154694115e-06,
+          "rel_l2": 1.572439019043584e-07,
+          "cos_sim": 0.9999999999999876
+        }
+      },
+      "irregular": {
+        "dX": {
+          "max_abs_err": 0.014997633507926267,
+          "rel_l2": 0.0016034206150724848,
+          "cos_sim": 0.9999987213705896
+        },
+        "dW": {
+          "max_abs_err": 2.715753920412567e-06,
+          "rel_l2": 1.2632697082041905e-07,
+          "cos_sim": 0.9999999999999925
+        }
+      },
+      "unseen": {
+        "dX": {
+          "max_abs_err": 0.015594845748007735,
+          "rel_l2": 0.0016690547020879903,
+          "cos_sim": 0.9999986071341869
+        },
+        "dW": {
+          "max_abs_err": 4.405341627489179e-06,
+          "rel_l2": 1.4974063426759466e-07,
+          "cos_sim": 0.9999999999999887
+        }
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.19149,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.18944,
+        "peak_mem_mb": 0.0,
+        "gb_s": 525.8
+      },
+      "pytorch_eager": {
+        "median_ms": 3.27373,
+        "iqr_ms": 0.0041,
+        "min_ms": 3.26758,
+        "peak_mem_mb": 448.062,
+        "gb_s": 30.8
+      },
+      "torch_compile": {
+        "median_ms": 0.29082,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.28877,
+        "peak_mem_mb": 32.266,
+        "gb_s": 346.2
+      },
+      "liger": {
+        "median_ms": 0.19456,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.19251,
+        "peak_mem_mb": 33.055,
+        "gb_s": 517.5
+      }
+    },
+    "vs_eager_x": 17.096,
+    "vs_compile_x": 1.519,
+    "vs_liger_x": 1.016,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "modulated_rmsnorm_fwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      4096
+    ],
+    "q_vec": [
+      3,
+      0,
+      1,
+      2,
+      0
+    ],
+    "cubean_compile_ms": 14.42,
+    "inductor_compile_ms": 82.53,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.031001360581441872,
+        "rel_l2": 0.0015986979391924394,
+        "cos_sim": 0.9999987221356401
+      },
+      "irregular": {
+        "max_abs_err": 0.02606113531776444,
+        "rel_l2": 0.001660662471735417,
+        "cos_sim": 0.9999986221353878
+      },
+      "unseen": {
+        "max_abs_err": 0.061646750799667416,
+        "rel_l2": 0.001693031001390492,
+        "cos_sim": 0.9999985701375504
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.25395,
+        "iqr_ms": 0.0,
+        "min_ms": 0.25293,
+        "peak_mem_mb": 0.0,
+        "gb_s": 528.6
+      },
+      "pytorch_eager": {
+        "median_ms": 2.27533,
+        "iqr_ms": 0.00205,
+        "min_ms": 2.27021,
+        "peak_mem_mb": 256.0,
+        "gb_s": 59.0
+      },
+      "torch_compile": {
+        "median_ms": 0.23142,
+        "iqr_ms": 0.0,
+        "min_ms": 0.2304,
+        "peak_mem_mb": 32.0,
+        "gb_s": 580.0
+      },
+      "liger": {
+        "median_ms": 0.23654,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.23552,
+        "peak_mem_mb": 32.016,
+        "gb_s": 567.5
+      }
+    },
+    "vs_eager_x": 8.96,
+    "vs_compile_x": 0.911,
+    "vs_liger_x": 0.931,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "layernorm_fwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      4096
+    ],
+    "q_vec": [
+      3,
+      0,
+      0,
+      0,
+      0,
+      2,
+      2
+    ],
+    "cubean_compile_ms": 20.27,
+    "inductor_compile_ms": 78.74,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.02591938602486188,
+        "rel_l2": 0.001648662284533773,
+        "cos_sim": 0.9999986419890057
+      },
+      "irregular": {
+        "max_abs_err": 0.014984090719027954,
+        "rel_l2": 0.001675001923448343,
+        "cos_sim": 0.9999985971914479
+      },
+      "unseen": {
+        "max_abs_err": 0.029883105760971418,
+        "rel_l2": 0.0016449320459908073,
+        "cos_sim": 0.9999986471519013
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.12186,
+        "iqr_ms": 0.0,
+        "min_ms": 0.11981,
+        "peak_mem_mb": 0.0,
+        "gb_s": 550.8
+      },
+      "pytorch_eager": {
+        "median_ms": 0.12186,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.12083,
+        "peak_mem_mb": 32.031,
+        "gb_s": 550.8
+      },
+      "torch_compile": {
+        "median_ms": 0.11469,
+        "iqr_ms": 0.0,
+        "min_ms": 0.11366,
+        "peak_mem_mb": 32.0,
+        "gb_s": 585.3
+      },
+      "liger": {
+        "median_ms": 0.11469,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.11264,
+        "peak_mem_mb": 32.031,
+        "gb_s": 585.3
+      }
+    },
+    "vs_eager_x": 1.0,
+    "vs_compile_x": 0.941,
+    "vs_liger_x": 0.941,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "layernorm_bwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      4096
+    ],
+    "q_vec": [
+      3,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      2,
+      0,
+      1,
+      2
+    ],
+    "cubean_compile_ms": 71.92,
+    "accuracy": {
+      "aligned": {
+        "dX": {
+          "max_abs_err": 0.02595004248534316,
+          "rel_l2": 0.0016450824027313725,
+          "cos_sim": 0.9999986468858539
+        },
+        "dW": {
+          "max_abs_err": 4.878769374272451e-06,
+          "rel_l2": 1.5412155339638935e-07,
+          "cos_sim": 0.9999999999999882
+        },
+        "dB": {
+          "max_abs_err": 4.76837158203125e-07,
+          "rel_l2": 3.573194291672506e-09,
+          "cos_sim": 1.0
+        }
+      },
+      "irregular": {
+        "dX": {
+          "max_abs_err": 0.015499577915448981,
+          "rel_l2": 0.0016702154331519293,
+          "cos_sim": 0.9999986057462172
+        },
+        "dW": {
+          "max_abs_err": 3.3692690593056795e-06,
+          "rel_l2": 1.1800251978335026e-07,
+          "cos_sim": 0.999999999999993
+        },
+        "dB": {
+          "max_abs_err": 0.0,
+          "rel_l2": 0.0,
+          "cos_sim": 1.0000000000000002
+        }
+      },
+      "unseen": {
+        "dX": {
+          "max_abs_err": 0.015527186683992333,
+          "rel_l2": 0.0016535328004036152,
+          "cos_sim": 0.9999986345105913
+        },
+        "dW": {
+          "max_abs_err": 3.4903629444471562e-06,
+          "rel_l2": 1.4677760019984363e-07,
+          "cos_sim": 0.9999999999999892
+        },
+        "dB": {
+          "max_abs_err": 4.76837158203125e-07,
+          "rel_l2": 3.4164641805952462e-09,
+          "cos_sim": 1.0
+        }
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.24576,
+        "iqr_ms": 0.0041,
+        "min_ms": 0.22938,
+        "peak_mem_mb": 0.0,
+        "gb_s": 409.8
+      },
+      "pytorch_eager": {
+        "median_ms": 0.44851,
+        "iqr_ms": 0.0041,
+        "min_ms": 0.44237,
+        "peak_mem_mb": 64.047,
+        "gb_s": 224.5
+      },
+      "liger": {
+        "median_ms": 0.19866,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.19661,
+        "peak_mem_mb": 34.094,
+        "gb_s": 506.9
+      }
+    },
+    "vs_eager_x": 1.825,
+    "vs_liger_x": 0.808,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "swiglu_fwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      11008
+    ],
+    "q_vec": [
+      0,
+      2,
+      0
+    ],
+    "cubean_compile_ms": 2.63,
+    "inductor_compile_ms": 73.35,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.014497970738372778,
+        "rel_l2": 0.001630468507037414,
+        "cos_sim": 0.9999986769017698
+      },
+      "irregular": {
+        "max_abs_err": 0.015060433695145647,
+        "rel_l2": 0.0016078428292011354,
+        "cos_sim": 0.9999987074386885
+      },
+      "unseen": {
+        "max_abs_err": 0.015001923313894494,
+        "rel_l2": 0.0016936534334009283,
+        "cos_sim": 0.9999985667946916
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.54989,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.5417,
+        "peak_mem_mb": 0.0,
+        "gb_s": 492.0
+      },
+      "pytorch_eager": {
+        "median_ms": 0.74138,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.73933,
+        "peak_mem_mb": 172.0,
+        "gb_s": 364.9
+      },
+      "torch_compile": {
+        "median_ms": 0.44749,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.44646,
+        "peak_mem_mb": 86.0,
+        "gb_s": 604.6
+      },
+      "liger": {
+        "median_ms": 0.44954,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.44851,
+        "peak_mem_mb": 86.0,
+        "gb_s": 601.8
+      }
+    },
+    "vs_eager_x": 1.348,
+    "vs_compile_x": 0.814,
+    "vs_liger_x": 0.818,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "swiglu_bwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      11008
+    ],
+    "q_vec": [
+      1,
+      2,
+      0
+    ],
+    "cubean_compile_ms": 4.41,
+    "inductor_compile_ms": 81.59,
+    "accuracy": {
+      "aligned": {
+        "dG": {
+          "max_abs_err": 0.015139734320079867,
+          "rel_l2": 0.0016322335499211519,
+          "cos_sim": 0.9999986679575268
+        },
+        "dU": {
+          "max_abs_err": 0.015611384474134127,
+          "rel_l2": 0.0016786694394688593,
+          "cos_sim": 0.9999985950784074
+        }
+      },
+      "irregular": {
+        "dG": {
+          "max_abs_err": 0.014541410678230449,
+          "rel_l2": 0.00159323670837377,
+          "cos_sim": 0.9999987371088156
+        },
+        "dU": {
+          "max_abs_err": 0.01391765001272649,
+          "rel_l2": 0.0017251281923443568,
+          "cos_sim": 0.99999851379668
+        }
+      },
+      "unseen": {
+        "dG": {
+          "max_abs_err": 0.015599307357466508,
+          "rel_l2": 0.0016658173510469263,
+          "cos_sim": 0.9999986134572056
+        },
+        "dU": {
+          "max_abs_err": 0.01529914477111749,
+          "rel_l2": 0.0016423263144545357,
+          "cos_sim": 0.9999986516943349
+        }
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.75059,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.74854,
+        "peak_mem_mb": 0.0,
+        "gb_s": 600.7
+      },
+      "pytorch_eager": {
+        "median_ms": 9.22522,
+        "iqr_ms": 0.00512,
+        "min_ms": 9.21805,
+        "peak_mem_mb": 1376.0,
+        "gb_s": 48.9
+      },
+      "torch_compile": {
+        "median_ms": 0.7465,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.74342,
+        "peak_mem_mb": 172.0,
+        "gb_s": 604.0
+      },
+      "liger": {
+        "median_ms": 0.74035,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.7383,
+        "peak_mem_mb": 0.0,
+        "gb_s": 609.0
+      }
+    },
+    "vs_eager_x": 12.291,
+    "vs_compile_x": 0.995,
+    "vs_liger_x": 0.986,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "geglu_fwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      11008
+    ],
+    "q_vec": [
+      0,
+      2
+    ],
+    "cubean_compile_ms": 4.49,
+    "inductor_compile_ms": 60.44,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.015597336739241463,
+        "rel_l2": 0.0016396592464413351,
+        "cos_sim": 0.9999986557988028
+      },
+      "irregular": {
+        "max_abs_err": 0.01434023572019072,
+        "rel_l2": 0.0016898546486394934,
+        "cos_sim": 0.9999985785846068
+      },
+      "unseen": {
+        "max_abs_err": 0.015179995301889626,
+        "rel_l2": 0.00162748460925999,
+        "cos_sim": 0.9999986758328548
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.48538,
+        "iqr_ms": 0.0,
+        "min_ms": 0.48128,
+        "peak_mem_mb": 0.0,
+        "gb_s": 557.4
+      },
+      "pytorch_eager": {
+        "median_ms": 0.74342,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.7424,
+        "peak_mem_mb": 172.0,
+        "gb_s": 363.9
+      },
+      "torch_compile": {
+        "median_ms": 0.44749,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.44646,
+        "peak_mem_mb": 86.0,
+        "gb_s": 604.6
+      },
+      "liger": {
+        "median_ms": 0.44954,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.44851,
+        "peak_mem_mb": 86.0,
+        "gb_s": 601.8
+      }
+    },
+    "vs_eager_x": 1.532,
+    "vs_compile_x": 0.922,
+    "vs_liger_x": 0.926,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "geglu_bwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      11008
+    ],
+    "q_vec": [
+      1,
+      2
+    ],
+    "cubean_compile_ms": 9.46,
+    "inductor_compile_ms": 75.75,
+    "accuracy": {
+      "aligned": {
+        "dG": {
+          "max_abs_err": 0.0154288219015708,
+          "rel_l2": 0.0016259600916578027,
+          "cos_sim": 0.9999986781262866
+        },
+        "dU": {
+          "max_abs_err": 0.014935473676641386,
+          "rel_l2": 0.001643546520772538,
+          "cos_sim": 0.9999986495479501
+        }
+      },
+      "irregular": {
+        "dG": {
+          "max_abs_err": 0.01474651089885537,
+          "rel_l2": 0.0016798064912856771,
+          "cos_sim": 0.9999985980665584
+        },
+        "dU": {
+          "max_abs_err": 0.015463277331253522,
+          "rel_l2": 0.00171452671093077,
+          "cos_sim": 0.9999985380586455
+        }
+      },
+      "unseen": {
+        "dG": {
+          "max_abs_err": 0.015513275842162777,
+          "rel_l2": 0.0016394591729209118,
+          "cos_sim": 0.9999986565039536
+        },
+        "dU": {
+          "max_abs_err": 0.029607918823886692,
+          "rel_l2": 0.0016356257023318872,
+          "cos_sim": 0.9999986624375898
+        }
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.75059,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.74854,
+        "peak_mem_mb": 0.0,
+        "gb_s": 600.7
+      },
+      "pytorch_eager": {
+        "median_ms": 18.31629,
+        "iqr_ms": 0.01536,
+        "min_ms": 18.29888,
+        "peak_mem_mb": 1548.0,
+        "gb_s": 24.6
+      },
+      "torch_compile": {
+        "median_ms": 0.7465,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.74445,
+        "peak_mem_mb": 172.0,
+        "gb_s": 604.0
+      },
+      "liger": {
+        "median_ms": 0.73728,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.73523,
+        "peak_mem_mb": 0.0,
+        "gb_s": 611.6
+      }
+    },
+    "vs_eager_x": 24.403,
+    "vs_compile_x": 0.995,
+    "vs_liger_x": 0.982,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "rope_fwd",
+    "dtype": "bf16",
+    "shape": [
+      64,
+      2048,
+      2,
+      64
+    ],
+    "q_vec": [
+      0,
+      1
+    ],
+    "cubean_compile_ms": 8.19,
+    "inductor_compile_ms": 85.41,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.0302734375,
+        "rel_l2": 0.0016722697021587097,
+        "cos_sim": 0.9999986021374702
+      },
+      "irregular": {
+        "max_abs_err": 0.0228271484375,
+        "rel_l2": 0.0016476511367681857,
+        "cos_sim": 0.9999986426275069
+      },
+      "unseen": {
+        "max_abs_err": 0.029296875,
+        "rel_l2": 0.0016797486264044491,
+        "cos_sim": 0.9999985897131216
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.1239,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.12186,
+        "peak_mem_mb": 0.0,
+        "gb_s": 545.9
+      },
+      "pytorch_eager": {
+        "median_ms": 0.48435,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.47821,
+        "peak_mem_mb": 64.0,
+        "gb_s": 139.6
+      },
+      "torch_compile": {
+        "median_ms": 0.11878,
+        "iqr_ms": 0.0,
+        "min_ms": 0.11776,
+        "peak_mem_mb": 32.0,
+        "gb_s": 569.4
+      },
+      "liger_qk": {
+        "median_ms": 0.4608,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.45773,
+        "peak_mem_mb": 64.0,
+        "gb_s": 293.5
+      }
+    },
+    "vs_eager_x": 3.909,
+    "vs_compile_x": 0.959,
+    "vs_liger_bw_ratio": 1.86,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "rope_bwd",
+    "dtype": "bf16",
+    "shape": [
+      64,
+      2048,
+      2,
+      64
+    ],
+    "q_vec": [
+      0,
+      1
+    ],
+    "cubean_compile_ms": 8.17,
+    "inductor_compile_ms": 89.77,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.030497848987579346,
+        "rel_l2": 0.001650562936205303,
+        "cos_sim": 0.9999986379869633
+      },
+      "irregular": {
+        "max_abs_err": 0.030517578125,
+        "rel_l2": 0.001682386924146805,
+        "cos_sim": 0.9999985861471192
+      },
+      "unseen": {
+        "max_abs_err": 0.0302734375,
+        "rel_l2": 0.0016723550723320973,
+        "cos_sim": 0.9999986016436635
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.1239,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.12186,
+        "peak_mem_mb": 0.0,
+        "gb_s": 545.9
+      },
+      "pytorch_eager": {
+        "median_ms": 0.48333,
+        "iqr_ms": 0.00512,
+        "min_ms": 0.47718,
+        "peak_mem_mb": 64.0,
+        "gb_s": 139.9
+      },
+      "torch_compile": {
+        "median_ms": 0.11878,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.11776,
+        "peak_mem_mb": 32.0,
+        "gb_s": 569.4
+      },
+      "liger_qk": {
+        "median_ms": 0.45875,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.45568,
+        "peak_mem_mb": 64.0,
+        "gb_s": 294.9
+      }
+    },
+    "vs_eager_x": 3.901,
+    "vs_compile_x": 0.959,
+    "vs_liger_bw_ratio": 1.851,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "qknorm_rope_fwd",
+    "dtype": "bf16",
+    "shape": [
+      64,
+      2048,
+      2,
+      64
+    ],
+    "q_vec": [
+      0,
+      0,
+      0,
+      1,
+      1
+    ],
+    "cubean_compile_ms": 28.04,
+    "inductor_compile_ms": 108.32,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.04829979844341281,
+        "rel_l2": 0.0016478549324366906,
+        "cos_sim": 0.9999986429680269
+      },
+      "irregular": {
+        "max_abs_err": 0.03088275405417029,
+        "rel_l2": 0.0016575838427806424,
+        "cos_sim": 0.9999986278844993
+      },
+      "unseen": {
+        "max_abs_err": 0.06119491568678015,
+        "rel_l2": 0.001683208685624042,
+        "cos_sim": 0.9999985839194038
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.13824,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.13005,
+        "peak_mem_mb": 0.0,
+        "gb_s": 489.2
+      },
+      "pytorch_eager": {
+        "median_ms": 1.54112,
+        "iqr_ms": 0.00307,
+        "min_ms": 1.52986,
+        "peak_mem_mb": 192.0,
+        "gb_s": 43.9
+      },
+      "torch_compile": {
+        "median_ms": 0.17613,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.1751,
+        "peak_mem_mb": 32.5,
+        "gb_s": 384.0
+      }
+    },
+    "vs_eager_x": 11.148,
+    "vs_compile_x": 1.274,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "softmax_fwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      4096
+    ],
+    "q_vec": [
+      3,
+      1,
+      0,
+      2,
+      0,
+      0
+    ],
+    "cubean_compile_ms": 9.92,
+    "inductor_compile_ms": 83.01,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.0002319118985221469,
+        "rel_l2": 0.001689803329258607,
+        "cos_sim": 0.9999985751153493
+      },
+      "irregular": {
+        "max_abs_err": 0.00039912596790911414,
+        "rel_l2": 0.0017099554203062171,
+        "cos_sim": 0.9999985389197187
+      },
+      "unseen": {
+        "max_abs_err": 0.00015123504796053788,
+        "rel_l2": 0.001632149064947881,
+        "cos_sim": 0.9999986685427016
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.1239,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.12186,
+        "peak_mem_mb": 0.0,
+        "gb_s": 541.6
+      },
+      "pytorch_eager": {
+        "median_ms": 0.1495,
+        "iqr_ms": 0.0041,
+        "min_ms": 0.14541,
+        "peak_mem_mb": 32.0,
+        "gb_s": 448.9
+      },
+      "torch_compile": {
+        "median_ms": 0.11264,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.11264,
+        "peak_mem_mb": 32.0,
+        "gb_s": 595.8
+      },
+      "liger": {
+        "median_ms": 0.11469,
+        "iqr_ms": 0.0,
+        "min_ms": 0.11366,
+        "peak_mem_mb": 32.0,
+        "gb_s": 585.1
+      }
+    },
+    "vs_eager_x": 1.207,
+    "vs_compile_x": 0.909,
+    "vs_liger_x": 0.926,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "softmax_bwd",
+    "dtype": "bf16",
+    "shape": [
+      4096,
+      4096
+    ],
+    "q_vec": [
+      3,
+      0,
+      1,
+      0,
+      0
+    ],
+    "cubean_compile_ms": 13.88,
+    "inductor_compile_ms": 85.13,
+    "accuracy": {
+      "aligned": {
+        "max_abs_err": 0.00023278845694107986,
+        "rel_l2": 0.0016237090655636787,
+        "cos_sim": 0.9999986861089529
+      },
+      "irregular": {
+        "max_abs_err": 0.0004163384219282307,
+        "rel_l2": 0.0015947320975028458,
+        "cos_sim": 0.9999987329898454
+      },
+      "unseen": {
+        "max_abs_err": 0.0003862350895929012,
+        "rel_l2": 0.0017396226784565816,
+        "cos_sim": 0.999998503033669
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.18842,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.18637,
+        "peak_mem_mb": 0.0,
+        "gb_s": 534.2
+      },
+      "pytorch_eager": {
+        "median_ms": 0.32256,
+        "iqr_ms": 0.00307,
+        "min_ms": 0.31744,
+        "peak_mem_mb": 64.0,
+        "gb_s": 312.1
+      },
+      "torch_compile": {
+        "median_ms": 0.17408,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.17306,
+        "peak_mem_mb": 32.0,
+        "gb_s": 578.3
+      },
+      "liger": {
+        "median_ms": 0.1751,
+        "iqr_ms": 0.00102,
+        "min_ms": 0.17306,
+        "peak_mem_mb": 32.0,
+        "gb_s": 574.9
+      }
+    },
+    "vs_eager_x": 1.712,
+    "vs_compile_x": 0.924,
+    "vs_liger_x": 0.929,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+    "op": "cross_entropy_fwd_bwd",
+    "dtype": "bf16",
+    "shape": [
+      2048,
+      32768
+    ],
+    "q_vec": {
+      "fwd": [
+        3,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "bwd": [
+        3,
+        0,
+        2
+      ]
+    },
+    "cubean_compile_ms": 44.55,
+    "accuracy": {
+      "aligned": {
+        "loss": {
+          "max_abs_err": 0.015544566530704351,
+          "rel_l2": 0.0015328958363052287,
+          "cos_sim": 0.99999885614351
+        },
+        "dZ": {
+          "max_abs_err": 2.980842166060496e-05,
+          "rel_l2": 0.001530415097465925,
+          "cos_sim": 0.9999988973906258
+        }
+      },
+      "irregular": {
+        "loss": {
+          "max_abs_err": 0.020172072129057028,
+          "rel_l2": 0.0014326503559523938,
+          "cos_sim": 0.9999989954285259
+        },
+        "dZ": {
+          "max_abs_err": 0.00010851090786527517,
+          "rel_l2": 0.0023612606348079536,
+          "cos_sim": 0.9999983218173818
+        }
+      },
+      "unseen": {
+        "loss": {
+          "max_abs_err": 0.029995748502695818,
+          "rel_l2": 0.0014273026423636138,
+          "cos_sim": 0.9999989815970409
+        },
+        "dZ": {
+          "max_abs_err": 0.00011324488773585203,
+          "rel_l2": 0.004076345406404003,
+          "cos_sim": 0.9999986062931132
+        }
+      }
+    },
+    "bench": {
+      "cubean": {
+        "median_ms": 0.68506,
+        "iqr_ms": 0.00205,
+        "min_ms": 0.68198,
+        "peak_mem_mb": 0.0,
+        "gb_s": 587.8
+      },
+      "pytorch_eager": {
+        "median_ms": 1.41517,
+        "iqr_ms": 0.00205,
+        "min_ms": 1.41107,
+        "peak_mem_mb": 384.001,
+        "gb_s": 284.5
+      },
+      "liger": {
+        "median_ms": 0.74198,
+        "iqr_ms": 0.00922,
+        "min_ms": 0.72995,
+        "peak_mem_mb": 0.026,
+        "gb_s": 542.7
+      }
+    },
+    "vs_eager_x": 2.066,
+    "vs_liger_x": 1.083,
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  }
+]

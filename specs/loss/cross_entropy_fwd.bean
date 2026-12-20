@@ -1,0 +1,29 @@
+// Parameterized Cross-Entropy Forward (covers Standalone CE, Label Smoothing, Soft-Capping, and Z-Loss)
+// use_softcap=0 disables softcap (eliminated at compile time via mode_consts); ignore_index handled via target[r] < 0.
+bean cross_entropy_fwd(
+    Z: f32[R, V],
+    target: i32[R],
+    label_smoothing: f32,
+    z_loss_weight: f32,
+    softcap: f32,
+    use_softcap: i32
+) -> (loss: f32[R], lse: f32[R]) {
+  par r in 0..R {
+    let (m, l, s_tgt) = tile_fold v in 0..V using Product(OnlineLSE, Sum) {
+      let s = mask(use_softcap == 0, Z[r, v], softcap * tanh(Z[r, v] / softcap))
+      let lse_v = lift_lse(s)
+      let hit = mask(v == target[r], s, 0.0)
+      (lse_v, hit)
+    }
+    let sum_s = tile_fold v in 0..V using Sum {
+      mask(use_softcap == 0, Z[r, v], softcap * tanh(Z[r, v] / softcap))
+    }
+    let lse_val = m + log(l)
+    let nll = lse_val - s_tgt
+    let smooth_loss = lse_val - sum_s / f32(V)
+    let ce = (1.0 - label_smoothing) * nll + label_smoothing * smooth_loss
+    let total = ce + z_loss_weight * lse_val * lse_val
+    lse[r] := lse_val
+    loss[r] := mask(target[r] < 0, 0.0, total)
+  }
+}

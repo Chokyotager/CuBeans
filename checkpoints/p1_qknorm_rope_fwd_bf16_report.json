@@ -1,0 +1,153 @@
+{
+  "out_prefix": "p1_qknorm_rope_fwd_bf16",
+  "spec_path": "specs/pos/qknorm_rope_fwd.bean",
+  "spec_hash": "8eb571e4fa55d9ca",
+  "dtype": "bf16",
+  "mode_consts": {},
+  "schema_dim": 5,
+  "total_space": 144,
+  "budget": 16,
+  "elapsed_s": 28.69,
+  "dims": {
+    "aligned": {
+      "BH": 4,
+      "T": 32,
+      "Dh": 32
+    },
+    "irregular": {
+      "BH": 5,
+      "T": 29,
+      "Dh": 37
+    },
+    "unseen": {
+      "BH": 3,
+      "T": 41,
+      "Dh": 48
+    },
+    "bench": {
+      "BH": 64,
+      "T": 2048,
+      "Dh": 64
+    }
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      0,
+      0,
+      1,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.3389,
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0009765625,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": Infinity,
+    "compile_ms": 25.943204993382096,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p0.math_mode": "ieee",
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 2,
+      "p2.unroll": 2
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      0,
+      1,
+      0,
+      2,
+      0
+    ],
+    "source": "random",
+    "passed": true,
+    "cand_ms": 0.1341,
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0009765625,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": Infinity,
+    "compile_ms": 31.17353201378137,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p0.math_mode": "fast",
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 4,
+      "p2.unroll": 1
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      0,
+      0,
+      0,
+      1,
+      1
+    ],
+    "source": "dhmc",
+    "passed": true,
+    "cand_ms": 0.1311,
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0009765625,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": 7.450581e-09,
+    "compile_ms": 26.02416498120874,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p0.math_mode": "ieee",
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 2,
+      "p2.unroll": 2
+    }
+  },
+  "speedup_vs_seed": 2.585,
+  "speedup_vs_matched_random": 1.0229,
+  "pareto_front": [
+    {
+      "q_vec": [
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "source": "dhmc",
+      "passed": true,
+      "cand_ms": 0.1311,
+      "regs": 40,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0009765625,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": 7.450581e-09,
+      "compile_ms": 26.02416498120874,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee",
+        "f0.reduce_mode": "warp_shfl",
+        "f0.unroll": 2,
+        "p2.unroll": 2
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/p1_qknorm_rope_fwd_bf16_best.cu",
+    "gbean": "checkpoints/p1_qknorm_rope_fwd_bf16_best.gbean"
+  }
+}

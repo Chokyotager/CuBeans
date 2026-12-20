@@ -59,7 +59,24 @@ from bean_emit import emit_lean  # noqa: E402
 from bean_interp import generate_inputs, interpret_bean_safe  # noqa: E402
 from bean_evo_api import CompilationCampaign, HardwareLimits, NumericalContract  # noqa: E402
 from bean_lower import _collect_output_ast_exprs, find_contracts_in_expr  # noqa: E402
-from bean_tc_sdpa import check_lean_cert  # noqa: E402
+
+
+def check_lean_cert(lean_src: str) -> Tuple[bool, str]:
+    """Run unmodified Lean 4 (`lake env lean`) against upstream Bean + verify 0 sorryAx."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".lean", delete=False, encoding="utf-8") as tf:
+        tf.write(lean_src)
+        tmp_path = Path(tf.name)
+    try:
+        res = subprocess.run(
+            ["lake", "env", "lean", str(tmp_path)],
+            cwd=str(BEAN_ROOT / "lean"),
+            capture_output=True, text=True, timeout=180,
+        )
+        out = (res.stdout + "\n" + res.stderr).strip()
+        ok = (res.returncode == 0) and ("sorryAx" not in out)
+        return ok, out
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 FLEX_FULL           = 0

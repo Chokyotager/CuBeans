@@ -1,0 +1,23 @@
+// Fused Residual Add + LayerNorm Forward
+bean residual_layernorm_fwd(
+    X: f32[R, D],
+    Res: f32[R, D],
+    W: f32[D],
+    B: f32[D],
+    eps: f32
+) -> (Y: f32[R, D], H: f32[R, D]) {
+  par r in 0..R {
+    let sum_h = tile_fold d in 0..D using Sum { X[r, d] + Res[r, d] }
+    let mu = sum_h / f32(D)
+    let sum_var = tile_fold d in 0..D using Sum {
+      let h = X[r, d] + Res[r, d]
+      (h - mu) * (h - mu)
+    }
+    let inv_std = rsqrt(sum_var / f32(D) + eps)
+    par d in 0..D {
+      let h = X[r, d] + Res[r, d]
+      H[r, d] := h
+      Y[r, d] := (h - mu) * inv_std * W[d] + B[d]
+    }
+  }
+}

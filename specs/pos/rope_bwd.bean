@@ -1,0 +1,19 @@
+// Half-Split Rotary Position Embedding (RoPE) Backward (exact orthogonal inverse rotation)
+bean rope_bwd(
+    dOut: f32[BH, T, 2, Dh],
+    Cos: f32[T, Dh],
+    Sin: f32[T, Dh]
+) -> (dQ: f32[BH, T, 2, Dh]) {
+  par bh in 0..BH {
+    par t in 0..T {
+      par d in 0..Dh {
+        let g0 = dOut[bh, t, 0, d]
+        let g1 = dOut[bh, t, 1, d]
+        let c = Cos[t, d]
+        let s = Sin[t, d]
+        dQ[bh, t, 0, d] := g0 * c + g1 * s
+        dQ[bh, t, 1, d] := g1 * c - g0 * s
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+// SwiGLU Forward (Liger LigerSiLUMulFunction): Y = SiLU(G) * U
+bean swiglu_fwd(
+    G: f32[R, D],
+    U: f32[R, D]
+) -> (Y: f32[R, D]) {
+  par r in 0..R {
+    par d in 0..D {
+      let g = G[r, d]
+      let sig = 1.0 / (1.0 + exp(-g))
+      Y[r, d] := g * sig * U[r, d]
+    }
+  }
+}

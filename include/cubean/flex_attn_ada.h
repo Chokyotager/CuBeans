@@ -21,7 +21,6 @@
 //       * FLEX_CUSTOM_BEAN:    Arbitrary `.bean`-compiled inline `bean_score_mod` / `bean_mask_mod`!
 
 #include "arch_profile.h"
-#include "sdpa_ampere_mma.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -31,6 +30,24 @@
 #include <algorithm>
 
 namespace cubean {
+
+__host__ __device__ __forceinline__ int ada_maxrreg_val(int idx) {
+    switch (idx) {
+        case 1: return 64;   case 2: return 80;   case 3: return 96;   case 4: return 112;
+        case 5: return 128;  case 6: return 144;  case 7: return 160;  case 8: return 168;
+        case 9: return 192;  case 10: return 224;
+        default: return 0; // auto
+    }
+}
+
+__host__ __device__ __forceinline__ int ada_warps_val(int idx) {
+    switch (idx & 3) {
+        case 0: return 2;
+        case 1: return 4;
+        case 2: return 6;
+        default: return 8;
+    }
+}
 
 enum FlexMode : int {
     FLEX_FULL           = 0,

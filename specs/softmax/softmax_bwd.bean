@@ -1,0 +1,21 @@
+// Parameterized Softmax / Scaled Softmax / LogSoftmax Backward
+// Given forward output Y (P if log_mode==0, logP if log_mode==1) and dY:
+//   log_mode==0: dX = scale * P * (dY - sum(dY * P))
+//   log_mode==1: dX = scale * (dY - exp(logP) * sum(dY))
+bean softmax_bwd(
+    Y: f32[R, C],
+    dY: f32[R, C],
+    scale: f32,
+    log_mode: i32
+) -> (dX: f32[R, C]) {
+  par r in 0..R {
+    let dot_val = tile_fold c in 0..C using Sum {
+      mask(log_mode == 0, dY[r, c] * Y[r, c], dY[r, c])
+    }
+    par c in 0..C {
+      let g_sm = Y[r, c] * (dY[r, c] - dot_val)
+      let g_lsm = dY[r, c] - exp(Y[r, c]) * dot_val
+      dX[r, c] := scale * mask(log_mode == 0, g_sm, g_lsm)
+    }
+  }
+}

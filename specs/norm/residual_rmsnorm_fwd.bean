@@ -1,0 +1,21 @@
+// Fused Residual Add + RMSNorm Forward (covers Residual+RMSNorm & Gemma Residual+RMSNorm via weight_offset)
+bean residual_rmsnorm_fwd(
+    X: f32[R, D],
+    Res: f32[R, D],
+    W: f32[D],
+    eps: f32,
+    weight_offset: f32
+) -> (Y: f32[R, D], H: f32[R, D]) {
+  par r in 0..R {
+    let s_sq = tile_fold d in 0..D using Sum {
+      let h = X[r, d] + Res[r, d]
+      h * h
+    }
+    let inv_rms = rsqrt(s_sq / f32(D) + eps)
+    par d in 0..D {
+      let h = X[r, d] + Res[r, d]
+      H[r, d] := h
+      Y[r, d] := h * inv_rms * (W[d] + weight_offset)
+    }
+  }
+}
