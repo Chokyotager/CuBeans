@@ -1,9 +1,9 @@
-// Parameterised 4D Batched GQA Generalized FlexAttention (Bean a973631)
+// Parameterised 4D Batched GQA Generalized FlexAttention (Bean v0.2 `ded6831`)
 //
 // Uses Bean's native 4D contractions, GQA `floordiv`, per-head `alibi_slopes[h]`,
-// `i32` scalar ABI (`window`, `sinks`, `is_causal`, `gqa_groups`), exact `OnlineSoftmax(D)`
-// monoid identity `absent`, and normalized lower bound `kv >= q - window + 1` so Bean's
-// `IntervalSkip.lean` automatically extracts 1- & 2-segment block-sparse tile skipping!
+// `i32` scalar ABI (`window`, `sinks`, `is_causal`, `gqa_groups`), soft-cap `tanh`,
+// and `OnlineSoftmax(D)` — verified 0-spill on CUDA, lossless `.gbean` v2, and
+// Lean 4 `strict_v1` (`BeanCert.strict_ml_correct`, 0 sorryAx).
 bean gqa_flex_attention(
     Q: bf16[B, H, Nq, D],
     K: bf16[B, H_kv, Nkv, D],
@@ -27,7 +27,8 @@ bean gqa_flex_attention(
           let capped = mask(softcap > 0.0, safe_cap * tanh(raw / safe_cap), raw)
           let biased = capped - slope * f32(q - kv)
           let active = (is_causal == 0 || kv <= q) && (kv < sinks || kv >= q - window + 1)
-          (mask(active, lift_lse(biased), absent), V[b, kv_h, kv, :])
+          let s_m = mask(active, biased, -1e30)
+          (lift_lse(s_m), V[b, kv_h, kv, :])
         }
         par d in 0..D {
           O[b, h, q, d] := O_vec[d] / l

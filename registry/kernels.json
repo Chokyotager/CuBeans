@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "bean_commit": "d244be7",
+  "bean_commit": "ded6831",
   "grn_reference": "https://github.com/Chokyotager/GatedRelayNet",
   "sections": [
     {
@@ -773,7 +773,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -785,7 +785,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -922,7 +922,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -934,7 +934,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -1046,7 +1046,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -1058,7 +1058,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -1170,7 +1170,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -1182,7 +1182,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -1294,7 +1294,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -1306,7 +1306,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -1418,7 +1418,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -1430,7 +1430,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -1542,7 +1542,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -1554,7 +1554,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -1666,7 +1666,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -1678,7 +1678,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -1790,7 +1790,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -1802,7 +1802,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -1914,7 +1914,7 @@
       "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -1926,7 +1926,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {
@@ -2038,7 +2038,7 @@
       "status": "partial",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -2050,7 +2050,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {},
@@ -2065,7 +2065,7 @@
       "status": "partial",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
-      "spec_hash": "bf1d187c69694eb0",
+      "spec_hash": "66bc1874e405d93d",
       "passes": [
         "fwd"
       ],
@@ -2077,7 +2077,7 @@
         "cuda_ada_tc_plugin",
         "bean_cuda"
       ],
-      "strict_v1_lean": "pending_upstream_verifier_fix",
+      "strict_v1_lean": "passed",
       "math_ref_verified": true,
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {},
