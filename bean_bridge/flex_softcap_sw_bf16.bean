@@ -1,0 +1,22 @@
+// Gemma-2 / Grok FlexAttention: Logit Soft-Capping + Sliding-Window Causal (BF16)
+// Parsed, type-checked, frozen in CompilationCampaign, FP64-interpreted, and Lean 4 certified via upstream Bean.
+bean flex_softcap_sw_bf16(
+    Q: bf16[N, D],
+    K: bf16[N, D],
+    V: bf16[N, D],
+    scale: f32,
+    softcap: f32,
+    window: f32
+) -> (O: bf16[N, D]) {
+  par q in 0..N {
+    let (m, l, O_vec) = tile_fold kv in 0..N using OnlineSoftmax(D) {
+      let raw = contract(Q[q, :], K[kv, :]^T) * scale
+      let capped = softcap * tanh(raw / softcap)
+      let s = mask((kv <= q) && (f32(q - kv) < window), capped, -1000000000.0)
+      (lift_lse(s), V[kv, :])
+    }
+    par d in 0..D {
+      O[q, d] := O_vec[d] / l
+    }
+  }
+}

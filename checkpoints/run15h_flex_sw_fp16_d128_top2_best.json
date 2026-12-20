@@ -1,0 +1,22 @@
+{
+  "prefix": "run15h_flex_sw_fp16_d128_top2",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER", "sm_arch": 89,
+  "mode": "sw", "dtype": "fp16",
+  "B": 1, "Hq": 16, "Hkv": 4,
+  "Nq": 4096, "Nkv": 4096, "D": 128,
+  "window": 512, "sinks": 64, "softcap": 50,
+  "eval_idx": 35812, "elapsed_s": 18001.4,
+  "real_ms": 0.251904, "real_tflops": 63.9459,
+  "ref_ms": 0.294912, "ref_tflops": 54.6204,
+  "speedup_vs_ref": 1.17073,
+  "ext_ref_tflops": 51.75,
+  "ratio_vs_ext_ref": 1.23567,
+  "Br": 32, "Bc": 32,
+  "threads": 64, "max_regs": 168,
+  "regs": 168, "spill_bytes": 0,
+  "smem_bytes": 8192,
+  "max_err_aligned": 0.000401497,
+  "max_err_nondiv": 0.000395179,
+  "q23": [0, 0, 1, 1, 0, 3, 1, 0, 0, 2, 0, 7, 2, 1, 1, 0, 0, 1, 1, 8, 0, 0, 0],
+  "genome_summary": "Br=32 Bc=32 w=2(wm=1) Q=REG KV=1buf swz=3 cp=ca exp=ptxEx2 th=ptxTh sc=fmaS ord=blk cf=0 csch=rgqaG lz=2 db=11 pp=0 ldm=4 epi=1 ur=uF/u1 lb=2 mr=168 smem=8192B"
+}

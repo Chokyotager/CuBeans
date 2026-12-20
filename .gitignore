@@ -6,6 +6,9 @@ arch_cache/
 *.pyc
 __pycache__/
 
-# Temporary pilot runs
+# Temporary pilot runs & multi-MB raw evolution logs/CSVs/SVGs
 checkpoints/pilot_*
 plots/pilot_*
+checkpoints/*.log
+checkpoints/run15h_*_history.csv
+plots/run15h_*.svg

@@ -1,0 +1,22 @@
+{
+  "prefix": "run15h_flex_cross_causal_bf16_d128_top3",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER", "sm_arch": 89,
+  "mode": "causal", "dtype": "bf16",
+  "B": 1, "Hq": 16, "Hkv": 4,
+  "Nq": 2048, "Nkv": 4096, "D": 128,
+  "window": 1024, "sinks": 64, "softcap": 50,
+  "eval_idx": 28423, "elapsed_s": 18001.3,
+  "real_ms": 0.233472, "real_tflops": 73.6202,
+  "ref_ms": 0.258048, "ref_tflops": 66.6088,
+  "speedup_vs_ref": 1.10526,
+  "ext_ref_tflops": 52.62,
+  "ratio_vs_ext_ref": 1.39909,
+  "Br": 64, "Bc": 64,
+  "threads": 128, "max_regs": 224,
+  "regs": 218, "spill_bytes": 0,
+  "smem_bytes": 49152,
+  "max_err_aligned": 0.00394201,
+  "max_err_nondiv": 0.00321686,
+  "q23": [1, 0, 2, 1, 2, 3, 0, 0, 0, 2, 1, 7, 1, 1, 1, 0, 1, 1, 0, 10, 0, 1, 0],
+  "genome_summary": "Br=64 Bc=64 w=4(wm=1) Q=REG KV=inter3 swz=3 cp=cg exp=ptxEx2 th=ptxTh sc=fmaS ord=blk cf=1 csch=rgqaG lz=1 db=11 pp=0 ldm=2 epi=1 ur=uF/u2 lb=1 mr=224 smem=49152B"
+}

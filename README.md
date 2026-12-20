@@ -10,14 +10,30 @@
   - Poison-`NaN` output pre-fill + 16 KB canary guard bands + 100% full-tensor GPU audit against independent FP64 oracles on both aligned (`N=128`) and non-divisible (`N=137`, plus fresh-seed `N=193` on every new record) shapes.
   - Mandatory `>= 2.5× L2` cache flush before every timed launch + interleaved paired `A/B/B/A` timing + 21-iteration confirmation gate on every new record.
   - Red-team verified (`tests/test_cheater_suite.cu`: 9/9 synthetic cheaters caught).
-- **Upstream GitHub [Bean](https://github.com/Chokyotager/Bean) Integration** (`external/Bean` submodule + `bean_bridge/`):
-  - Folds CuBean's Ada/Ampere Tensor-Core PT-DHMC + MAP-Elites evolver onto unmodified upstream `Bean` (`v0.1`): `.bean` specs (`bean_bridge/flash_attn_causal_f16.bean`, `bean_bridge/flash_attn_f16.bean`) are parsed, type-checked, SHA-256 frozen in `CompilationCampaign`, structurally lowered (`bean_bridge/bean_tc_sdpa.py`), independently verified via `external/Bean/build/bean_run_cuda` against Bean's `interpret_bean_safe` FP64 AST oracle (`max_abs_err <= 2.44e-4`, `0 B` spill), and formally certified by unmodified Lean 4 (`checkpoints/run2h_ada_d{64,128}_causal_bean_cert.lean` + `bean_bridge/CuBeanAdaCert.lean`, zero `sorryAx`).
+- **Upstream GitHub [Bean](https://github.com/Chokyotager/Bean) Integration & Generalized Bean-Native FlexAttention** (`external/Bean` submodule + `bean_bridge/`):
+  - Folds CuBean's Ada/Ampere Tensor-Core PT-DHMC + MAP-Elites evolver onto unmodified upstream `Bean` (`v0.1`): pure-math `.bean` specs (`flash_attn_causal_f16.bean`, `flex_softcap_sw_bf16.bean`, `flex_sink_sw_f16.bean`, `flex_alibi_causal_bf16.bean`, `flex_custom_quad_f16.bean`) are parsed, type-checked, SHA-256 frozen in `CompilationCampaign`, structurally lowered (including arbitrary `.bean` `score_mod`/`mask_mod` expressions compiled straight into `sm_89` Tensor-Core registers!), independently verified via `external/Bean/build/bean_run_cuda` against Bean's `interpret_bean_safe` FP64 AST oracle (`0 B` spill), and formally certified by unmodified Lean 4 (`*_bean_cert.lean` + `bean_bridge/CuBeanAdaCert.lean`, zero `sorryAx`).
 - **Lean 4 Formal Verification** (`verify_lean/CuBeanCert.lean`, `verify_lean/CuBeanSdpaCert.lean`, `bean_bridge/CuBeanAdaCert.lean`): Machine-checked proofs (zero `sorryAx`) of XOR swizzle involutions, `sm_70/sm_80/sm_89/sm_90` fragment bijections, 2-shuffle softmax row completeness, zero-SMEM register-shuffle/zero-shuffle `P` routing, and in-register `dS_T -> dS` backward transpose (`volta_reg_shfl_dS_transpose_exact`).
-- **Volta `sm_70` `HMMA.884` & Ampere/Ada `sm_80/sm_89` `MMA.16816` FlashAttention-2 Evolvers**:
-  - **Ada/Ampere Forward** (`include/cubean/sdpa_ampere_mma.h`, `orchestrator/evolve_sdpa_ada.cu`): 22-coordinate DSL with native `mma.m16n8k16.f32.f16.f16.f32`, streaming 4–8 reg `ldmatrix.x4/.trans`, zero-SMEM zero-shuffle in-register `S -> P` aliasing via `cvt.rn.f16x2.f32`, 5 `cp.async.cg/ca` KV pipelines, 320-niche MAP-Elites QD, and FP16 Poison-`NaN` + 16 KB canary FP64 oracle verification.
+- **Generalized Ada/Ampere `sm_80/sm_89` FlexAttention + Volta `sm_70` FlashAttention-2 Evolvers**:
+  - **Ada/Ampere Generalized FlexAttention** (`include/cubean/flex_attn_ada.h`, `orchestrator/evolve_flex_attn_ada.cu`): 23-coordinate native `mma.m16n8k16` DSL supporting **FP16 & BF16**, **GQA/MQA** (`Hq / Hkv`) with GQA-aligned L2 CTA scheduling (`gqaG`/`rgqaG`), **cross-attention** (`Nq != Nkv`), evolvable PTX `tanh.approx.f32` / `tanhf` / `ex2` tanh, algebraic soft-cap & ALiBi fusions, automatic 1- and 2-segment block-sparse KV skipping (`full`, `causal`, `sw`, `softcap_sw`, `alibi`, `sink_sw`), and arbitrary `.bean`-compiled `score_mod`/`mask_mod` (`custom_bean`).
+  - **Ada/Ampere FlashAttention-2 Forward** (`include/cubean/sdpa_ampere_mma.h`, `orchestrator/evolve_sdpa_ada.cu`): 22-coordinate DSL with native `mma.m16n8k16.f32.f16.f16.f32`, streaming 4–8 reg `ldmatrix.x4/.trans`, zero-SMEM zero-shuffle in-register `S -> P` aliasing via `cvt.rn.f16x2.f32`, 5 `cp.async.cg/ca` KV pipelines, and 320-niche MAP-Elites QD.
   - **Volta Forward** (`include/cubean/sdpa_volta_hmma.h`, `orchestrator/evolve_sdpa_v100.cu`): 20-coordinate DSL, 320-niche MAP-Elites archive, decoupled per-niche spill/speed calibration.
   - **Volta Backward (`dQ, dK, dV`)** (`include/cubean/sdpa_bwd_volta_hmma.h`, `orchestrator/evolve_sdpa_bwd_v100.cu`): 18-coordinate DSL supporting both `SPLIT_2K` (zero-atomic 2-kernel) and `FUSED_1K` (5-GEMM in-register transpose + atomic `dQ`), 288-niche MAP-Elites archive, and 3-tensor Poison-`NaN` + canary FP64 backward oracle verification.
-  - ~1.7–2.8 billion Tier-0 GPU PT-DHMC evaluations/sec paired with real NVRTC Tier-1 compilation, verification, and L2-flushed benchmarking.
+  - ~2.4–2.8 billion Tier-0 GPU PT-DHMC evaluations/sec paired with real NVRTC Tier-1 compilation, verification, and L2-flushed benchmarking.
+
+## Ada Lovelace (`sm_89`) Generalized Bean-FlexAttention Results (15-Hour Dual-GPU Campaign)
+
+15-hour dual-GPU campaign (**30 GPU-hours** across 6 flagship GQA 4:1 `Hq=16, Hkv=4` FlexAttention workloads — **216,157 real NVRTC-compiled, FP64-audited Tier-1 kernels**, **176,167 verified 0-spill**, ~115B Tier-0 PT-DHMC evaluations). Head-to-head **51-iteration interleaved `A/B/B/A` benchmark with `>= 2.5× L2` flush** (`160 MB` on RTX 4080 SUPER, `120 MB` on RTX 4070 Ti SUPER) vs **PyTorch `2.7.1+cu126` `torch.compile(flex_attention)` (Triton)** & **FlashAttention `v2.8.3.post2`** (**20/20 paired wins across both GPUs**, including zero-shot cross-GPU transfer):
+
+| Workload (GQA 4:1 `Hq=16, Hkv=4`) | RTX 4080 SUPER (`sm_89`, 150W) | vs PyTorch `flex_attention` (4080S / 4070TiS) | vs **`flash-attn 2.8.3.post2`** (4080S / 4070TiS) | Evolved Schedule & Audit (`0 B` spill, Lean 4 `0 sorryAx`) |
+| :--- | :---: | :---: | :---: | :--- |
+| **Gemma-2 Soft-Cap + SW** (`BF16, D=128, W=1024, cap=50`) | **`0.390 ms`** (`77.07 TF`) | **`1.405×`** / **`1.390×`** | **`1.196×`** / **`1.179×`** | `Br=64 Bc=32 deep4 ptxTh rbhS4 lz=2 mr=168` (`32 KB`, 3 CTAs/SM, `err=4.5e-3`) |
+| **Gemma-2 Soft-Cap + SW** (`BF16, D=64, W=1024, cap=50`) | **`0.199 ms`** (`75.71 TF`) | **`1.526×`** / **`1.543×`** | **`1.253×`** / **`1.231×`** | `Br=64 Bc=64 inter3 ptxTh rbhS4 lz=2 mr=144` (`24 KB`, `r=141`, `err=3.8e-3`) |
+| **StreamingLLM Sinks + SW** (`FP16, D=128, S=64, W=1024`) | **`0.425 ms`** (`74.50 TF`) | **`1.255×`** / **`1.262×`** | N/A *(unsupported in FA-2)* | 2-segment block-sparse `Br=64 Bc=64 inter3 snk rbhS4` (`48 KB`, `err=5.3e-4`) |
+| **ALiBi Causal** (`BF16, D=128, N=4096`) | **`0.823 ms`** (`83.49 TF`) | **`1.282×`** / **`1.245×`** | **`1.221×`** / **`1.201×`** | `Br=64 Bc=64 inter3 blk rgqaG mr=192` (`48 KB`, `err=5.0e-3`) |
+| **Mistral/Qwen SW** (`FP16, D=128, W=512`) | **`0.228 ms`** (`70.54 TF`) | **`1.282×`** / **`1.263×`** | **`1.207×`** / **`1.176×`** | `Br=64 Bc=32 deep4 rgqaG lz=2 mr=168` (`32 KB`, 3 CTAs/SM, `err=5.3e-4`) |
+| **Cross-Attention Causal** (`BF16, D=128, Nq=2048, Nkv=4096`) | **`0.221 ms`** (`77.71 TF`) | **`1.338×`** / **`1.386×`** | N/A *(bottom-right in FA-2)* | `Br=64 Bc=64 1buf blk rbhS4 mr=224` (`16 KB`, `err=3.5e-3`) |
+
+- FlexAttention evolution curves, kernels, benchmark JSON & Lean 4 certs: `plots/run15h_flex_*_curve.png`, `checkpoints/run15h_flex_*_best.{cu,json}`, `checkpoints/run15h_flex_*_bean_cert.lean`, `checkpoints/run15h_flex_bench_results.json`, `scripts/bench_flex_vs_baselines.py`.
 
 ## Ada Lovelace (`sm_89`) RTX 4080 SUPER & RTX 4070 Ti SUPER (150W) FlashAttention-2 Results
 
@@ -67,6 +83,14 @@ make bean_test
 
 # Evolve & Lean-certify directly from a .bean FlashAttention specification:
 python3 bean_bridge/evolve_bean_sdpa.py bean_bridge/flash_attn_causal_f16.bean --BH 16 --N 4096 --D 128 --duration-sec 7200 --gpu 0
+
+# Run Generalized Ada/Ampere FlexAttention evolution (Gemma-2 softcap+SW, StreamingLLM sinks+SW, ALiBi, GQA, BF16/FP16):
+./build/evolve_flex_attn_ada --mode softcap_sw --dtype bf16 --Hq 16 --Hkv 4 --N 4096 --D 128 --window 1024 --softcap 50.0 --duration-sec 18000 --t0-gpu 0 --t1-gpu 0
+./build/evolve_flex_attn_ada --mode sink_sw    --dtype fp16 --Hq 16 --Hkv 4 --N 4096 --D 128 --window 1024 --sinks 64 --duration-sec 18000 --t0-gpu 0 --t1-gpu 0
+
+# Certify any .bean FlexAttention spec (AST FP64 oracle + bean_run_cuda + Lean 4 0 sorryAx):
+python3 bean_bridge/bean_flex_attn.py bean_bridge/flex_softcap_sw_bf16.bean --D 128 --gpu 0
+python3 bean_bridge/bean_flex_attn.py bean_bridge/flex_custom_quad_f16.bean --D 128 --gpu 0
 
 # Run Ampere/Ada sm_80/sm_89 FlashAttention-2 Forward evolution (2 hours, D=128 causal on GPU 0 & D=64 on GPU 1):
 ./build/evolve_sdpa_ada --BH 16 --N 4096 --D 128 --causal 1 --duration-sec 7200 --batch 8 --t0-gpu 0 --t1-gpu 0

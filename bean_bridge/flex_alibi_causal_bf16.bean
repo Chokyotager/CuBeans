@@ -1,0 +1,20 @@
+// ALiBi FlexAttention: Linear Relative Position Bias + Causal (BF16)
+bean flex_alibi_causal_bf16(
+    Q: bf16[N, D],
+    K: bf16[N, D],
+    V: bf16[N, D],
+    scale: f32,
+    slope: f32
+) -> (O: bf16[N, D]) {
+  par q in 0..N {
+    let (m, l, O_vec) = tile_fold kv in 0..N using OnlineSoftmax(D) {
+      let raw = contract(Q[q, :], K[kv, :]^T) * scale
+      let biased = raw - slope * f32(q - kv)
+      let s = mask(kv <= q, biased, -1000000000.0)
+      (lift_lse(s), V[kv, :])
+    }
+    par d in 0..D {
+      O[q, d] := O_vec[d] / l
+    }
+  }
+}

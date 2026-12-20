@@ -1,0 +1,22 @@
+{
+  "prefix": "run15h_flex_alibi_bf16_d128",
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER", "sm_arch": 89,
+  "mode": "alibi", "dtype": "bf16",
+  "B": 1, "Hq": 16, "Hkv": 4,
+  "Nq": 4096, "Nkv": 4096, "D": 128,
+  "window": 1024, "sinks": 64, "softcap": 50,
+  "eval_idx": 32253, "elapsed_s": 18002.5,
+  "real_ms": 0.992256, "real_tflops": 69.2727,
+  "ref_ms": 1.11002, "ref_tflops": 61.9237,
+  "speedup_vs_ref": 1.11868,
+  "ext_ref_tflops": 72.18,
+  "ratio_vs_ext_ref": 0.959722,
+  "Br": 64, "Bc": 64,
+  "threads": 128, "max_regs": 224,
+  "regs": 223, "spill_bytes": 0,
+  "smem_bytes": 32768,
+  "max_err_aligned": 0.00311482,
+  "max_err_nondiv": 0.0030607,
+  "q23": [1, 0, 2, 1, 1, 3, 0, 0, 0, 2, 1, 7, 0, 0, 0, 0, 0, 1, 1, 10, 0, 0, 0],
+  "genome_summary": "Br=64 Bc=64 w=4(wm=1) Q=REG KV=simKV swz=3 cp=cg exp=ptxEx2 th=ptxTh sc=fmaS ord=blk cf=1 csch=rgqaG lz=0 db=00 pp=0 ldm=4 epi=1 ur=uF/u1 lb=2 mr=224 smem=32768B"
+}
