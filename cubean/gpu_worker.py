@@ -103,6 +103,16 @@ def load_worker_lib() -> Optional[ct.CDLL]:
         ct.c_float, ct.c_int, ct.POINTER(EvoResult),
     ]
     lib.evo_eval_ptx.restype = None
+
+    lib.evo_eval_fat_cubin.argtypes = [
+        ct.c_void_p, ct.c_void_p, ct.c_int, ct.POINTER(ct.c_char_p),
+        ct.POINTER(ct.c_int), ct.POINTER(ct.c_int),
+        ct.c_void_p, ct.POINTER(ct.c_int),
+        ct.c_void_p, ct.POINTER(ct.c_int),
+        ct.c_void_p, ct.POINTER(ct.c_int),
+        ct.c_float, ct.c_int, ct.c_int, ct.c_float, ct.POINTER(EvoResult),
+    ]
+    lib.evo_eval_fat_cubin.restype = None
     _LIB_SINGLETON = lib
     return lib
 
@@ -340,3 +350,58 @@ def eval_ptx_candidate(
         ct.byref(res),
     )
     return res
+
+
+def eval_fat_cubin_group(
+    ctx: PersistentGpuContext,
+    cubin_bytes: bytes,
+    knames: Sequence[str],
+    cvs: Sequence[CompiledVariant],
+    *,
+    fix_aligned: Optional[GpuFixture],
+    fix_irregular: Optional[GpuFixture],
+    fix_bench: Optional[GpuFixture],
+    tol: float,
+    screen_iters: int,
+    confirm_iters: int,
+    cur_best_ms: float,
+) -> List[EvoResult]:
+    """Evaluate `n` schedule kernels packed inside ONE fat CUBIN module (single cuModuleLoadData + 2-stage adaptive timing)."""
+    n = len(cvs)
+    c_knames = (ct.c_char_p * n)(*[kn.encode("utf-8") for kn in knames])
+    smem_arr = (ct.c_int * n)(*[int(cv.km.launch.dynamic_smem_bytes) for cv in cvs])
+    bdims_flat: List[int] = []
+    for cv in cvs:
+        bdims_flat.extend(int(x) for x in cv.km.launch.block_dims)
+    bdims_arr = (ct.c_int * (3 * n))(*bdims_flat)
+
+    def _grids(fix: Optional[GpuFixture]):
+        if fix is None:
+            return None
+        flat: List[int] = []
+        for cv in cvs:
+            for ax in range(3):
+                flat.append(_eval_grid_expr(cv.km.launch.grid_expr[ax], fix.dims))
+        return (ct.c_int * (3 * n))(*flat)
+
+    g_al = _grids(fix_aligned)
+    g_ir = _grids(fix_irregular)
+    g_bn = _grids(fix_bench)
+    outs = (EvoResult * n)()
+    ctx.lib.evo_eval_fat_cubin(
+        ctx.handle,
+        ct.cast(ct.c_char_p(cubin_bytes), ct.c_void_p),
+        n,
+        c_knames,
+        smem_arr,
+        bdims_arr,
+        fix_aligned.handle if fix_aligned else None, g_al,
+        fix_irregular.handle if fix_irregular else None, g_ir,
+        fix_bench.handle if fix_bench else None, g_bn,
+        ct.c_float(tol),
+        int(screen_iters),
+        int(confirm_iters),
+        ct.c_float(cur_best_ms if cur_best_ms < 1e20 else 1e30),
+        outs,
+    )
+    return [outs[i] for i in range(n)]

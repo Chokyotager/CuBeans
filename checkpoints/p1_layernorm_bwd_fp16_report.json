@@ -1,0 +1,201 @@
+{
+  "out_prefix": "p1_layernorm_bwd_fp16",
+  "spec_path": "specs/norm/layernorm_bwd.bean",
+  "spec_hash": "557c7b4d43ab7189",
+  "dtype": "f16",
+  "mode_consts": {},
+  "schema_dim": 11,
+  "total_space": 15552,
+  "budget": 1024,
+  "exhaustive_global_opt": false,
+  "gpu_wall_s": 28.609,
+  "tier1_evals": 2047,
+  "evals_per_sec": 71.55,
+  "gpu_duty_pct": 30.4,
+  "dims": {
+    "aligned": {
+      "R": 32,
+      "D": 128
+    },
+    "irregular": {
+      "R": 37,
+      "D": 131
+    },
+    "unseen": {
+      "R": 23,
+      "D": 197
+    },
+    "bench": {
+      "R": 4096,
+      "D": 4096
+    }
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.2181120067834854,
+    "regs": 38,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 6.103515625e-05,
+    "max_err_irregular": 6.103515625e-05,
+    "max_err_unseen": Infinity,
+    "compile_ms": 0.8913289639167488,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p0.math_mode": "ieee",
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 2,
+      "f1.reduce_mode": "warp_shfl",
+      "f1.unroll": 2,
+      "f2.reduce_mode": "warp_shfl",
+      "f2.unroll": 2,
+      "f3.reduce_mode": "warp_shfl",
+      "f3.unroll": 2,
+      "p1.unroll": 2
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      2,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      0,
+      1,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.2181120067834854,
+    "regs": 38,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 6.103515625e-05,
+    "max_err_irregular": 6.103515625e-05,
+    "max_err_unseen": Infinity,
+    "compile_ms": 0.8913289639167488,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p0.math_mode": "ieee",
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 2,
+      "f1.reduce_mode": "warp_shfl",
+      "f1.unroll": 2,
+      "f2.reduce_mode": "warp_shfl",
+      "f2.unroll": 2,
+      "f3.reduce_mode": "warp_shfl",
+      "f3.unroll": 2,
+      "p1.unroll": 2
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      3,
+      0,
+      0,
+      2,
+      0,
+      2,
+      0,
+      0,
+      0,
+      1,
+      1
+    ],
+    "source": "dhmc",
+    "passed": true,
+    "cand_ms": 0.1945600062608719,
+    "regs": 38,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 6.103515625e-05,
+    "max_err_irregular": 6.103515625e-05,
+    "max_err_unseen": 0.001953125,
+    "compile_ms": 1.0496890172362328,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 512,
+      "p0.math_mode": "ieee",
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 4,
+      "f1.reduce_mode": "warp_shfl",
+      "f1.unroll": 4,
+      "f2.reduce_mode": "warp_shfl",
+      "f2.unroll": 1,
+      "f3.reduce_mode": "warp_shfl",
+      "f3.unroll": 2,
+      "p1.unroll": 2
+    }
+  },
+  "speedup_vs_seed": 1.1211,
+  "speedup_vs_matched_random": 1.1211,
+  "pareto_front": [
+    {
+      "q_vec": [
+        3,
+        0,
+        0,
+        2,
+        0,
+        2,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "source": "dhmc",
+      "passed": true,
+      "cand_ms": 0.1945600062608719,
+      "regs": 38,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 6.103515625e-05,
+      "max_err_irregular": 6.103515625e-05,
+      "max_err_unseen": 0.001953125,
+      "compile_ms": 1.0496890172362328,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 512,
+        "p0.math_mode": "ieee",
+        "f0.reduce_mode": "warp_shfl",
+        "f0.unroll": 4,
+        "f1.reduce_mode": "warp_shfl",
+        "f1.unroll": 4,
+        "f2.reduce_mode": "warp_shfl",
+        "f2.unroll": 1,
+        "f3.reduce_mode": "warp_shfl",
+        "f3.unroll": 2,
+        "p1.unroll": 2
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/p1_layernorm_bwd_fp16_best.cu",
+    "gbean": "checkpoints/p1_layernorm_bwd_fp16_best.gbean"
+  }
+}

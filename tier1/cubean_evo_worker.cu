@@ -297,10 +297,10 @@ void *evo_ctx_create(int gpu_id) {
     cuCtxSetCurrent(ctx->cu_ctx);
     cudaStreamCreateWithFlags(&ctx->stream, cudaStreamNonBlocking);
 
-    // 3x L2 cache flush buffer (>= 2.5x strict anti-hack rule!)
-    size_t l2_bytes = (size_t)std::max(prop.l2CacheSize, 64 * 1024 * 1024);
-    size_t flush_bytes = l2_bytes * 3;
-    ctx->l2_flush_u32 = flush_bytes / sizeof(uint32_t);
+    // Exact >= 2.6x L2 cache flush buffer (strictly >= 2.5x anti-hack rule, exact per-GPU L2 sizing!)
+    size_t l2_bytes = (size_t)std::max(prop.l2CacheSize, 4 * 1024 * 1024);
+    size_t flush_bytes = (l2_bytes * 26 + 9) / 10; // 2.6x L2 (166 MB on 64MB L2, 125 MB on 48MB L2)
+    ctx->l2_flush_u32 = (flush_bytes + sizeof(uint32_t) - 1) / sizeof(uint32_t);
     cudaMalloc(&ctx->d_l2_flush, ctx->l2_flush_u32 * sizeof(uint32_t));
     cudaMalloc(&ctx->d_audit_status, 2 * sizeof(uint32_t));
     cudaMallocHost(&ctx->h_audit_pinned, 2 * sizeof(uint32_t));
@@ -590,6 +590,184 @@ void evo_eval_ptx(
 
     out->passed = 1;
     out->fail_stage = 0;
+    cuModuleUnload(mod);
+}
+
+static float run_l2_flushed_iters(
+    EvoCtx *ctx,
+    CUfunction fn,
+    int smem_bytes,
+    int gx, int gy, int gz,
+    int bx, int by, int bz,
+    EvoFixture *fbn,
+    int n_it,
+    bool do_warmup,
+    bool *ok_out
+) {
+    n_it = std::min(std::max(1, n_it), kMaxEvents);
+    if (do_warmup) {
+        for (int w = 0; w < 2; ++w) {
+            zero_atomic_outputs(ctx, fbn);
+            if (cuLaunchKernel(fn, (unsigned)gx, (unsigned)gy, (unsigned)gz,
+                               (unsigned)bx, (unsigned)by, (unsigned)bz,
+                               (unsigned)smem_bytes, (CUstream)ctx->stream, fbn->kargs.data(), nullptr) != CUDA_SUCCESS) {
+                *ok_out = false;
+                return 1e30f;
+            }
+        }
+    }
+    for (int it = 0; it < n_it; ++it) {
+        cudaMemsetAsync(ctx->d_l2_flush, it & 0xFF, ctx->l2_flush_u32 * sizeof(uint32_t), ctx->stream);
+        zero_atomic_outputs(ctx, fbn);
+        cudaEventRecord(ctx->ev_start[it], ctx->stream);
+        cuLaunchKernel(fn, (unsigned)gx, (unsigned)gy, (unsigned)gz,
+                       (unsigned)bx, (unsigned)by, (unsigned)bz,
+                       (unsigned)smem_bytes, (CUstream)ctx->stream, fbn->kargs.data(), nullptr);
+        cudaEventRecord(ctx->ev_end[it], ctx->stream);
+    }
+    if (cudaEventSynchronize(ctx->ev_end[n_it - 1]) != cudaSuccess) {
+        *ok_out = false;
+        return 1e30f;
+    }
+    std::vector<float> times;
+    times.reserve(n_it);
+    for (int it = 0; it < n_it; ++it) {
+        float ms = 0.0f;
+        cudaEventElapsedTime(&ms, ctx->ev_start[it], ctx->ev_end[it]);
+        times.push_back(ms);
+    }
+    std::sort(times.begin(), times.end());
+    *ok_out = true;
+    return times[times.size() / 2];
+}
+
+// Fat-CUBIN multi-kernel evaluator: loads ONE CUBIN module containing `n_kernels` schedules,
+// audits every kernel independently (0-spill + 16KB canary + Poison-NaN + aligned/irregular GPU oracle),
+// and runs two-stage adaptive >= 2.6x L2-flushed timing (screen_iters -> auto-confirm_iters if near best!).
+void evo_eval_fat_cubin(
+    void *vctx,
+    const char *cubin,
+    int n_kernels,
+    const char **knames,
+    const int *smem_arr,
+    const int *bdims_arr,  // [n_kernels * 3]
+    void *vfix_al, const int *g_al_arr, // [n_kernels * 3]
+    void *vfix_ir, const int *g_ir_arr, // [n_kernels * 3]
+    void *vfix_bn, const int *g_bn_arr, // [n_kernels * 3]
+    float tol,
+    int screen_iters,
+    int confirm_iters,
+    float cur_best_ms,
+    EvoResult *outs // [n_kernels]
+) {
+    for (int k = 0; k < n_kernels; ++k) {
+        std::memset(&outs[k], 0, sizeof(EvoResult));
+        outs[k].max_err_aligned = 1e30f;
+        outs[k].max_err_irregular = 1e30f;
+        outs[k].cand_ms = 1e30f;
+    }
+
+    auto *ctx = reinterpret_cast<EvoCtx *>(vctx);
+    cudaSetDevice(ctx->gpu_id);
+    cuCtxSetCurrent(ctx->cu_ctx);
+
+    CUmodule mod = nullptr;
+    if (cuModuleLoadData(&mod, cubin) != CUDA_SUCCESS) {
+        for (int k = 0; k < n_kernels; ++k) {
+            outs[k].fail_stage = 1;
+            set_detail(&outs[k], "FAT_CUBIN_LOAD_FAIL");
+        }
+        return;
+    }
+
+    float running_best = cur_best_ms;
+    auto *f_al = reinterpret_cast<EvoFixture *>(vfix_al);
+    auto *f_ir = reinterpret_cast<EvoFixture *>(vfix_ir);
+    auto *f_bn = reinterpret_cast<EvoFixture *>(vfix_bn);
+
+    for (int k = 0; k < n_kernels; ++k) {
+        EvoResult *out = &outs[k];
+        CUfunction fn = nullptr;
+        if (cuModuleGetFunction(&fn, mod, knames[k]) != CUDA_SUCCESS) {
+            out->fail_stage = 1;
+            set_detail(out, "FUNC_LOOKUP_FAIL");
+            continue;
+        }
+        int smem = smem_arr[k];
+        if (smem > 48 * 1024) {
+            cuFuncSetAttribute(fn, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, smem);
+        }
+        int regs = 0, lmem = 0;
+        cuFuncGetAttribute(&regs, CU_FUNC_ATTRIBUTE_NUM_REGS, fn);
+        cuFuncGetAttribute(&lmem, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, fn);
+        out->regs = regs;
+        out->spill_bytes = lmem;
+        if (lmem > 0) {
+            out->fail_stage = 2;
+            set_detail(out, "SPILL_GATE");
+            continue;
+        }
+
+        int bx = bdims_arr[k * 3 + 0], by = bdims_arr[k * 3 + 1], bz = bdims_arr[k * 3 + 2];
+
+        if (f_al && g_al_arr) {
+            const char *reason = nullptr;
+            float err = 0.0f;
+            if (!audit_fixture_run_gpu(ctx, fn, smem, g_al_arr[k*3+0], g_al_arr[k*3+1], g_al_arr[k*3+2],
+                                       bx, by, bz, f_al, tol, &err, &reason)) {
+                out->max_err_aligned = err;
+                out->fail_stage = 3;
+                set_detail(out, reason);
+                continue;
+            }
+            out->max_err_aligned = err;
+        }
+
+        if (f_ir && g_ir_arr) {
+            const char *reason = nullptr;
+            float err = 0.0f;
+            if (!audit_fixture_run_gpu(ctx, fn, smem, g_ir_arr[k*3+0], g_ir_arr[k*3+1], g_ir_arr[k*3+2],
+                                       bx, by, bz, f_ir, tol, &err, &reason)) {
+                out->max_err_irregular = err;
+                out->fail_stage = 4;
+                set_detail(out, reason);
+                continue;
+            }
+            out->max_err_irregular = err;
+        }
+
+        if (f_bn && g_bn_arr && screen_iters > 0) {
+            bool ok = false;
+            float ms = run_l2_flushed_iters(
+                ctx, fn, smem, g_bn_arr[k*3+0], g_bn_arr[k*3+1], g_bn_arr[k*3+2],
+                bx, by, bz, f_bn, screen_iters, true, &ok);
+            if (!ok) {
+                out->fail_stage = 5;
+                set_detail(out, "BENCH_SCREEN_ERR");
+                continue;
+            }
+            // Two-stage adaptive confirmation: any candidate within 1.06x of running_best gets full confirm_iters!
+            if (confirm_iters > screen_iters && (!(running_best < 1e20f) || ms <= running_best * 1.06f)) {
+                float ms_c = run_l2_flushed_iters(
+                    ctx, fn, smem, g_bn_arr[k*3+0], g_bn_arr[k*3+1], g_bn_arr[k*3+2],
+                    bx, by, bz, f_bn, confirm_iters, false, &ok);
+                if (!ok) {
+                    out->fail_stage = 5;
+                    set_detail(out, "BENCH_CONFIRM_ERR");
+                    continue;
+                }
+                ms = ms_c;
+            }
+            out->cand_ms = ms;
+            if (ms < running_best) running_best = ms;
+        } else {
+            out->cand_ms = 0.0f;
+        }
+
+        out->passed = 1;
+        out->fail_stage = 0;
+    }
+
     cuModuleUnload(mod);
 }
 
