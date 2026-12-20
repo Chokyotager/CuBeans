@@ -1,17 +1,17 @@
 """Modular Automated PT-DHMC + MAP-Elites Kernel Schedule Evolver for Upstream Bean.
 
-High-throughput GPU-efficient architecture:
-  - Reuses frozen `TypedProgram` across all candidates (`compile_schedule_only`: 10x less Python work)
-  - Persistent in-process CUDA context + VRAM-resident fixtures (`build/libcubean_evo_worker.so`)
-  - Single-compile PTX reused across aligned + irregular + bench + unseen shapes (zero redundant NVRTC)
-  - Lock-free multi-threaded C++ NVRTC batch compilation overlapped (double-buffered) with GPU execution
-  - Dynamic multi-GPU work-stealing scheduler (`evolve_campaigns_multi_gpu`) across all GPUs
-  - 100% preserved anti-reward-hacking gates: 0 B spill/lmem, Poison-NaN + 16 KB canaries,
-    FP64 AST oracle on aligned/irregular/unseen shapes, 3x L2 flush, strict_v1 Lean 4 proof
+Near-100% GPU-utilization architecture:
+  - Direct parallel `sm_XX` SASS CUBIN compilation across CPU cores (`nvrtcGetCUBIN`) — zero serial `ptxas` JIT stalls
+  - Persistent in-process CUDA context + VRAM-resident fixtures + GPU-side canary/oracle reduction
+  - Pipelined event-array `bench_iters` submission (single sync per candidate — zero command-queue bubbles)
+  - Double-buffered CPU compile <-> GPU execute within each campaign
+  - Background CPU campaign prefetching (AST + FP64 oracles + initial CUBIN batch) + async Lean 4 `strict_v1` verifier pool
+  - Dynamic multi-GPU work-stealing across all GPUs (`evolve_campaigns_multi_gpu`)
 """
 
 from __future__ import annotations
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
+import ctypes as ct
 from dataclasses import dataclass, asdict
 import json
 import math
@@ -32,6 +32,7 @@ from cubean.bean_engine import (
 )
 from cubean.gpu_worker import (
     GpuFixture,
+    HostFixtureData,
     PersistentGpuContext,
     compile_batch_nvrtc_ptx,
     eval_ptx_candidate,
@@ -79,9 +80,22 @@ def _compute_pareto(evals: List[ScheduleEval]) -> List[ScheduleEval]:
 
 @dataclass
 class _CompiledBatch:
-    items: List[Tuple[List[int], str, Optional[CompiledVariant], str]]  # (q, tag, cv, err)
-    ptx_arr: Any
-    ok_flags: List[bool]
+    items: List[Tuple[List[int], str, Optional[CompiledVariant], str, Optional[bytes]]]  # (q, tag, cv, err, cubin_bytes)
+
+
+@dataclass
+class _PreparedCampaign:
+    prog: Any
+    spec_hash: str
+    cv0: CompiledVariant
+    dims_vec: List[int]
+    default_q: List[int]
+    total_space: int
+    hd_al: HostFixtureData
+    hd_ir: HostFixtureData
+    hd_un: HostFixtureData
+    hd_bn: HostFixtureData
+    cb_sr: _CompiledBatch
 
 
 def _lower_and_compile_batch(
@@ -90,8 +104,8 @@ def _lower_and_compile_batch(
     batch: List[Tuple[List[int], str]],
     nvrtc_threads: int,
 ) -> _CompiledBatch:
-    """CPU stage: fast schedule-only Bean lowering + parallel C++ NVRTC batch compilation."""
-    items: List[Tuple[List[int], str, Optional[CompiledVariant], str]] = []
+    """CPU stage (100% pickleable, GIL-free in ProcessPoolExecutor!): Bean lowering + parallel C++ NVRTC -> CUBIN."""
+    raw_items: List[Tuple[List[int], str, Optional[CompiledVariant], str]] = []
     srcs: List[str] = []
     names: List[str] = []
     valid_indices: List[int] = []
@@ -99,22 +113,88 @@ def _lower_and_compile_batch(
     for idx, (q_vec, tag) in enumerate(batch):
         try:
             cv = compile_schedule_only(base_cv, q_vec)
-            items.append((list(cv.q_vec), tag, cv, ""))
+            raw_items.append((list(cv.q_vec), tag, cv, ""))
             srcs.append(cv.cuda_src)
             names.append(f"{cv.km.name}_{idx}")
             valid_indices.append(idx)
         except Exception as ex:
-            items.append((list(q_vec), tag, None, f"LOWER:{ex}"))
+            raw_items.append((list(q_vec), tag, None, f"LOWER:{ex}"))
 
-    if not srcs:
-        return _CompiledBatch(items=items, ptx_arr=None, ok_flags=[False] * len(items))
+    cubin_map: Dict[int, Optional[bytes]] = {}
+    if srcs:
+        bin_arr, bin_sizes, ok_sub = compile_batch_nvrtc_ptx(arch_cc, srcs, names, n_threads=nvrtc_threads)
+        try:
+            for sub_i, item_i in enumerate(valid_indices):
+                if ok_sub[sub_i] and bin_sizes[sub_i] > 0:
+                    cubin_map[item_i] = ct.string_at(bin_arr[sub_i], bin_sizes[sub_i])
+                else:
+                    cubin_map[item_i] = None
+        finally:
+            free_batch_ptx(bin_arr)
 
-    ptx_arr, ok_sub = compile_batch_nvrtc_ptx(arch_cc, srcs, names, n_threads=nvrtc_threads)
-    # Map compact PTX array back to item indices
-    ok_full = [False] * len(items)
-    for sub_i, item_i in enumerate(valid_indices):
-        ok_full[item_i] = ok_sub[sub_i]
-    return _CompiledBatch(items=items, ptx_arr=(ptx_arr, valid_indices), ok_flags=ok_full)
+    items = [
+        (q, tag, cv, err, cubin_map.get(i))
+        for i, (q, tag, cv, err) in enumerate(raw_items)
+    ]
+    return _CompiledBatch(items=items)
+
+
+def _prepare_campaign_on_cpu(
+    spec_path: Path,
+    *,
+    arch_cc: int,
+    dtype: Optional[str],
+    mode_consts: Optional[Dict[str, int]],
+    verify_dims_aligned: Dict[str, int],
+    verify_dims_irregular: Dict[str, int],
+    verify_dims_unseen: Dict[str, int],
+    bench_dims: Dict[str, int],
+    scalar_overrides: Optional[Dict[str, Any]],
+    budget: int,
+    seed: int,
+    optimize: bool,
+    verify_strict: bool,
+    allow_fast_math: bool,
+    nvrtc_threads: int,
+) -> _PreparedCampaign:
+    """Runs 100% on CPU threads (zero GPU interaction): parses spec, runs FP64 oracles, compiles seed+random CUBINs."""
+    prog, _, spec_hash = load_bean_program(spec_path)
+    cv0 = compile_bean_cuda(prog, dtype=dtype, mode_consts=mode_consts, optimize=optimize, verify_strict=False)
+    schema = cv0.schema
+    dims_vec = [
+        1 if (verify_strict and not allow_fast_math and k.field == "math_mode") else k.limit
+        for k in schema.knobs
+    ]
+    default_q = list(schema.default_vector())
+    total_space = 1
+    for sz in dims_vec:
+        total_space *= sz
+
+    hd_al = HostFixtureData(cv0, verify_dims_aligned, scalar_overrides=scalar_overrides, seed=101, skip_oracle=False)
+    hd_ir = HostFixtureData(cv0, verify_dims_irregular, scalar_overrides=scalar_overrides, seed=202, skip_oracle=False)
+    hd_un = HostFixtureData(cv0, verify_dims_unseen, scalar_overrides=scalar_overrides, seed=404, skip_oracle=False)
+    hd_bn = HostFixtureData(cv0, bench_dims, scalar_overrides=scalar_overrides, seed=303, skip_oracle=True)
+
+    rand_rng = random.Random(seed ^ 0x5A5A5A5A)
+    rand_seen = {tuple(default_q)}
+    seed_and_rand: List[Tuple[List[int], str]] = [(default_q, "seed")]
+    for _ in range(max(0, min(budget - 1, total_space - 1))):
+        q_r = None
+        for _try in range(200):
+            cand = [rand_rng.randrange(sz) for sz in dims_vec]
+            if tuple(cand) not in rand_seen:
+                q_r = cand
+                rand_seen.add(tuple(cand))
+                break
+        if q_r is None:
+            break
+        seed_and_rand.append((q_r, "random"))
+
+    cb_sr = _lower_and_compile_batch(cv0, arch_cc, seed_and_rand, nvrtc_threads)
+    return _PreparedCampaign(
+        prog=prog, spec_hash=spec_hash, cv0=cv0, dims_vec=dims_vec, default_q=default_q,
+        total_space=total_space, hd_al=hd_al, hd_ir=hd_ir, hd_un=hd_un, hd_bn=hd_bn, cb_sr=cb_sr,
+    )
 
 
 def _execute_compiled_batch_on_gpu(
@@ -124,50 +204,127 @@ def _execute_compiled_batch_on_gpu(
     fix_ir: GpuFixture,
     fix_bn: GpuFixture,
     bench_iters: int,
-) -> List[Tuple[ScheduleEval, Optional[CompiledVariant]]]:
-    """GPU stage: strictly serialized single-PTX audit + 3x L2-flushed timing on VRAM-resident fixtures."""
-    out: List[Tuple[ScheduleEval, Optional[CompiledVariant]]] = []
-    if cb.ptx_arr is None:
-        for q, tag, _cv, err in cb.items:
-            out.append((ScheduleEval(q_vec=q, source=tag, passed=False, fail_reason=err or "COMPILE_FAIL"), None))
-        return out
-
-    ptx_raw, valid_indices = cb.ptx_arr
-    idx_to_sub = {item_i: sub_i for sub_i, item_i in enumerate(valid_indices)}
-    try:
-        for item_i, (q, tag, cv, err) in enumerate(cb.items):
-            if cv is None or not cb.ok_flags[item_i]:
-                out.append((ScheduleEval(
-                    q_vec=q, source=tag, passed=False, fail_reason=err or "NVRTC_FAIL",
-                    schedule_dict=cv.schema.unpack(q) if cv else None,
-                ), None))
-                continue
-            sub_i = idx_to_sub[item_i]
-            res = eval_ptx_candidate(
-                ctx, ptx_raw[sub_i], cv,
-                fix_aligned=fix_al, fix_irregular=fix_ir, fix_bench=fix_bn,
-                tol=fix_al.tol, bench_iters=bench_iters,
-            )
-            detail = res.detail.decode("utf-8", errors="replace").strip()
-            stage_names = {1: "JIT", 2: "SPILL", 3: "ALIGNED", 4: "IRREGULAR", 5: "BENCH"}
-            ev = ScheduleEval(
-                q_vec=list(cv.q_vec),
-                source=tag,
-                passed=bool(res.passed),
-                cand_ms=float(res.cand_ms) if res.passed else float("inf"),
-                regs=int(res.regs),
-                spill_bytes=int(res.spill_bytes),
-                smem_bytes=int(cv.km.launch.dynamic_smem_bytes),
-                max_err_aligned=float(res.max_err_aligned),
-                max_err_irregular=float(res.max_err_irregular),
-                compile_ms=cv.compile_ms,
-                fail_reason="" if res.passed else f"{stage_names.get(res.fail_stage, 'ERR')}:{detail}",
-                schedule_dict=cv.schema.unpack(cv.q_vec),
-            )
-            out.append((ev, cv if res.passed else None))
-    finally:
-        free_batch_ptx(ptx_raw)
+) -> List[Tuple[ScheduleEval, Optional[CompiledVariant], Optional[bytes]]]:
+    """GPU stage: strictly serialized direct CUBIN load + GPU-side audit + pipelined 3x L2 timing."""
+    out: List[Tuple[ScheduleEval, Optional[CompiledVariant], Optional[bytes]]] = []
+    for q, tag, cv, err, cubin_b in cb.items:
+        if cv is None or cubin_b is None:
+            out.append((ScheduleEval(
+                q_vec=q, source=tag, passed=False, fail_reason=err or "NVRTC_FAIL",
+                schedule_dict=cv.schema.unpack(q) if cv else None,
+            ), None, None))
+            continue
+        res = eval_ptx_candidate(
+            ctx, ct.cast(ct.c_char_p(cubin_b), ct.c_void_p), cv,
+            fix_aligned=fix_al, fix_irregular=fix_ir, fix_bench=fix_bn,
+            tol=fix_al.tol, bench_iters=bench_iters,
+        )
+        detail = res.detail.decode("utf-8", errors="replace").strip()
+        stage_names = {1: "CUBIN", 2: "SPILL", 3: "ALIGNED", 4: "IRREGULAR", 5: "BENCH"}
+        ev = ScheduleEval(
+            q_vec=list(cv.q_vec),
+            source=tag,
+            passed=bool(res.passed),
+            cand_ms=float(res.cand_ms) if res.passed else float("inf"),
+            regs=int(res.regs),
+            spill_bytes=int(res.spill_bytes),
+            smem_bytes=int(cv.km.launch.dynamic_smem_bytes),
+            max_err_aligned=float(res.max_err_aligned),
+            max_err_irregular=float(res.max_err_irregular),
+            compile_ms=cv.compile_ms,
+            fail_reason="" if res.passed else f"{stage_names.get(res.fail_stage, 'ERR')}:{detail}",
+            schedule_dict=cv.schema.unpack(cv.q_vec),
+        )
+        out.append((ev, cv if res.passed else None, cubin_b if res.passed else None))
     return out
+
+
+def _finalize_and_verify_strict(
+    *,
+    prog: Any,
+    spec_path: Path,
+    spec_hash: str,
+    out_prefix: str,
+    dtype: Optional[str],
+    mode_consts: Optional[Dict[str, int]],
+    n_coords: int,
+    total_space: int,
+    budget: int,
+    verify_dims_aligned: Dict[str, int],
+    verify_dims_irregular: Dict[str, int],
+    verify_dims_unseen: Dict[str, int],
+    bench_dims: Dict[str, int],
+    seed_ev: ScheduleEval,
+    rand_best: ScheduleEval,
+    best_ev: ScheduleEval,
+    best_cv: Optional[CompiledVariant],
+    evo_evals: List[ScheduleEval],
+    total_tier1_evals: int,
+    gpu_wall_s: float,
+    t_gpu_active: float,
+    optimize: bool,
+    verify_strict: bool,
+) -> Dict[str, Any]:
+    """Runs off the GPU thread (on async Lean 4 pool!): proves strict_v1 and writes artifacts & JSON report."""
+    if best_ev.passed and best_cv is not None and verify_strict:
+        cv_strict = compile_bean_cuda(
+            prog, dtype=dtype, mode_consts=mode_consts, q_vec=best_ev.q_vec,
+            optimize=optimize, verify_strict=True,
+        )
+        best_ev.strict_v1_ok = cv_strict.strict_v1_ok
+        best_cv = cv_strict
+
+    pareto = _compute_pareto(evo_evals)
+    evals_per_sec = total_tier1_evals / max(gpu_wall_s, 1e-6)
+    gpu_duty_pct = 100.0 * t_gpu_active / max(gpu_wall_s, 1e-6)
+
+    CHECKPOINTS_DIR.mkdir(parents=True, exist_ok=True)
+    cu_out = CHECKPOINTS_DIR / f"{out_prefix}_best.cu"
+    gbean_out = CHECKPOINTS_DIR / f"{out_prefix}_best.gbean"
+    json_out = CHECKPOINTS_DIR / f"{out_prefix}_report.json"
+
+    if best_cv is not None:
+        cu_out.write_text(best_cv.cuda_src, encoding="utf-8")
+        gbean_out.write_text(encode_to_gbean_v2(best_cv.orig_prog, schedules={"cuda": best_ev.q_vec}), encoding="utf-8")
+
+    speedup_vs_seed = (seed_ev.cand_ms / best_ev.cand_ms) if (seed_ev.passed and best_ev.passed and best_ev.cand_ms > 0) else 0.0
+    speedup_vs_rand = (rand_best.cand_ms / best_ev.cand_ms) if (rand_best.passed and best_ev.passed and best_ev.cand_ms > 0) else 0.0
+
+    report = {
+        "out_prefix": out_prefix,
+        "spec_path": str(spec_path.relative_to(REPO_ROOT)) if spec_path.is_relative_to(REPO_ROOT) else str(spec_path),
+        "spec_hash": spec_hash,
+        "dtype": dtype or "native",
+        "mode_consts": mode_consts or {},
+        "schema_dim": n_coords,
+        "total_space": total_space,
+        "budget": budget,
+        "gpu_wall_s": round(gpu_wall_s, 3),
+        "tier1_evals": total_tier1_evals,
+        "evals_per_sec": round(evals_per_sec, 2),
+        "gpu_duty_pct": round(gpu_duty_pct, 1),
+        "dims": {
+            "aligned": verify_dims_aligned,
+            "irregular": verify_dims_irregular,
+            "unseen": verify_dims_unseen,
+            "bench": bench_dims,
+        },
+        "seed": asdict(seed_ev),
+        "matched_random_best": asdict(rand_best),
+        "evolved_best": asdict(best_ev),
+        "speedup_vs_seed": round(speedup_vs_seed, 4),
+        "speedup_vs_matched_random": round(speedup_vs_rand, 4),
+        "pareto_front": [asdict(p) for p in pareto[:10]],
+        "artifacts": {
+            "cu": str(cu_out.relative_to(REPO_ROOT)),
+            "gbean": str(gbean_out.relative_to(REPO_ROOT)),
+        },
+    }
+    json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"  [DONE {out_prefix:26s}] Seed={seed_ev.cand_ms:.4f}ms | Rand={rand_best.cand_ms:.4f}ms | "
+          f"Evo={best_ev.cand_ms:.4f}ms ({speedup_vs_seed:.3f}x seed) | strict_v1={best_ev.strict_v1_ok} | "
+          f"{total_tier1_evals} evals in {gpu_wall_s:.2f}s ({evals_per_sec:.1f} evals/s, GPU duty={gpu_duty_pct:.0f}%)")
+    return report
 
 
 def evolve_bean_kernel(
@@ -188,84 +345,63 @@ def evolve_bean_kernel(
     optimize: bool = True,
     verify_strict: bool = True,
     allow_fast_math: bool = False,
-    batch_size: int = 8,
+    batch_size: int = 16,
     nvrtc_threads: Optional[int] = None,
     persistent_ctx: Optional[PersistentGpuContext] = None,
-) -> Dict[str, Any]:
-    """Run high-throughput pipelined PT-DHMC + MAP-Elites evolution on ANY `.bean`/`.gbean` spec."""
-    t_start = time.perf_counter()
+    prepared: Optional[_PreparedCampaign] = None,
+    lean_pool: Optional[ThreadPoolExecutor] = None,
+    compile_pool: Optional[Any] = None,
+) -> Any:
+    """Run high-utilization CUBIN-pipelined PT-DHMC + MAP-Elites evolution on ANY `.bean`/`.gbean` spec.
+
+    When `lean_pool` is provided, returns a `Future[Dict]` immediately after GPU work completes so the
+    GPU worker can launch the next campaign with < 1 ms gap while Lean 4 proves `strict_v1` in background.
+    """
     if load_worker_lib() is None:
         raise RuntimeError("Missing build/libcubean_evo_worker.so — run `make build/libcubean_evo_worker.so`.")
 
-    prog, _, spec_hash = load_bean_program(spec_path)
-    cv0 = compile_bean_cuda(prog, dtype=dtype, mode_consts=mode_consts, optimize=optimize, verify_strict=False)
-    schema = cv0.schema
-    dims_vec = [
-        1 if (verify_strict and not allow_fast_math and k.field == "math_mode") else k.limit
-        for k in schema.knobs
-    ]
-    n_coords = len(dims_vec)
-    default_q = list(schema.default_vector())
-
-    total_space = 1
-    for sz in dims_vec:
-        total_space *= sz
-
     eff_threads = nvrtc_threads if nvrtc_threads is not None else max(4, min((os.cpu_count() or 8) // 2, 16))
-    rng = random.Random(seed)
-
-    print("=" * 92)
-    print(f" CuBean × Bean Pipelined GPU Evolution: {out_prefix} ({spec_path.name}) [GPU {gpu_id}]")
-    print(f"   spec_hash={spec_hash} | dtype={dtype or 'native'} | schema_dim={n_coords} (space={total_space:,})")
-    print(f"   bench={bench_dims} | budget={budget} (+ matched rand={budget}) | batch={batch_size} | nvrtc_thr={eff_threads}")
-    print("=" * 92)
-
     owns_ctx = persistent_ctx is None
     ctx = persistent_ctx if persistent_ctx is not None else PersistentGpuContext(gpu_id)
-    fix_al = GpuFixture(ctx, cv0, verify_dims_aligned, scalar_overrides=scalar_overrides, seed=101, skip_oracle=False)
-    fix_ir = GpuFixture(ctx, cv0, verify_dims_irregular, scalar_overrides=scalar_overrides, seed=202, skip_oracle=False)
-    fix_un = GpuFixture(ctx, cv0, verify_dims_unseen, scalar_overrides=scalar_overrides, seed=404, skip_oracle=False)
-    fix_bn = GpuFixture(ctx, cv0, bench_dims, scalar_overrides=scalar_overrides, seed=303, skip_oracle=True)
+
+    prep = prepared if prepared is not None else _prepare_campaign_on_cpu(
+        spec_path, arch_cc=ctx.arch_cc, dtype=dtype, mode_consts=mode_consts,
+        verify_dims_aligned=verify_dims_aligned, verify_dims_irregular=verify_dims_irregular,
+        verify_dims_unseen=verify_dims_unseen, bench_dims=bench_dims,
+        scalar_overrides=scalar_overrides, budget=budget, seed=seed,
+        optimize=optimize, verify_strict=verify_strict, allow_fast_math=allow_fast_math,
+        nvrtc_threads=eff_threads,
+    )
+
+    t_gpu_wall_start = time.perf_counter()
+    dims_vec = prep.dims_vec
+    n_coords = len(dims_vec)
+    default_q = prep.default_q
+    rng = random.Random(seed)
+
+    fix_al = GpuFixture(ctx, None, host_data=prep.hd_al)
+    fix_ir = GpuFixture(ctx, None, host_data=prep.hd_ir)
+    fix_un = GpuFixture(ctx, None, host_data=prep.hd_un)
+    fix_bn = GpuFixture(ctx, None, host_data=prep.hd_bn)
 
     t_gpu_active = 0.0
     total_tier1_evals = 0
 
     try:
-        # 1. Pre-plan Seed + entire Matched-Budget Random Search batch & compile ALL in ONE parallel C++ NVRTC pass!
-        rand_rng = random.Random(seed ^ 0x5A5A5A5A)
-        rand_seen = {tuple(default_q)}
-        seed_and_rand: List[Tuple[List[int], str]] = [(default_q, "seed")]
-        for _ in range(max(0, min(budget - 1, total_space - 1))):
-            q_r = None
-            for _try in range(200):
-                cand = [rand_rng.randrange(sz) for sz in dims_vec]
-                if tuple(cand) not in rand_seen:
-                    q_r = cand
-                    rand_seen.add(tuple(cand))
-                    break
-            if q_r is None:
-                break
-            seed_and_rand.append((q_r, "random"))
-
-        cb_sr = _lower_and_compile_batch(cv0, ctx.arch_cc, seed_and_rand, eff_threads)
+        # 1. Immediately run prefetched Seed + Matched-Random CUBIN batch on GPU!
         tg0 = time.perf_counter()
-        res_sr = _execute_compiled_batch_on_gpu(ctx, cb_sr, fix_al, fix_ir, fix_bn, bench_iters)
+        res_sr = _execute_compiled_batch_on_gpu(ctx, prep.cb_sr, fix_al, fix_ir, fix_bn, bench_iters)
         t_gpu_active += time.perf_counter() - tg0
         total_tier1_evals += len(res_sr)
 
-        seed_ev, seed_cv = res_sr[0]
-        rand_evals = [ev for ev, _ in res_sr]
+        seed_ev, seed_cv, seed_cubin = res_sr[0]
+        rand_evals = [ev for ev, _, _ in res_sr]
         rand_best = seed_ev
         for ev_r in rand_evals[1:]:
             if ev_r.passed and (not rand_best.passed or ev_r.cand_ms < rand_best.cand_ms):
                 rand_best = ev_r
 
-        print(f"  [SEED   ] passed={seed_ev.passed} | {seed_ev.cand_ms:.4f} ms | r={seed_ev.regs} smem={seed_ev.smem_bytes}B "
-              f"| err={seed_ev.max_err_aligned:.1e}/{seed_ev.max_err_irregular:.1e} | q={seed_ev.q_vec}")
-        print(f"  [RANDOM ] evals={len(rand_evals)} | best={rand_best.cand_ms:.4f} ms | q={rand_best.q_vec}")
-
-        # 2. Double-Buffered PT-DHMC + MAP-Elites QD Evolution:
-        #    CPU background compiler compiles Batch B+1 while GPU benchmarks Batch B!
+        # 2. Double-Buffered PT-DHMC + MAP-Elites QD Evolution
         evo_seen = {tuple(default_q)}
         evo_evals: List[ScheduleEval] = [seed_ev]
         niches: Dict[Tuple[int, int], ScheduleEval] = {}
@@ -361,7 +497,8 @@ def evolve_bean_kernel(
 
         best_ev = seed_ev
         best_cv = seed_cv
-        remaining = min(budget, total_space) - 1
+        best_cubin = seed_cubin
+        remaining = min(budget, prep.total_space) - 1
         step_i = 0
 
         def _make_batch(n_take: int) -> List[Tuple[List[int], str]]:
@@ -386,21 +523,21 @@ def evolve_bean_kernel(
                 out_b.append((cand, tag))
             return out_b
 
-        # Double-buffered CPU compile <-> GPU execute pipeline!
-        with ThreadPoolExecutor(max_workers=1) as bg_compile:
+        own_cp = compile_pool is None
+        bg_compile = compile_pool if compile_pool is not None else ThreadPoolExecutor(max_workers=1)
+        try:
             cur_batch = _make_batch(min(batch_size, remaining))
             remaining -= len(cur_batch)
             cur_fut: Optional[Future] = (
-                bg_compile.submit(_lower_and_compile_batch, cv0, ctx.arch_cc, cur_batch, eff_threads)
+                bg_compile.submit(_lower_and_compile_batch, prep.cv0, ctx.arch_cc, cur_batch, eff_threads)
                 if cur_batch else None
             )
             while cur_fut is not None:
                 cb = cur_fut.result()
-                # Immediately kick off NEXT batch's CPU NVRTC compile BEFORE launching GPU work!
                 next_batch = _make_batch(min(batch_size, remaining)) if remaining > 0 else []
                 remaining -= len(next_batch)
                 next_fut = (
-                    bg_compile.submit(_lower_and_compile_batch, cv0, ctx.arch_cc, next_batch, eff_threads)
+                    bg_compile.submit(_lower_and_compile_batch, prep.cv0, ctx.arch_cc, next_batch, eff_threads)
                     if next_batch else None
                 )
 
@@ -409,43 +546,31 @@ def evolve_bean_kernel(
                 t_gpu_active += time.perf_counter() - tg0
                 total_tier1_evals += len(batch_res)
 
-                for (ev, cv) in batch_res:
+                for (ev, cv, cubin_b) in batch_res:
                     _record_evo(ev)
                     if ev.passed and (not best_ev.passed or ev.cand_ms < best_ev.cand_ms):
                         best_ev = ev
                         best_cv = cv
-                        print(f"  [EVO #{len(evo_evals)-1:02d} {ev.source:5s} *BEST*] {ev.cand_ms:.4f} ms | "
-                              f"r={ev.regs} smem={ev.smem_bytes}B | err={ev.max_err_aligned:.1e}/{ev.max_err_irregular:.1e} | q={ev.q_vec}")
+                        best_cubin = cubin_b
                 cur_fut = next_fut
+        finally:
+            if own_cp:
+                bg_compile.shutdown(wait=True)
 
-        # 3. Held-out Unseen Shape Confirmation on VRAM Fixture + Strict Lean 4 (`strict_v1`) Verification on Winner!
-        if best_ev.passed and best_cv is not None:
-            ptx_w, ok_w = compile_batch_nvrtc_ptx(ctx.arch_cc, [best_cv.cuda_src], [best_cv.km.name], n_threads=1)
-            try:
-                if ok_w[0]:
-                    res_un = eval_ptx_candidate(
-                        ctx, ptx_w[0], best_cv,
-                        fix_aligned=fix_un, fix_irregular=None, fix_bench=None,
-                        tol=fix_un.tol, bench_iters=0,
-                    )
-                    best_ev.max_err_unseen = float(res_un.max_err_aligned)
-                    if not res_un.passed:
-                        best_ev.passed = False
-                        best_ev.fail_reason = f"UNSEEN_FAIL:{res_un.detail.decode('utf-8', errors='replace')}"
-                else:
-                    best_ev.passed = False
-                    best_ev.fail_reason = "UNSEEN_NVRTC_FAIL"
-            finally:
-                free_batch_ptx(ptx_w)
-
-            if best_ev.passed and verify_strict:
-                cv_strict = compile_bean_cuda(
-                    prog, dtype=dtype, mode_consts=mode_consts, q_vec=best_ev.q_vec,
-                    optimize=optimize, verify_strict=True,
-                )
-                best_ev.strict_v1_ok = cv_strict.strict_v1_ok
-                best_cv = cv_strict
-                print(f"  [STRICT LEAN4 ] strict_v1_ok={cv_strict.strict_v1_ok} | unseen_err={best_ev.max_err_unseen:.1e} | {cv_strict.strict_v1_detail[:100]}")
+        # 3. Held-out Unseen Shape Confirmation on GPU (reuses ALREADY-COMPILED winning CUBIN — 0 ms recompile!)
+        if best_ev.passed and best_cv is not None and best_cubin is not None:
+            import ctypes as _ct
+            tg0 = time.perf_counter()
+            res_un = eval_ptx_candidate(
+                ctx, _ct.cast(_ct.c_char_p(best_cubin), _ct.c_void_p), best_cv,
+                fix_aligned=fix_un, fix_irregular=None, fix_bench=None,
+                tol=fix_un.tol, bench_iters=0,
+            )
+            t_gpu_active += time.perf_counter() - tg0
+            best_ev.max_err_unseen = float(res_un.max_err_aligned)
+            if not res_un.passed:
+                best_ev.passed = False
+                best_ev.fail_reason = f"UNSEEN_FAIL:{res_un.detail.decode('utf-8', errors='replace')}"
     finally:
         fix_al.close()
         fix_ir.close()
@@ -454,58 +579,20 @@ def evolve_bean_kernel(
         if owns_ctx:
             ctx.close()
 
-    pareto = _compute_pareto(evo_evals)
-    elapsed_s = time.perf_counter() - t_start
-    evals_per_sec = total_tier1_evals / max(elapsed_s, 1e-6)
-    gpu_duty_pct = 100.0 * t_gpu_active / max(elapsed_s, 1e-6)
-
-    CHECKPOINTS_DIR.mkdir(parents=True, exist_ok=True)
-    cu_out = CHECKPOINTS_DIR / f"{out_prefix}_best.cu"
-    gbean_out = CHECKPOINTS_DIR / f"{out_prefix}_best.gbean"
-    json_out = CHECKPOINTS_DIR / f"{out_prefix}_report.json"
-
-    if best_cv is not None:
-        cu_out.write_text(best_cv.cuda_src, encoding="utf-8")
-        gbean_out.write_text(encode_to_gbean_v2(best_cv.orig_prog, schedules={"cuda": best_ev.q_vec}), encoding="utf-8")
-
-    speedup_vs_seed = (seed_ev.cand_ms / best_ev.cand_ms) if (seed_ev.passed and best_ev.passed and best_ev.cand_ms > 0) else 0.0
-    speedup_vs_rand = (rand_best.cand_ms / best_ev.cand_ms) if (rand_best.passed and best_ev.passed and best_ev.cand_ms > 0) else 0.0
-
-    report = {
-        "out_prefix": out_prefix,
-        "spec_path": str(spec_path.relative_to(REPO_ROOT)) if spec_path.is_relative_to(REPO_ROOT) else str(spec_path),
-        "spec_hash": spec_hash,
-        "dtype": dtype or "native",
-        "mode_consts": mode_consts or {},
-        "schema_dim": n_coords,
-        "total_space": total_space,
-        "budget": budget,
-        "elapsed_s": round(elapsed_s, 2),
-        "tier1_evals": total_tier1_evals,
-        "evals_per_sec": round(evals_per_sec, 2),
-        "gpu_duty_pct": round(gpu_duty_pct, 1),
-        "dims": {
-            "aligned": verify_dims_aligned,
-            "irregular": verify_dims_irregular,
-            "unseen": verify_dims_unseen,
-            "bench": bench_dims,
-        },
-        "seed": asdict(seed_ev),
-        "matched_random_best": asdict(rand_best),
-        "evolved_best": asdict(best_ev),
-        "speedup_vs_seed": round(speedup_vs_seed, 4),
-        "speedup_vs_matched_random": round(speedup_vs_rand, 4),
-        "pareto_front": [asdict(p) for p in pareto[:10]],
-        "artifacts": {
-            "cu": str(cu_out.relative_to(REPO_ROOT)),
-            "gbean": str(gbean_out.relative_to(REPO_ROOT)),
-        },
-    }
-    json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"  [SUMMARY] Seed={seed_ev.cand_ms:.4f}ms | Random={rand_best.cand_ms:.4f}ms | "
-          f"Evolved={best_ev.cand_ms:.4f}ms ({speedup_vs_seed:.3f}x seed, {speedup_vs_rand:.3f}x rand) | "
-          f"{total_tier1_evals} evals in {elapsed_s:.2f}s ({evals_per_sec:.1f} evals/s, GPU duty={gpu_duty_pct:.0f}%)")
-    return report
+    gpu_wall_s = time.perf_counter() - t_gpu_wall_start
+    fin_kwargs = dict(
+        prog=prep.prog, spec_path=spec_path, spec_hash=prep.spec_hash, out_prefix=out_prefix,
+        dtype=dtype, mode_consts=mode_consts, n_coords=n_coords, total_space=prep.total_space,
+        budget=budget, verify_dims_aligned=verify_dims_aligned,
+        verify_dims_irregular=verify_dims_irregular, verify_dims_unseen=verify_dims_unseen,
+        bench_dims=bench_dims, seed_ev=seed_ev, rand_best=rand_best, best_ev=best_ev,
+        best_cv=best_cv, evo_evals=evo_evals, total_tier1_evals=total_tier1_evals,
+        gpu_wall_s=gpu_wall_s, t_gpu_active=t_gpu_active, optimize=optimize,
+        verify_strict=verify_strict,
+    )
+    if lean_pool is not None:
+        return lean_pool.submit(_finalize_and_verify_strict, **fin_kwargs)
+    return _finalize_and_verify_strict(**fin_kwargs)
 
 
 def evolve_campaigns_multi_gpu(
@@ -514,37 +601,91 @@ def evolve_campaigns_multi_gpu(
     gpu_ids: Sequence[int] = (0, 1),
     nvrtc_threads_per_gpu: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    """Dynamic work-stealing multi-GPU campaign runner with persistent CUDA contexts (1 per GPU).
-
-    Keeps all GPUs saturated with zero straggler idle time and zero context teardown between kernels.
+    """Near-100% GPU-utilization multi-GPU runner:
+    - Prefetches upcoming campaigns on CPU (AST + FP64 oracles + initial CUBIN batch) ahead of GPUs
+    - Offloads Lean 4 `strict_v1` verification to an async CPU thread pool so GPUs NEVER wait for Lean
+    - Uses persistent CUDA contexts + dynamic work-stealing across all GPUs
     """
-    q: "queue.Queue[Tuple[int, Dict[str, Any]]]" = queue.Queue()
-    for idx, c in enumerate(campaigns):
-        q.put((idx, dict(c)))
-
-    results: List[Optional[Dict[str, Any]]] = [None] * len(campaigns)
     n_gpus = max(1, len(gpu_ids))
-    per_gpu_thr = nvrtc_threads_per_gpu or max(4, (os.cpu_count() or 8) // n_gpus)
+    per_gpu_thr = nvrtc_threads_per_gpu or max(4, (os.cpu_count() or 8) // (n_gpus + 1))
 
-    def _gpu_worker(gid: int) -> None:
-        with PersistentGpuContext(gid) as ctx:
-            while True:
-                try:
-                    idx, cfg = q.get_nowait()
-                except queue.Empty:
-                    return
-                try:
-                    sp = Path(cfg.pop("spec_path"))
-                    prefix = cfg.pop("out_prefix")
-                    cfg["gpu_id"] = gid
-                    cfg["persistent_ctx"] = ctx
-                    cfg.setdefault("nvrtc_threads", per_gpu_thr)
-                    results[idx] = evolve_bean_kernel(sp, prefix, **cfg)
-                finally:
-                    q.task_done()
+    # Fork GIL-free CPU worker processes BEFORE initializing any CUDA context (100% CUDA-safe & instant startup!)
+    import multiprocessing as _mp
+    mp_ctx = _mp.get_context("fork")
+    n_cpu_procs = min(6, max(2, (os.cpu_count() or 8) // 4))
+    compile_proc_pool = ProcessPoolExecutor(max_workers=n_cpu_procs, mp_context=mp_ctx)
+    # Warm up worker processes before cuInit() is ever called in the parent!
+    list(compile_proc_pool.map(int, range(n_cpu_procs)))
 
-    with ThreadPoolExecutor(max_workers=n_gpus) as pool:
-        futs = [pool.submit(_gpu_worker, gid) for gid in gpu_ids]
-        for f in futs:
-            f.result()
+    ctxs = [PersistentGpuContext(gid) for gid in gpu_ids]
+    arch_cc = ctxs[0].arch_cc
+
+    ready_q: "queue.Queue[Optional[Tuple[int, Dict[str, Any], _PreparedCampaign]]]" = queue.Queue(maxsize=n_gpus * 2 + 2)
+    lean_futs: List[Tuple[int, Future]] = []
+    lean_pool = ThreadPoolExecutor(max_workers=4)
+
+    def _prefetch_all() -> None:
+        try:
+            futs = []
+            for idx, raw_c in enumerate(campaigns):
+                c = dict(raw_c)
+                sp = Path(c["spec_path"])
+                fut = compile_proc_pool.submit(
+                    _prepare_campaign_on_cpu,
+                    sp,
+                    arch_cc=arch_cc,
+                    dtype=c.get("dtype"),
+                    mode_consts=c.get("mode_consts"),
+                    verify_dims_aligned=c["verify_dims_aligned"],
+                    verify_dims_irregular=c["verify_dims_irregular"],
+                    verify_dims_unseen=c["verify_dims_unseen"],
+                    bench_dims=c["bench_dims"],
+                    scalar_overrides=c.get("scalar_overrides"),
+                    budget=c.get("budget", 32),
+                    seed=c.get("seed", 20261220),
+                    optimize=c.get("optimize", True),
+                    verify_strict=c.get("verify_strict", True),
+                    allow_fast_math=c.get("allow_fast_math", False),
+                    nvrtc_threads=per_gpu_thr,
+                )
+                futs.append((idx, c, fut))
+            for idx, c, fut in futs:
+                ready_q.put((idx, c, fut.result()))
+        finally:
+            for _ in range(n_gpus):
+                ready_q.put(None)
+
+    def _gpu_worker(ctx: PersistentGpuContext) -> None:
+        while True:
+            item = ready_q.get()
+            if item is None:
+                return
+            idx, cfg, prep = item
+            sp = Path(cfg.pop("spec_path"))
+            prefix = cfg.pop("out_prefix")
+            cfg["gpu_id"] = ctx.gpu_id
+            cfg["persistent_ctx"] = ctx
+            cfg["prepared"] = prep
+            cfg["lean_pool"] = lean_pool
+            cfg["compile_pool"] = compile_proc_pool
+            cfg.setdefault("nvrtc_threads", per_gpu_thr)
+            fut = evolve_bean_kernel(sp, prefix, **cfg)
+            lean_futs.append((idx, fut))
+
+    try:
+        with ThreadPoolExecutor(max_workers=1 + n_gpus) as pool:
+            pf_fut = pool.submit(_prefetch_all)
+            gpu_futs = [pool.submit(_gpu_worker, ctx) for ctx in ctxs]
+            pf_fut.result()
+            for gf in gpu_futs:
+                gf.result()
+        results: List[Optional[Dict[str, Any]]] = [None] * len(campaigns)
+        for idx, fut in lean_futs:
+            results[idx] = fut.result()
+    finally:
+        compile_proc_pool.shutdown(wait=True)
+        lean_pool.shutdown(wait=True)
+        for ctx in ctxs:
+            ctx.close()
+
     return [r for r in results if r is not None]

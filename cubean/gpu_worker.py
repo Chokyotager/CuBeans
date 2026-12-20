@@ -88,7 +88,7 @@ def load_worker_lib() -> Optional[ct.CDLL]:
 
     lib.evo_compile_batch_nvrtc.argtypes = [
         ct.c_int, ct.c_int, ct.POINTER(ct.c_char_p), ct.POINTER(ct.c_char_p),
-        ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_int), ct.c_int,
+        ct.POINTER(ct.c_void_p), ct.POINTER(ct.c_int), ct.POINTER(ct.c_int), ct.c_int,
     ]
     lib.evo_compile_batch_nvrtc.restype = ct.c_int
     lib.evo_free_batch_ptx.argtypes = [ct.c_int, ct.POINTER(ct.c_void_p)]
@@ -133,12 +133,11 @@ class PersistentGpuContext:
         self.close()
 
 
-class GpuFixture:
-    """VRAM-resident input/output/oracle fixture reused across all candidates in a campaign."""
+class HostFixtureData:
+    """CPU-only pickleable prepared fixture bytes + FP64 oracle refs (safe across ProcessPoolExecutor!)."""
 
     def __init__(
         self,
-        ctx: PersistentGpuContext,
         cv: CompiledVariant,
         dims: Dict[str, int],
         *,
@@ -147,14 +146,11 @@ class GpuFixture:
         seed: int = 101,
         skip_oracle: bool = False,
     ):
-        self.ctx = ctx
         self.dims = dict(dims)
         tp = cv.tp
         self.tol = default_tol_for_tp(tp) if tol is None else float(tol)
-        self.handle = None
-
-        specs: List[EvoArgSpec] = []
-        keepalive: List[bytes] = []
+        # Pickleable entries: (kind, count, raw_bytes_or_none, fval, ival)
+        self.entries: List[Tuple[int, int, Optional[bytes], float, int]] = []
         oracle_out: Optional[Dict[str, List[float]]] = None
 
         if not skip_oracle:
@@ -186,9 +182,9 @@ class GpuFixture:
             for p in tp.program.inputs:
                 if not p.shape:
                     if p.dtype == "i32":
-                        specs.append(EvoArgSpec(ARG_SCALAR_I32, 0, None, 0.0, int(q_inputs[p.name])))
+                        self.entries.append((ARG_SCALAR_I32, 0, None, 0.0, int(q_inputs[p.name])))
                     else:
-                        specs.append(EvoArgSpec(ARG_SCALAR_F32, 0, None, float(q_inputs[p.name]), 0))
+                        self.entries.append((ARG_SCALAR_F32, 0, None, float(q_inputs[p.name]), 0))
                 else:
                     vals = q_inputs[p.name]
                     if p.dtype == "bf16":
@@ -203,25 +199,23 @@ class GpuFixture:
                     else:
                         b = struct.pack(f"<{len(vals)}f", *[float(v) for v in vals])
                         kind = ARG_IN_F32
-                    keepalive.append(b)
-                    specs.append(EvoArgSpec(kind, len(vals), ct.cast(ct.c_char_p(b), ct.c_void_p), 0.0, 0))
+                    self.entries.append((kind, len(vals), b, 0.0, 0))
         else:
             max_dim = max((int(v) for v in dims.values()), default=64)
             for idx_p, p in enumerate(tp.program.inputs):
                 if not p.shape:
                     val = scalar_overrides[p.name] if (scalar_overrides and p.name in scalar_overrides) else (1 if p.dtype == "i32" else 1e-5)
                     if p.dtype == "i32":
-                        specs.append(EvoArgSpec(ARG_SCALAR_I32, 0, None, 0.0, int(val)))
+                        self.entries.append((ARG_SCALAR_I32, 0, None, 0.0, int(val)))
                     else:
-                        specs.append(EvoArgSpec(ARG_SCALAR_F32, 0, None, float(val), 0))
+                        self.entries.append((ARG_SCALAR_F32, 0, None, float(val), 0))
                 else:
                     n_el = 1
                     for dsym in p.shape:
                         n_el *= int(dsym) if dsym.isdigit() else int(dims[dsym])
                     b = _pack_fast_bench_bytes(p.dtype, n_el, seed + idx_p * 17, max_i32=min(max_dim, 128))
-                    keepalive.append(b)
                     kind = {"bf16": ARG_IN_BF16, "f16": ARG_IN_F16, "i32": ARG_IN_I32}.get(p.dtype, ARG_IN_F32)
-                    specs.append(EvoArgSpec(kind, n_el, ct.cast(ct.c_char_p(b), ct.c_void_p), 0.0, 0))
+                    self.entries.append((kind, n_el, b, 0.0, 0))
 
         atomic_set = set(_find_atomic_outputs(tp.program))
         for p in tp.program.outputs:
@@ -232,18 +226,48 @@ class GpuFixture:
             kind = ARG_OUT_BF16 if p.dtype == "bf16" else (
                 ARG_OUT_F16 if p.dtype == "f16" else (ARG_OUT_F32_ATOM if is_atomic else ARG_OUT_F32)
             )
-            ptr = None
-            if oracle_out is not None:
-                rb = struct.pack(f"<{len(oracle_out[p.name])}f", *[float(v) for v in oracle_out[p.name]])
-                keepalive.append(rb)
-                ptr = ct.cast(ct.c_char_p(rb), ct.c_void_p)
-            specs.append(EvoArgSpec(kind, n_el, ptr, 0.0, 0))
+            rb = struct.pack(f"<{len(oracle_out[p.name])}f", *[float(v) for v in oracle_out[p.name]]) if oracle_out is not None else None
+            self.entries.append((kind, n_el, rb, 0.0, 0))
 
         for d in tp.dims:
-            specs.append(EvoArgSpec(ARG_DIM, 0, None, 0.0, int(dims[d])))
+            self.entries.append((ARG_DIM, 0, None, 0.0, int(dims[d])))
 
-        arr = (EvoArgSpec * len(specs))(*specs)
-        self.handle = ctx.lib.evo_fixture_create(ctx.handle, len(specs), arr)
+    def to_c_specs(self) -> Tuple[List[EvoArgSpec], List[bytes]]:
+        specs: List[EvoArgSpec] = []
+        keepalive: List[bytes] = []
+        for kind, count, raw, fval, ival in self.entries:
+            ptr = None
+            if raw is not None:
+                keepalive.append(raw)
+                ptr = ct.cast(ct.c_char_p(raw), ct.c_void_p)
+            specs.append(EvoArgSpec(kind, count, ptr, fval, ival))
+        return specs, keepalive
+
+
+class GpuFixture:
+    """VRAM-resident input/output/oracle fixture reused across all candidates in a campaign."""
+
+    def __init__(
+        self,
+        ctx: PersistentGpuContext,
+        cv: Optional[CompiledVariant],
+        dims: Optional[Dict[str, int]] = None,
+        *,
+        host_data: Optional[HostFixtureData] = None,
+        scalar_overrides: Optional[Dict[str, Any]] = None,
+        tol: Optional[float] = None,
+        seed: int = 101,
+        skip_oracle: bool = False,
+    ):
+        self.ctx = ctx
+        hd = host_data if host_data is not None else HostFixtureData(
+            cv, dims, scalar_overrides=scalar_overrides, tol=tol, seed=seed, skip_oracle=skip_oracle,
+        )
+        self.dims = dict(hd.dims)
+        self.tol = hd.tol
+        c_specs, _keep = hd.to_c_specs()
+        arr = (EvoArgSpec * len(c_specs))(*c_specs)
+        self.handle = ctx.lib.evo_fixture_create(ctx.handle, len(c_specs), arr)
 
     def close(self) -> None:
         if self.handle:
@@ -257,8 +281,8 @@ def compile_batch_nvrtc_ptx(
     names: Sequence[str],
     *,
     n_threads: Optional[int] = None,
-) -> Tuple[ct.Array, List[bool]]:
-    """Compile a batch of CUDA sources to PTX in parallel across CPU cores (lock-free C++ threads)."""
+) -> Tuple[ct.Array, List[int], List[bool]]:
+    """Compile a batch of CUDA sources directly to native `sm_XX` CUBINs in parallel across CPU cores."""
     lib = load_worker_lib()
     assert lib is not None
     n = len(cuda_srcs)
@@ -266,9 +290,10 @@ def compile_batch_nvrtc_ptx(
     c_srcs = (ct.c_char_p * n)(*[s.encode("utf-8") for s in cuda_srcs])
     c_names = (ct.c_char_p * n)(*[f"{nm}.cu".encode("utf-8") for nm in names])
     out_ptx = (ct.c_void_p * n)()
+    out_sizes = (ct.c_int * n)()
     out_ok = (ct.c_int * n)()
-    lib.evo_compile_batch_nvrtc(arch_cc, n, c_srcs, c_names, out_ptx, out_ok, threads)
-    return out_ptx, [bool(out_ok[i]) for i in range(n)]
+    lib.evo_compile_batch_nvrtc(arch_cc, n, c_srcs, c_names, out_ptx, out_sizes, out_ok, threads)
+    return out_ptx, [int(out_sizes[i]) for i in range(n)], [bool(out_ok[i]) for i in range(n)]
 
 
 def free_batch_ptx(ptx_arr: ct.Array) -> None:
