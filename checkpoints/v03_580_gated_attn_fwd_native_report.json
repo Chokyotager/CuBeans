@@ -1,0 +1,741 @@
+{
+  "out_prefix": "v03_580_gated_attn_fwd_native",
+  "spec_path": "specs/attention/gated_attn_fwd.bean",
+  "spec_hash": "6a5bfc9f821303cc",
+  "dtype": "native",
+  "mode_consts": {},
+  "schema_dim": 10,
+  "total_space": 3456,
+  "budget": 4096,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 264.858,
+  "tier1_evals": 1143,
+  "evals_per_sec": 4.32,
+  "gpu_duty_pct": 99.6,
+  "dims": {
+    "aligned": {
+      "B": 1,
+      "H": 4,
+      "H_kv": 2,
+      "Nq": 32,
+      "Nkv": 32,
+      "D": 64
+    },
+    "irregular": {
+      "B": 1,
+      "H": 4,
+      "H_kv": 2,
+      "Nq": 37,
+      "Nkv": 53,
+      "D": 64
+    },
+    "unseen": {
+      "B": 2,
+      "H": 4,
+      "H_kv": 2,
+      "Nq": 41,
+      "Nkv": 47,
+      "D": 64
+    },
+    "bench_shapes": [
+      {
+        "B": 4,
+        "H": 16,
+        "H_kv": 4,
+        "Nq": 1024,
+        "Nkv": 1024,
+        "D": 64
+      },
+      {
+        "B": 4,
+        "H": 16,
+        "H_kv": 4,
+        "Nq": 2048,
+        "Nkv": 2048,
+        "D": 64
+      },
+      {
+        "B": 4,
+        "H": 32,
+        "H_kv": 8,
+        "Nq": 2048,
+        "Nkv": 2048,
+        "D": 64
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      1,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "source": "seed",
+    "passed": false,
+    "cand_ms": Infinity,
+    "shape_ms": null,
+    "regs": 40,
+    "spill_bytes": 8,
+    "smem_bytes": 0,
+    "max_err_aligned": 1.0000000150474662e+30,
+    "max_err_irregular": 1.0000000150474662e+30,
+    "max_err_unseen": Infinity,
+    "compile_ms": 1.047828991431743,
+    "strict_v1_ok": null,
+    "fail_reason": "SPILL:SPILL_GATE",
+    "schedule_dict": {
+      "p0.block_size": 128,
+      "f0.tile_chunk": 32,
+      "f0.math_mode": "ieee",
+      "p0.tile_q": 1,
+      "f0.mma_mode": "fma",
+      "f0.smem_prec": "f32",
+      "f0.pipe_stages": 1,
+      "f0.q_resident": "per_kv",
+      "f0.p_reuse": "smem",
+      "p0.cta_order": "row"
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      0,
+      2,
+      0,
+      3,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 1.5379847288131714,
+    "shape_ms": [
+      0.37203,
+      2.18522,
+      4.47488
+    ],
+    "regs": 165,
+    "spill_bytes": 0,
+    "smem_bytes": 16384,
+    "max_err_aligned": 0.001953125,
+    "max_err_irregular": 0.0009765625,
+    "max_err_unseen": 0.001953125,
+    "compile_ms": 12.131479976233095,
+    "strict_v1_ok": false,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "f0.tile_chunk": 64,
+      "f0.math_mode": "ieee",
+      "p0.tile_q": 64,
+      "f0.mma_mode": "tc_mma",
+      "f0.smem_prec": "native",
+      "f0.pipe_stages": 1,
+      "f0.q_resident": "per_kv",
+      "f0.p_reuse": "reg_frag",
+      "p0.cta_order": "persistent"
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      0,
+      2,
+      0,
+      3,
+      1,
+      1,
+      0,
+      0,
+      1,
+      1
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 1.5379847288131714,
+    "shape_ms": [
+      0.37203,
+      2.18522,
+      4.47488
+    ],
+    "regs": 165,
+    "spill_bytes": 0,
+    "smem_bytes": 16384,
+    "max_err_aligned": 0.001953125,
+    "max_err_irregular": 0.0009765625,
+    "max_err_unseen": 0.001953125,
+    "compile_ms": 12.131479976233095,
+    "strict_v1_ok": false,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "f0.tile_chunk": 64,
+      "f0.math_mode": "ieee",
+      "p0.tile_q": 64,
+      "f0.mma_mode": "tc_mma",
+      "f0.smem_prec": "native",
+      "f0.pipe_stages": 1,
+      "f0.q_resident": "per_kv",
+      "f0.p_reuse": "reg_frag",
+      "p0.cta_order": "persistent"
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "B": 4,
+        "H": 16,
+        "H_kv": 4,
+        "Nq": 1024,
+        "Nkv": 1024,
+        "D": 64
+      },
+      "best_ms": 0.37203,
+      "q_vec": [
+        0,
+        2,
+        0,
+        3,
+        1,
+        1,
+        0,
+        0,
+        1,
+        1
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.tile_chunk": 64,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 64,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "per_kv",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "persistent"
+      },
+      "geomean_ms": 1.53798
+    },
+    {
+      "shape": {
+        "B": 4,
+        "H": 16,
+        "H_kv": 4,
+        "Nq": 2048,
+        "Nkv": 2048,
+        "D": 64
+      },
+      "best_ms": 1.84627,
+      "q_vec": [
+        2,
+        1,
+        0,
+        2,
+        1,
+        1,
+        2,
+        1,
+        1,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 256,
+        "f0.tile_chunk": 32,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 32,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 3,
+        "f0.q_resident": "smem",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "row"
+      },
+      "geomean_ms": 1.71814
+    },
+    {
+      "shape": {
+        "B": 4,
+        "H": 32,
+        "H_kv": 8,
+        "Nq": 2048,
+        "Nkv": 2048,
+        "D": 64
+      },
+      "best_ms": 3.92806,
+      "q_vec": [
+        0,
+        2,
+        0,
+        3,
+        1,
+        1,
+        0,
+        1,
+        1,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.tile_chunk": 64,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 64,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "smem",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "row"
+      },
+      "geomean_ms": 1.62555
+    }
+  ],
+  "speedup_vs_seed": 0.0,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        0,
+        2,
+        0,
+        3,
+        1,
+        1,
+        0,
+        0,
+        1,
+        1
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 1.5379847288131714,
+      "shape_ms": [
+        0.37203,
+        2.18522,
+        4.47488
+      ],
+      "regs": 165,
+      "spill_bytes": 0,
+      "smem_bytes": 16384,
+      "max_err_aligned": 0.001953125,
+      "max_err_irregular": 0.0009765625,
+      "max_err_unseen": 0.001953125,
+      "compile_ms": 12.131479976233095,
+      "strict_v1_ok": false,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.tile_chunk": 64,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 64,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "per_kv",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "persistent"
+      }
+    },
+    {
+      "q_vec": [
+        0,
+        2,
+        0,
+        2,
+        1,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 1.8549671173095703,
+      "shape_ms": [
+        0.58061,
+        2.16269,
+        5.08314
+      ],
+      "regs": 154,
+      "spill_bytes": 0,
+      "smem_bytes": 14336,
+      "max_err_aligned": 0.001953125,
+      "max_err_irregular": 0.0009765625,
+      "max_err_unseen": Infinity,
+      "compile_ms": 12.447649030946195,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.tile_chunk": 64,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 32,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "per_kv",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "row"
+      }
+    },
+    {
+      "q_vec": [
+        0,
+        1,
+        0,
+        3,
+        1,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 1.8735239505767822,
+      "shape_ms": [
+        0.60928,
+        2.15552,
+        5.00736
+      ],
+      "regs": 128,
+      "spill_bytes": 0,
+      "smem_bytes": 10240,
+      "max_err_aligned": 0.001953125,
+      "max_err_irregular": 0.0009765625,
+      "max_err_unseen": Infinity,
+      "compile_ms": 12.757859018165618,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.tile_chunk": 32,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 64,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "per_kv",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "row"
+      }
+    },
+    {
+      "q_vec": [
+        2,
+        0,
+        0,
+        3,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 1.8760085105895996,
+      "shape_ms": [
+        0.63078,
+        2.35632,
+        4.44211
+      ],
+      "regs": 95,
+      "spill_bytes": 0,
+      "smem_bytes": 9216,
+      "max_err_aligned": 0.001953125,
+      "max_err_irregular": 0.0009765625,
+      "max_err_unseen": Infinity,
+      "compile_ms": 10.868089972063899,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 256,
+        "f0.tile_chunk": 16,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 64,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "per_kv",
+        "f0.p_reuse": "smem",
+        "p0.cta_order": "row"
+      }
+    },
+    {
+      "q_vec": [
+        1,
+        1,
+        0,
+        2,
+        1,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 2.0829145908355713,
+      "shape_ms": [
+        0.64512,
+        2.24256,
+        6.2464
+      ],
+      "regs": 128,
+      "spill_bytes": 0,
+      "smem_bytes": 8192,
+      "max_err_aligned": 0.001953125,
+      "max_err_irregular": 0.0009765625,
+      "max_err_unseen": Infinity,
+      "compile_ms": 9.857930999714881,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 128,
+        "f0.tile_chunk": 32,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 32,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "per_kv",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "row"
+      }
+    },
+    {
+      "q_vec": [
+        2,
+        0,
+        0,
+        3,
+        1,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 2.4404804706573486,
+      "shape_ms": [
+        0.78643,
+        3.09862,
+        5.9648
+      ],
+      "regs": 96,
+      "spill_bytes": 0,
+      "smem_bytes": 7168,
+      "max_err_aligned": 0.001953125,
+      "max_err_irregular": 0.0009765625,
+      "max_err_unseen": Infinity,
+      "compile_ms": 9.043892030604184,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 256,
+        "f0.tile_chunk": 16,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 64,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "per_kv",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "row"
+      }
+    },
+    {
+      "q_vec": [
+        2,
+        0,
+        0,
+        2,
+        1,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 2.5683536529541016,
+      "shape_ms": [
+        0.77312,
+        2.91635,
+        7.51411
+      ],
+      "regs": 96,
+      "spill_bytes": 0,
+      "smem_bytes": 5120,
+      "max_err_aligned": 0.001953125,
+      "max_err_irregular": 0.0009765625,
+      "max_err_unseen": Infinity,
+      "compile_ms": 9.119692025706172,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 256,
+        "f0.tile_chunk": 16,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 32,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "per_kv",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "row"
+      }
+    },
+    {
+      "q_vec": [
+        2,
+        0,
+        0,
+        1,
+        1,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 3.203676223754883,
+      "shape_ms": [
+        0.91955,
+        3.76208,
+        9.50477
+      ],
+      "regs": 94,
+      "spill_bytes": 0,
+      "smem_bytes": 4096,
+      "max_err_aligned": 0.001953125,
+      "max_err_irregular": 0.0009765625,
+      "max_err_unseen": Infinity,
+      "compile_ms": 10.856570035684854,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 256,
+        "f0.tile_chunk": 16,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 16,
+        "f0.mma_mode": "tc_mma",
+        "f0.smem_prec": "native",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "per_kv",
+        "f0.p_reuse": "reg_frag",
+        "p0.cta_order": "row"
+      }
+    },
+    {
+      "q_vec": [
+        1,
+        2,
+        0,
+        3,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 11.916765213012695,
+      "shape_ms": [
+        3.79904,
+        14.94733,
+        29.80147
+      ],
+      "regs": 159,
+      "spill_bytes": 0,
+      "smem_bytes": 49152,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 4.76837158203125e-07,
+      "max_err_unseen": Infinity,
+      "compile_ms": 14.112917007878423,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 128,
+        "f0.tile_chunk": 64,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 64,
+        "f0.mma_mode": "fma",
+        "f0.smem_prec": "f32",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "smem",
+        "f0.p_reuse": "smem",
+        "p0.cta_order": "row"
+      }
+    },
+    {
+      "q_vec": [
+        1,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 11.926372528076172,
+      "shape_ms": [
+        3.7929,
+        14.9975,
+        29.82189
+      ],
+      "regs": 123,
+      "spill_bytes": 0,
+      "smem_bytes": 18432,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 4.76837158203125e-07,
+      "max_err_unseen": Infinity,
+      "compile_ms": 9.319932025391608,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 128,
+        "f0.tile_chunk": 16,
+        "f0.math_mode": "ieee",
+        "p0.tile_q": 64,
+        "f0.mma_mode": "fma",
+        "f0.smem_prec": "f32",
+        "f0.pipe_stages": 1,
+        "f0.q_resident": "smem",
+        "f0.p_reuse": "smem",
+        "p0.cta_order": "row"
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/v03_580_gated_attn_fwd_native_best.cu",
+    "gbean": "checkpoints/v03_580_gated_attn_fwd_native_best.gbean"
+  }
+}

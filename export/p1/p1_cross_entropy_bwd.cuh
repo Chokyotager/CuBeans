@@ -276,19 +276,58 @@ static inline int bean_dispatch_cross_entropy_bwd(
     case 0: { // bf16_evolved
       dim3 __grid((unsigned)(R), (unsigned)(1), (unsigned)(1));
       dim3 __block(256u, 1u, 1u);
+      int __dev = 0;
+      cudaError_t __ce = cudaGetDevice(&__dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      int __max_smem = 0;
+      __ce = cudaDeviceGetAttribute(&__max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, __dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(0u) > __max_smem) return (int)cudaErrorInvalidValue;
+      cudaFuncAttributes __fa;
+      __ce = cudaFuncGetAttributes(&__fa, (const void*)bean_cross_entropy_bwd__bf16_evolved);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(__block.x * __block.y * __block.z) > __fa.maxThreadsPerBlock) return (int)cudaErrorInvalidConfiguration;
       bean_cross_entropy_bwd__bf16_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(Z), reinterpret_cast<const unsigned short*>(lse), reinterpret_cast<const unsigned short*>(dloss), target, label_smoothing, z_loss_weight, softcap, use_softcap, reinterpret_cast<unsigned short*>(dZ), R, V);
+      __ce = cudaGetLastError();
+      if (__ce != cudaSuccess) return (int)__ce;
       return 0;
     }
     case 1: { // f16_evolved
       dim3 __grid((unsigned)(R), (unsigned)(1), (unsigned)(1));
       dim3 __block(256u, 1u, 1u);
+      int __dev = 0;
+      cudaError_t __ce = cudaGetDevice(&__dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      int __max_smem = 0;
+      __ce = cudaDeviceGetAttribute(&__max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, __dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(0u) > __max_smem) return (int)cudaErrorInvalidValue;
+      cudaFuncAttributes __fa;
+      __ce = cudaFuncGetAttributes(&__fa, (const void*)bean_cross_entropy_bwd__f16_evolved);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(__block.x * __block.y * __block.z) > __fa.maxThreadsPerBlock) return (int)cudaErrorInvalidConfiguration;
       bean_cross_entropy_bwd__f16_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(Z), reinterpret_cast<const unsigned short*>(lse), reinterpret_cast<const unsigned short*>(dloss), target, label_smoothing, z_loss_weight, softcap, use_softcap, reinterpret_cast<unsigned short*>(dZ), R, V);
+      __ce = cudaGetLastError();
+      if (__ce != cudaSuccess) return (int)__ce;
       return 0;
     }
     case 2: { // f32_evolved
       dim3 __grid((unsigned)(R), (unsigned)(1), (unsigned)(1));
       dim3 __block(512u, 1u, 1u);
+      int __dev = 0;
+      cudaError_t __ce = cudaGetDevice(&__dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      int __max_smem = 0;
+      __ce = cudaDeviceGetAttribute(&__max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, __dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(0u) > __max_smem) return (int)cudaErrorInvalidValue;
+      cudaFuncAttributes __fa;
+      __ce = cudaFuncGetAttributes(&__fa, (const void*)bean_cross_entropy_bwd__f32_evolved);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(__block.x * __block.y * __block.z) > __fa.maxThreadsPerBlock) return (int)cudaErrorInvalidConfiguration;
       bean_cross_entropy_bwd__f32_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const float*>(Z), reinterpret_cast<const float*>(lse), reinterpret_cast<const float*>(dloss), target, label_smoothing, z_loss_weight, softcap, use_softcap, reinterpret_cast<float*>(dZ), R, V);
+      __ce = cudaGetLastError();
+      if (__ce != cudaSuccess) return (int)__ce;
       return 0;
     }
     default: return -1;

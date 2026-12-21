@@ -208,10 +208,12 @@ def compile_bean_cuda(
         skip_plans_count=len(plans),
     )
     if verify_strict:
+        hw_c = "cuda_ampere" if km.launch.dynamic_smem_bytes > 49152 else "auto"
         sv = verify_ml_strict(
             work, km, cuda_src,
             kernel_name=km.name,
             orig_prog=orig if (optimize and not mode_consts) else None,
+            hw_contract=hw_c,
             timeout_s=strict_timeout_s,
         )
         cv.strict_v1_ok = bool(sv.ok)
@@ -529,11 +531,16 @@ def export_pareto_bundle(
             dim_bounds=db,
             is_default=(not mc and not db),
         )
+        eff_dmap = dict(vs.get("dtype_map") or {})
+        if dt in ("f16", "bf16"):
+            for ao in _find_atomic_outputs(prog):
+                eff_dmap.setdefault(ao, "f32")
         pv = build_pareto_variant(
             prog,
             variant_id=vs["variant_id"],
             target="cuda",
             dtype=dt,
+            dtype_map=eff_dmap or None,
             mode_consts=mc,
             schedule_q=vs.get("schedule_q"),
             rule=rule,

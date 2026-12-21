@@ -12,10 +12,28 @@
     "spec_hash": "9adfbea164a59400"
   },
   "p1_rmsnorm_bwd": {
-    "error": "Fail-closed strict bundle export: variant 'bf16_evolved' is not strict_v1 verified (Lean 4 verification failed (exit 1):\n/tmp/bean_strict_14g94ewq.lean:24:2: error: Tactic `decide` proved that the proposition\n  validateEndToEndML certSrc certKIR certTgt certFP certHW = true\nis false\n'BeanCert.strict_ml_correct' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound])"
+    "cuh": "/data/c/CuBeans/export/p1/p1_rmsnorm_bwd.cuh",
+    "py": "/data/c/CuBeans/export/p1/rmsnorm_bwd_torch_bundle.py",
+    "dtypes": [
+      "bf16",
+      "f16",
+      "f32"
+    ],
+    "variants": 3,
+    "all_strict_verified": true,
+    "spec_hash": "3f8410499d85e122"
   },
   "p1_rmsnorm_bwd_saved": {
-    "error": "Fail-closed strict bundle export: variant 'bf16_evolved' is not strict_v1 verified (Lean 4 verification failed (exit 1):\n/tmp/bean_strict_no8rmthm.lean:24:2: error: Tactic `decide` proved that the proposition\n  validateEndToEndML certSrc certKIR certTgt certFP certHW = true\nis false\n'BeanCert.strict_ml_correct' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound])"
+    "cuh": "/data/c/CuBeans/export/p1/p1_rmsnorm_bwd_saved.cuh",
+    "py": "/data/c/CuBeans/export/p1/rmsnorm_bwd_saved_torch_bundle.py",
+    "dtypes": [
+      "bf16",
+      "f16",
+      "f32"
+    ],
+    "variants": 3,
+    "all_strict_verified": true,
+    "spec_hash": "9a4cfb06bfb05f31"
   },
   "p1_residual_rmsnorm_fwd": {
     "cuh": "/data/c/CuBeans/export/p1/p1_residual_rmsnorm_fwd.cuh",
@@ -54,10 +72,28 @@
     "spec_hash": "95260e12f9022769"
   },
   "p1_layernorm_bwd": {
-    "error": "Fail-closed strict bundle export: variant 'bf16_evolved' is not strict_v1 verified (Lean 4 verification failed (exit 1):\n/tmp/bean_strict_bn0hbbdt.lean:24:2: error: Tactic `decide` proved that the proposition\n  validateEndToEndML certSrc certKIR certTgt certFP certHW = true\nis false\n'BeanCert.strict_ml_correct' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound])"
+    "cuh": "/data/c/CuBeans/export/p1/p1_layernorm_bwd.cuh",
+    "py": "/data/c/CuBeans/export/p1/layernorm_bwd_torch_bundle.py",
+    "dtypes": [
+      "bf16",
+      "f16",
+      "f32"
+    ],
+    "variants": 3,
+    "all_strict_verified": true,
+    "spec_hash": "557c7b4d43ab7189"
   },
   "p1_layernorm_bwd_saved": {
-    "error": "Fail-closed strict bundle export: variant 'bf16_evolved' is not strict_v1 verified (Lean 4 verification failed (exit 1):\n/tmp/bean_strict_smhxp4zy.lean:24:2: error: Tactic `decide` proved that the proposition\n  validateEndToEndML certSrc certKIR certTgt certFP certHW = true\nis false\n'BeanCert.strict_ml_correct' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound])"
+    "cuh": "/data/c/CuBeans/export/p1/p1_layernorm_bwd_saved.cuh",
+    "py": "/data/c/CuBeans/export/p1/layernorm_bwd_saved_torch_bundle.py",
+    "dtypes": [
+      "bf16",
+      "f16",
+      "f32"
+    ],
+    "variants": 3,
+    "all_strict_verified": true,
+    "spec_hash": "ee6c300a569aed80"
   },
   "p1_residual_layernorm_fwd": {
     "cuh": "/data/c/CuBeans/export/p1/p1_residual_layernorm_fwd.cuh",

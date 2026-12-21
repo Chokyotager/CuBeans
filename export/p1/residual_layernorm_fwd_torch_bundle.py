@@ -13,17 +13,27 @@ _CUH_FILE = _BUNDLE_DIR / 'p1_residual_layernorm_fwd.cuh' if 'p1_residual_layern
 _INPUTS_META = json.loads('[{"name": "X", "dtype": "f32", "shape": ["R", "D"]}, {"name": "Res", "dtype": "f32", "shape": ["R", "D"]}, {"name": "W", "dtype": "f32", "shape": ["D"]}, {"name": "B", "dtype": "f32", "shape": ["D"]}, {"name": "eps", "dtype": "f32", "shape": []}]')
 _OUTPUTS_META = json.loads('[{"name": "Y", "dtype": "f32", "shape": ["R", "D"]}, {"name": "H", "dtype": "f32", "shape": ["R", "D"]}]')
 _DIMS = json.loads('["R", "D"]')
-_VARIANTS = json.loads('[\n  {\n    "index": 0,\n    "variant_id": "bf16_evolved",\n    "symbol": "bean_residual_layernorm_fwd__bf16_evolved",\n    "target": "cuda",\n    "dtype": "bf16",\n    "mode_consts": {},\n    "schedule_q": [\n      1,\n      0,\n      1,\n      0,\n      2,\n      0,\n      1,\n      0,\n      2,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 128,\n      "p0.math_mode": "ieee",\n      "f0.reduce_mode": "smem_tree",\n      "f0.vec_width": 1,\n      "f0.unroll": 4,\n      "f1.reduce_mode": "warp_shfl",\n      "f1.vec_width": 2,\n      "f1.unroll": 1,\n      "p1.vec_width": 4,\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "bf16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      128,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 1,\n    "variant_id": "f16_evolved",\n    "symbol": "bean_residual_layernorm_fwd__f16_evolved",\n    "target": "cuda",\n    "dtype": "f16",\n    "mode_consts": {},\n    "schedule_q": [\n      1,\n      0,\n      0,\n      2,\n      2,\n      1,\n      1,\n      2,\n      3,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 128,\n      "p0.math_mode": "ieee",\n      "f0.reduce_mode": "warp_shfl",\n      "f0.vec_width": 4,\n      "f0.unroll": 4,\n      "f1.reduce_mode": "smem_tree",\n      "f1.vec_width": 2,\n      "f1.unroll": 4,\n      "p1.vec_width": 8,\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      128,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 2,\n    "variant_id": "f32_evolved",\n    "symbol": "bean_residual_layernorm_fwd__f32_evolved",\n    "target": "cuda",\n    "dtype": "f32",\n    "mode_consts": {},\n    "schedule_q": [\n      3,\n      0,\n      1,\n      0,\n      1,\n      0,\n      2,\n      0,\n      2,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 512,\n      "p0.math_mode": "ieee",\n      "f0.reduce_mode": "smem_tree",\n      "f0.vec_width": 1,\n      "f0.unroll": 2,\n      "f1.reduce_mode": "warp_shfl",\n      "f1.vec_width": 4,\n      "f1.unroll": 1,\n      "p1.vec_width": 4,\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f32",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      512,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  }\n]')
+_VARIANTS = json.loads('[\n  {\n    "index": 0,\n    "variant_id": "bf16_evolved",\n    "symbol": "bean_residual_layernorm_fwd__bf16_evolved",\n    "target": "cuda",\n    "dtype": "bf16",\n    "dtype_map": {},\n    "param_dtypes": {\n      "B": "bf16",\n      "H": "bf16",\n      "Res": "bf16",\n      "W": "bf16",\n      "X": "bf16",\n      "Y": "bf16",\n      "eps": "f32"\n    },\n    "atomic_outputs": [],\n    "mode_consts": {},\n    "schedule_q": [\n      1,\n      0,\n      1,\n      0,\n      2,\n      0,\n      1,\n      0,\n      2,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 128,\n      "p0.math_mode": "ieee",\n      "f0.reduce_mode": "smem_tree",\n      "f0.unroll": 1,\n      "f1.reduce_mode": "warp_shfl",\n      "f1.unroll": 1,\n      "p1.unroll": 2,\n      "f0.vec_width": 1,\n      "f1.vec_width": 4,\n      "p1.vec_width": 2\n    },\n    "rule": {\n      "dtype": "bf16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      128,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": "",\n    "strict_binding_digest": "9564a4a5bf91d82f0676e895181d2f7057b5e4f0f5ecbf4c6466160fab57dd91",\n    "strict_fp_contract": "FPContract.mixedStandard",\n    "strict_hw_contract": "HWContract.cudaDefault"\n  },\n  {\n    "index": 1,\n    "variant_id": "f16_evolved",\n    "symbol": "bean_residual_layernorm_fwd__f16_evolved",\n    "target": "cuda",\n    "dtype": "f16",\n    "dtype_map": {},\n    "param_dtypes": {\n      "B": "f16",\n      "H": "f16",\n      "Res": "f16",\n      "W": "f16",\n      "X": "f16",\n      "Y": "f16",\n      "eps": "f32"\n    },\n    "atomic_outputs": [],\n    "mode_consts": {},\n    "schedule_q": [\n      1,\n      0,\n      0,\n      2,\n      2,\n      1,\n      1,\n      2,\n      3,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 128,\n      "p0.math_mode": "ieee",\n      "f0.reduce_mode": "warp_shfl",\n      "f0.unroll": 4,\n      "f1.reduce_mode": "warp_shfl",\n      "f1.unroll": 2,\n      "p1.unroll": 2,\n      "f0.vec_width": 4,\n      "f1.vec_width": 8,\n      "p1.vec_width": 2\n    },\n    "rule": {\n      "dtype": "f16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      128,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": "",\n    "strict_binding_digest": "71942c55168b5d48bd86037647102a53c020573b9b5dac6fae46f028f38e371f",\n    "strict_fp_contract": "FPContract.mixedStandard",\n    "strict_hw_contract": "HWContract.cudaDefault"\n  },\n  {\n    "index": 2,\n    "variant_id": "f32_evolved",\n    "symbol": "bean_residual_layernorm_fwd__f32_evolved",\n    "target": "cuda",\n    "dtype": "f32",\n    "dtype_map": {},\n    "param_dtypes": {\n      "B": "f32",\n      "H": "f32",\n      "Res": "f32",\n      "W": "f32",\n      "X": "f32",\n      "Y": "f32",\n      "eps": "f32"\n    },\n    "atomic_outputs": [],\n    "mode_consts": {},\n    "schedule_q": [\n      3,\n      0,\n      1,\n      0,\n      1,\n      0,\n      2,\n      0,\n      2,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 512,\n      "p0.math_mode": "ieee",\n      "f0.reduce_mode": "smem_tree",\n      "f0.vec_width": 1,\n      "f0.unroll": 2,\n      "f1.reduce_mode": "warp_shfl",\n      "f1.vec_width": 4,\n      "f1.unroll": 1,\n      "p1.vec_width": 4,\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f32",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      512,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": "",\n    "strict_binding_digest": "5339ab14dc6980a31e219fd084b3f9c38bb0f023d7cb9e083eb9e08b9f78036d",\n    "strict_fp_contract": "FPContract.ieeeStandard",\n    "strict_hw_contract": "HWContract.cudaDefault"\n  }\n]')
 
 _TORCH_TO_DTYPE = {
     torch.float32: ("f32", 0),
     torch.float16: ("f16", 1),
     torch.bfloat16: ("bf16", 2),
+    torch.float8_e4m3fn: ("f8e4m3", 3),
+    torch.float8_e5m2: ("f8e5m2", 4),
+    torch.int8: ("i8", 5),
+    torch.uint8: ("u8", 6),
+    torch.int32: ("i32", 8),
 }
 _DTYPE_TO_TORCH = {
     "f32": torch.float32,
     "f16": torch.float16,
     "bf16": torch.bfloat16,
+    "f8e4m3": torch.float8_e4m3fn,
+    "f8e5m2": torch.float8_e5m2,
+    "i8": torch.int8,
+    "u8": torch.uint8,
+    "i4x2": torch.uint8,
     "i32": torch.int32,
 }
 
@@ -52,12 +62,13 @@ if _SO_FILE is not None and _SO_FILE.is_file():
     _LIB = ct.CDLL(str(_SO_FILE))
     _LIB.bean_dispatch_residual_layernorm_fwd.argtypes = [ct.c_int, ct.POINTER(ct.c_void_p)]
     _LIB.bean_dispatch_residual_layernorm_fwd.restype = ct.c_int
+    _LIB.bean_dispatch_variant_residual_layernorm_fwd.argtypes = [ct.c_int, ct.POINTER(ct.c_void_p)]
+    _LIB.bean_dispatch_variant_residual_layernorm_fwd.restype = ct.c_int
 
 
-def _infer_dims_and_dtype(arg_map: Dict[str, Any]) -> Tuple[Dict[str, int], str, int, torch.device]:
+def _infer_dims_and_dtypes(arg_map: Dict[str, Any]) -> Tuple[Dict[str, int], Dict[str, str], torch.device]:
     dims: Dict[str, int] = {}
-    float_dt: Optional[str] = None
-    float_code: Optional[int] = None
+    in_dtypes: Dict[str, str] = {}
     dev: Optional[torch.device] = None
     for pm in _INPUTS_META:
         val = arg_map[pm["name"]]
@@ -81,29 +92,25 @@ def _infer_dims_and_dtype(arg_map: Dict[str, Any]) -> Tuple[Dict[str, int], str,
                     raise ValueError(f"Dim {sym!r} mismatch: {sz} != {dims[sym]}")
             else:
                 dims[sym] = sz
-        if pm["dtype"] == "i32":
-            if val.dtype != torch.int32:
-                raise TypeError(f"Expected torch.int32 for {pm['name']!r}, got {val.dtype}")
-        else:
-            if val.dtype not in _TORCH_TO_DTYPE:
-                raise TypeError(f"Unsupported tensor dtype {val.dtype} on {pm['name']!r} (fail-closed)")
-            dt_s, dt_c = _TORCH_TO_DTYPE[val.dtype]
-            if float_dt is None:
-                float_dt, float_code = dt_s, dt_c
-            elif float_dt != dt_s:
-                raise TypeError(f"Mixed float tensor dtypes in bundle call: {dt_s} vs {float_dt}")
-    if float_dt is None or float_code is None or dev is None:
-        raise ValueError("Bundle call requires at least one float tensor input")
-    return dims, float_dt, float_code, dev
+        if val.dtype not in _TORCH_TO_DTYPE:
+            raise TypeError(f"Unsupported tensor dtype {val.dtype} on {pm['name']!r} (fail-closed)")
+        dt_s, _ = _TORCH_TO_DTYPE[val.dtype]
+        if pm["dtype"] == "i4x2" and dt_s == "u8":
+            dt_s = "i4x2"
+        in_dtypes[pm["name"]] = dt_s
+    if not in_dtypes or dev is None:
+        raise ValueError("Bundle call requires at least one tensor input")
+    return dims, in_dtypes, dev
 
 
 def select_variant(X, Res, W, B, eps) -> Dict[str, Any]:
     """Return the manifest entry of the workload-dispatched variant (fail-closed if none match)."""
     arg_map = {'X': X, 'Res': Res, 'W': W, 'B': B, 'eps': eps}
-    dims, float_dt, _, _ = _infer_dims_and_dtype(arg_map)
+    dims, in_dtypes, _ = _infer_dims_and_dtypes(arg_map)
     for vm in _VARIANTS:
         rule = vm["rule"]
-        if rule["dtype"] != float_dt:
+        pdt = vm.get("param_dtypes") or {}
+        if any(pdt.get(k, rule["dtype"]) != dt_s for k, dt_s in in_dtypes.items()):
             continue
         if any(int(arg_map[k]) != int(v) for k, v in rule["mode_eq"].items()):
             continue
@@ -115,14 +122,16 @@ def select_variant(X, Res, W, B, eps) -> Dict[str, Any]:
                 break
         if ok:
             return vm
-    raise RuntimeError(f"No matching variant in bundle for dtype={float_dt!r}, dims={dims}")
+    raise RuntimeError(f"No matching variant in bundle for input dtypes={in_dtypes}, dims={dims}")
 
 
 def run_residual_layernorm_fwd(X, Res, W, B, eps, *, prefer_native: bool = True):
     """Execute `residual_layernorm_fwd` using the verified multi-schedule bundle (zero-copy CPU `.so` or PyTorch)."""
     arg_map = {'X': X, 'Res': Res, 'W': W, 'B': B, 'eps': eps}
-    dims, float_dt, float_code, dev = _infer_dims_and_dtype(arg_map)
+    dims, in_dtypes, dev = _infer_dims_and_dtypes(arg_map)
     vm = select_variant(X, Res, W, B, eps)
+    pdt = vm.get("param_dtypes") or {}
+    atomic_outs = set(vm.get("atomic_outputs") or [])
 
     use_native = (
         prefer_native
@@ -146,8 +155,9 @@ def run_residual_layernorm_fwd(X, Res, W, B, eps, *, prefer_native: bool = True)
         outs: List[torch.Tensor] = []
         for pm in _OUTPUTS_META:
             shape = tuple(int(s) if s.isdigit() else dims[s] for s in pm["shape"])
-            out_dt = torch.int32 if pm["dtype"] == "i32" else _DTYPE_TO_TORCH[float_dt]
-            ot = torch.empty(shape, dtype=out_dt, device=dev)
+            out_dt_s = pdt.get(pm["name"], pm["dtype"] if pm["dtype"] == "i32" else vm["dtype"])
+            out_dt = _DTYPE_TO_TORCH[out_dt_s]
+            ot = torch.zeros(shape, dtype=out_dt, device=dev) if pm["name"] in atomic_outs else torch.empty(shape, dtype=out_dt, device=dev)
             outs.append(ot)
             ptrs.append(int(ot.data_ptr()))
         for d in _DIMS:
@@ -155,14 +165,19 @@ def run_residual_layernorm_fwd(X, Res, W, B, eps, *, prefer_native: bool = True)
             keepalive.append(cd)
             ptrs.append(ct.addressof(cd))
         arr = (ct.c_void_p * len(ptrs))(*[ct.c_void_p(p) for p in ptrs])
-        rc = _LIB.bean_dispatch_residual_layernorm_fwd(ct.c_int(float_code), arr)
+        rc = _LIB.bean_dispatch_variant_residual_layernorm_fwd(ct.c_int(int(vm["index"])), arr)
         if rc != 0:
             raise RuntimeError(f"Native bundle dispatch failed (rc={rc}) for variant {vm['variant_id']!r}")
         return outs[0] if len(outs) == 1 else tuple(outs)
 
-    # PyTorch / GPU / autograd path (casts outputs to matched float_dt)
+    # PyTorch / GPU / autograd path (casts each output to its exact per-parameter specialized dtype!)
     res = _torch_fallback_residual_layernorm_fwd(X, Res, W, B, eps)
-    out_dt = _DTYPE_TO_TORCH[float_dt]
     if isinstance(res, tuple):
-        return tuple(r.to(out_dt) if r.is_floating_point() else r for r in res)
-    return res.to(out_dt) if res.is_floating_point() else res
+        casted = []
+        for pm, r in zip(_OUTPUTS_META, res):
+            out_dt_s = pdt.get(pm["name"], pm["dtype"] if pm["dtype"] == "i32" else vm["dtype"])
+            casted.append(r.to(_DTYPE_TO_TORCH[out_dt_s]) if r.is_floating_point() else r)
+        return tuple(casted)
+    pm0 = _OUTPUTS_META[0]
+    out_dt_s = pdt.get(pm0["name"], pm0["dtype"] if pm0["dtype"] == "i32" else vm["dtype"])
+    return res.to(_DTYPE_TO_TORCH[out_dt_s]) if res.is_floating_point() else res

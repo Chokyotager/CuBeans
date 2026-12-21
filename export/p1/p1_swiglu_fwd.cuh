@@ -295,19 +295,58 @@ static inline int bean_dispatch_swiglu_fwd(
     case 0: { // bf16_evolved
       dim3 __grid((unsigned)(R), (unsigned)(1), (unsigned)(1));
       dim3 __block(512u, 1u, 1u);
+      int __dev = 0;
+      cudaError_t __ce = cudaGetDevice(&__dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      int __max_smem = 0;
+      __ce = cudaDeviceGetAttribute(&__max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, __dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(0u) > __max_smem) return (int)cudaErrorInvalidValue;
+      cudaFuncAttributes __fa;
+      __ce = cudaFuncGetAttributes(&__fa, (const void*)bean_swiglu_fwd__bf16_evolved);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(__block.x * __block.y * __block.z) > __fa.maxThreadsPerBlock) return (int)cudaErrorInvalidConfiguration;
       bean_swiglu_fwd__bf16_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(G), reinterpret_cast<const unsigned short*>(U), reinterpret_cast<unsigned short*>(Y), R, D);
+      __ce = cudaGetLastError();
+      if (__ce != cudaSuccess) return (int)__ce;
       return 0;
     }
     case 1: { // f16_evolved
       dim3 __grid((unsigned)(R), (unsigned)(1), (unsigned)(1));
       dim3 __block(512u, 1u, 1u);
+      int __dev = 0;
+      cudaError_t __ce = cudaGetDevice(&__dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      int __max_smem = 0;
+      __ce = cudaDeviceGetAttribute(&__max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, __dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(0u) > __max_smem) return (int)cudaErrorInvalidValue;
+      cudaFuncAttributes __fa;
+      __ce = cudaFuncGetAttributes(&__fa, (const void*)bean_swiglu_fwd__f16_evolved);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(__block.x * __block.y * __block.z) > __fa.maxThreadsPerBlock) return (int)cudaErrorInvalidConfiguration;
       bean_swiglu_fwd__f16_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(G), reinterpret_cast<const unsigned short*>(U), reinterpret_cast<unsigned short*>(Y), R, D);
+      __ce = cudaGetLastError();
+      if (__ce != cudaSuccess) return (int)__ce;
       return 0;
     }
     case 2: { // f32_evolved
       dim3 __grid((unsigned)(R), (unsigned)(1), (unsigned)(1));
       dim3 __block(512u, 1u, 1u);
+      int __dev = 0;
+      cudaError_t __ce = cudaGetDevice(&__dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      int __max_smem = 0;
+      __ce = cudaDeviceGetAttribute(&__max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, __dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(0u) > __max_smem) return (int)cudaErrorInvalidValue;
+      cudaFuncAttributes __fa;
+      __ce = cudaFuncGetAttributes(&__fa, (const void*)bean_swiglu_fwd__f32_evolved);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(__block.x * __block.y * __block.z) > __fa.maxThreadsPerBlock) return (int)cudaErrorInvalidConfiguration;
       bean_swiglu_fwd__f32_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const float*>(G), reinterpret_cast<const float*>(U), reinterpret_cast<float*>(Y), R, D);
+      __ce = cudaGetLastError();
+      if (__ce != cudaSuccess) return (int)__ce;
       return 0;
     }
     default: return -1;

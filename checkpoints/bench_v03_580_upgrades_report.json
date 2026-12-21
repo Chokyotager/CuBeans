@@ -1,0 +1,49 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "results": [
+    {
+      "op": "fused_ademamix_step_f32",
+      "bean_ms": 0.25225600600242615,
+      "bw_gbs": 598.5781920234945,
+      "compile_ms": 0.24780799448490143,
+      "vs_compile": 0.9823670738785821,
+      "eager_ms": 0.6648640036582947,
+      "vs_eager": 2.6356716503784656,
+      "strict": true,
+      "old_ms": 2.0612
+    },
+    {
+      "op": "fused_adamw_f32",
+      "bean_ms": 0.19843199849128723,
+      "bw_gbs": 591.8426105311669,
+      "compile_ms": 0.2017280012369156,
+      "vs_compile": 1.0166102381203053,
+      "strict": true
+    },
+    {
+      "op": "grpo_loss_fwd_f32",
+      "bean_ms": 0.1730560064315796,
+      "bw_gbs": 581.6804517547839,
+      "compile_ms": 0.1730560064315796,
+      "vs_compile": 1.0,
+      "strict": true
+    },
+    {
+      "op": "gqa_flash_attn_absent_causal",
+      "bean_ms": 1.7397760152816772,
+      "bean_tf": 39.518323372717944,
+      "sdpa_ms": 1.1448320150375366,
+      "vs_sdpa": 0.6580341405914735,
+      "strict": true
+    },
+    {
+      "op": "flce_fwd_bf16",
+      "bean_ms": 3.9902400970458984,
+      "bean_tf": 8.610945089103186,
+      "pytorch_ms": 0.6708160042762756,
+      "vs_pytorch": 0.16811419562770222,
+      "strict": false,
+      "old_ms": 11.6009
+    }
+  ]
+}

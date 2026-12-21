@@ -140,6 +140,9 @@ def _lower_and_compile_batch(
     for idx, (q_vec, tag) in enumerate(batch):
         try:
             cv = compile_schedule_only(base_cv, q_vec)
+            if cv.km.launch.dynamic_smem_bytes > 101376:
+                failed_items.append((idx, list(cv.q_vec), tag, cv, f"SMEM_LIMIT:{cv.km.launch.dynamic_smem_bytes}B"))
+                continue
             kname = f"{orig_kname}__v{idx}"
             valid.append((idx, list(cv.q_vec), tag, kname, cv))
         except Exception as ex:
@@ -248,20 +251,39 @@ def _prepare_campaign_on_cpu(
 
     exhaustive_cap = (2 * budget) if run_random_baseline else budget
     exhaustive = (total_space <= exhaustive_cap)
+    canon_fn = getattr(schema, "canonicalize", None)
+    def _canon(qv: List[int]) -> List[int]:
+        if canon_fn is not None:
+            cq = list(canon_fn(qv))
+            return [cq[i] % dims_vec[i] for i in range(len(dims_vec))]
+        return list(qv)
+
     initial_list: List[Tuple[List[int], str]] = [(default_q, "seed")]
+    init_seen = {tuple(_canon(default_q))}
+    # Also seed Bean v0.3 hardware-aware high-perf preset when distinct from v0.2 default_q!
+    if hasattr(schema, "recommended_high_perf_vector"):
+        try:
+            hp_q = _canon(list(schema.recommended_high_perf_vector()))
+            if tuple(hp_q) not in init_seen:
+                init_seen.add(tuple(hp_q))
+                initial_list.append((hp_q, "seed_hp"))
+        except Exception:
+            pass
     if exhaustive:
-        # Exhaustive cap: evaluate every unique valid schedule ONCE (guaranteed global optimum, zero duplicate work!)
+        # Exhaustive cap: evaluate every unique canonical valid schedule ONCE (guaranteed global optimum!)
         for tup in itertools.product(*(range(sz) for sz in dims_vec)):
-            cand = list(tup)
-            if cand != default_q:
+            cand = _canon(list(tup))
+            tk = tuple(cand)
+            if tk not in init_seen:
+                init_seen.add(tk)
                 initial_list.append((cand, "exhaustive"))
     elif run_random_baseline:
         rand_rng = random.Random(seed ^ 0x5A5A5A5A)
-        rand_seen = {tuple(default_q)}
+        rand_seen = set(init_seen)
         for _ in range(max(0, min(budget - 1, total_space - 1))):
             q_r = None
             for _try in range(200):
-                cand = [rand_rng.randrange(sz) for sz in dims_vec]
+                cand = _canon([rand_rng.randrange(sz) for sz in dims_vec])
                 if tuple(cand) not in rand_seen:
                     q_r = cand
                     rand_seen.add(tuple(cand))
@@ -568,10 +590,11 @@ def evolve_bean_kernel(
             seed_ev, seed_cv, seed_cubin, seed_kname = res_init[0]
             rand_best = seed_ev
             best_ev, best_cv, best_cubin, best_kname = seed_ev, seed_cv, seed_cubin, seed_kname
+            hp_seed_ev: Optional[ScheduleEval] = None
             evo_evals: List[ScheduleEval] = [seed_ev]
 
             def _ingest_init_results(batch_res: List[Tuple[ScheduleEval, Optional[CompiledVariant], Optional[bytes], str]]) -> None:
-                nonlocal rand_best, best_ev, best_cv, best_cubin, best_kname
+                nonlocal rand_best, best_ev, best_cv, best_cubin, best_kname, hp_seed_ev
                 if prep.exhaustive:
                     for ev_x, cv_x, cb_x, kn_x in batch_res:
                         evo_evals.append(ev_x)
@@ -579,8 +602,12 @@ def evolve_bean_kernel(
                             best_ev, best_cv, best_cubin, best_kname = ev_x, cv_x, cb_x, kn_x
                     rand_best = best_ev
                 else:
-                    for ev_r, _, _, _ in batch_res:
-                        if ev_r.passed and (not rand_best.passed or ev_r.cand_ms < rand_best.cand_ms):
+                    for ev_r, cv_r, cb_r, kn_r in batch_res:
+                        if ev_r.source == "seed_hp":
+                            hp_seed_ev = ev_r
+                            if ev_r.passed and (not best_ev.passed or ev_r.cand_ms < best_ev.cand_ms):
+                                best_ev, best_cv, best_cubin, best_kname = ev_r, cv_r, cb_r, kn_r
+                        elif ev_r.passed and (not rand_best.passed or ev_r.cand_ms < rand_best.cand_ms):
                             rand_best = ev_r
 
             _ingest_init_results(res_init[1:])
@@ -715,6 +742,11 @@ def evolve_bean_kernel(
             if seed_ev.passed:
                 _record_evo(seed_ev)
                 evo_evals.pop()
+            # Also fold Bean v0.3 high-perf preset seed (`seed_hp`) into the evolved pool so PT-EMC starts from the v0.3 TC-MMA basin!
+            if hp_seed_ev is not None:
+                evo_seen.add(tuple(hp_seed_ev.q_vec))
+                if hp_seed_ev.passed:
+                    _record_evo(hp_seed_ev)
 
             remaining = min(budget, prep.total_space) - 1
 
@@ -723,8 +755,10 @@ def evolve_bean_kernel(
                 n_rep = 12
                 emc_temps = [0.015 * ((1.50 / 0.015) ** (r / max(1, n_rep - 1))) for r in range(n_rep)]
                 emc_betas = [1.0 / t for t in emc_temps]
-                rep_q: List[List[int]] = [list(default_q) for _ in range(n_rep)]
-                init_e = math.log(max(seed_ev.cand_ms, 1e-6)) if seed_ev.passed else 6.0
+                init_anchor = best_ev if best_ev.passed else seed_ev
+                anchor_q = list(init_anchor.q_vec) if init_anchor.passed else list(default_q)
+                rep_q: List[List[int]] = [list(anchor_q) for _ in range(n_rep)]
+                init_e = math.log(max(init_anchor.cand_ms, 1e-6)) if init_anchor.passed else 6.0
                 rep_e: List[float] = [init_e] * n_rep
                 for ri in range(1, n_rep):
                     n_kick = max(1, min(len(active_coords), 1 + ri // 2))

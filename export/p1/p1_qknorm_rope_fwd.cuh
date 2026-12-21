@@ -188,6 +188,7 @@ bean_qknorm_rope_fwd__bf16_evolved(
   }
   __syncthreads();
   s_sq = sm_red[0];
+  __syncthreads();
   float inv_rms = (1.0f / sqrtf(((eps) + (((s_sq) / (((2.0f) * (((float)(Dh))))))))));
   for (int d = tid; d < Dh; d += 64) {
     float q0 = ((((inv_rms) * (bean_bf16_to_f32(Q[(((((((u64)(bh) * (u64)(T)) + (u64)(t)) * 2ULL) + 0ULL) * (u64)(Dh)) + (u64)(d))])))) * (((weight_offset) + (bean_bf16_to_f32(W[((0ULL * (u64)(Dh)) + (u64)(d))])))));
@@ -244,6 +245,7 @@ bean_qknorm_rope_fwd__f16_evolved(
   }
   __syncthreads();
   s_sq = sm_red[0];
+  __syncthreads();
   float inv_rms = (1.0f / sqrtf(((eps) + (((s_sq) / (((2.0f) * (((float)(Dh))))))))));
   for (int d = tid; d < Dh; d += 64) {
     float q0 = ((((inv_rms) * (bean_f16_to_f32(Q[(((((((u64)(bh) * (u64)(T)) + (u64)(t)) * 2ULL) + 0ULL) * (u64)(Dh)) + (u64)(d))])))) * (((weight_offset) + (bean_f16_to_f32(W[((0ULL * (u64)(Dh)) + (u64)(d))])))));
@@ -300,6 +302,7 @@ bean_qknorm_rope_fwd__f32_evolved(
   }
   __syncthreads();
   s_sq = sm_red[0];
+  __syncthreads();
   float inv_rms = (1.0f / sqrtf(((eps) + (((s_sq) / (((2.0f) * (((float)(Dh))))))))));
   for (int d = tid; d < Dh; d += 64) {
     float q0 = ((((inv_rms) * (Q[(((((((u64)(bh) * (u64)(T)) + (u64)(t)) * 2ULL) + 0ULL) * (u64)(Dh)) + (u64)(d))]))) * (((weight_offset) + (W[((0ULL * (u64)(Dh)) + (u64)(d))]))));
@@ -336,19 +339,58 @@ static inline int bean_dispatch_qknorm_rope_fwd(
     case 0: { // bf16_evolved
       dim3 __grid((unsigned)(BH * T), (unsigned)(1), (unsigned)(1));
       dim3 __block(64u, 1u, 1u);
+      int __dev = 0;
+      cudaError_t __ce = cudaGetDevice(&__dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      int __max_smem = 0;
+      __ce = cudaDeviceGetAttribute(&__max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, __dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(0u) > __max_smem) return (int)cudaErrorInvalidValue;
+      cudaFuncAttributes __fa;
+      __ce = cudaFuncGetAttributes(&__fa, (const void*)bean_qknorm_rope_fwd__bf16_evolved);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(__block.x * __block.y * __block.z) > __fa.maxThreadsPerBlock) return (int)cudaErrorInvalidConfiguration;
       bean_qknorm_rope_fwd__bf16_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(Q), reinterpret_cast<const unsigned short*>(W), reinterpret_cast<const unsigned short*>(Cos), reinterpret_cast<const unsigned short*>(Sin), eps, weight_offset, reinterpret_cast<unsigned short*>(Out), BH, T, Dh);
+      __ce = cudaGetLastError();
+      if (__ce != cudaSuccess) return (int)__ce;
       return 0;
     }
     case 1: { // f16_evolved
       dim3 __grid((unsigned)(BH * T), (unsigned)(1), (unsigned)(1));
       dim3 __block(64u, 1u, 1u);
+      int __dev = 0;
+      cudaError_t __ce = cudaGetDevice(&__dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      int __max_smem = 0;
+      __ce = cudaDeviceGetAttribute(&__max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, __dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(0u) > __max_smem) return (int)cudaErrorInvalidValue;
+      cudaFuncAttributes __fa;
+      __ce = cudaFuncGetAttributes(&__fa, (const void*)bean_qknorm_rope_fwd__f16_evolved);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(__block.x * __block.y * __block.z) > __fa.maxThreadsPerBlock) return (int)cudaErrorInvalidConfiguration;
       bean_qknorm_rope_fwd__f16_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(Q), reinterpret_cast<const unsigned short*>(W), reinterpret_cast<const unsigned short*>(Cos), reinterpret_cast<const unsigned short*>(Sin), eps, weight_offset, reinterpret_cast<unsigned short*>(Out), BH, T, Dh);
+      __ce = cudaGetLastError();
+      if (__ce != cudaSuccess) return (int)__ce;
       return 0;
     }
     case 2: { // f32_evolved
       dim3 __grid((unsigned)(BH * T), (unsigned)(1), (unsigned)(1));
       dim3 __block(64u, 1u, 1u);
+      int __dev = 0;
+      cudaError_t __ce = cudaGetDevice(&__dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      int __max_smem = 0;
+      __ce = cudaDeviceGetAttribute(&__max_smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, __dev);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(0u) > __max_smem) return (int)cudaErrorInvalidValue;
+      cudaFuncAttributes __fa;
+      __ce = cudaFuncGetAttributes(&__fa, (const void*)bean_qknorm_rope_fwd__f32_evolved);
+      if (__ce != cudaSuccess) return (int)__ce;
+      if ((int)(__block.x * __block.y * __block.z) > __fa.maxThreadsPerBlock) return (int)cudaErrorInvalidConfiguration;
       bean_qknorm_rope_fwd__f32_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const float*>(Q), reinterpret_cast<const float*>(W), reinterpret_cast<const float*>(Cos), reinterpret_cast<const float*>(Sin), eps, weight_offset, reinterpret_cast<float*>(Out), BH, T, Dh);
+      __ce = cudaGetLastError();
+      if (__ce != cudaSuccess) return (int)__ce;
       return 0;
     }
     default: return -1;
