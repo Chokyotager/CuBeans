@@ -1,0 +1,300 @@
+{
+  "out_prefix": "suite54_p2_attn_bwd_preprocess_f32",
+  "spec_path": "specs/attention/attn_bwd_preprocess.bean",
+  "spec_hash": "6b744bf6ab57c5a6",
+  "dtype": "f32",
+  "mode_consts": {},
+  "schema_dim": 3,
+  "total_space": 24,
+  "budget": 8192,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 0.622,
+  "tier1_evals": 24,
+  "evals_per_sec": 38.59,
+  "gpu_duty_pct": 79.9,
+  "dims": {
+    "aligned": {
+      "B": 1,
+      "H": 4,
+      "Nq": 32,
+      "D": 32
+    },
+    "irregular": {
+      "B": 1,
+      "H": 5,
+      "Nq": 29,
+      "D": 37
+    },
+    "unseen": {
+      "B": 2,
+      "H": 4,
+      "Nq": 41,
+      "D": 64
+    },
+    "bench_shapes": [
+      {
+        "B": 2,
+        "H": 16,
+        "Nq": 512,
+        "D": 64
+      },
+      {
+        "B": 2,
+        "H": 16,
+        "Nq": 2048,
+        "D": 128
+      },
+      {
+        "B": 4,
+        "H": 32,
+        "Nq": 2048,
+        "D": 128
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      0,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.15872666239738464,
+    "shape_ms": [
+      0.03994,
+      0.17715,
+      0.56525
+    ],
+    "regs": 24,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 1.519918441772461e-06,
+    "max_err_irregular": 1.9073486328125e-06,
+    "max_err_unseen": Infinity,
+    "compile_ms": 0.49304403364658356,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 2
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      0,
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.12350437790155411,
+    "shape_ms": [
+      0.0256,
+      0.15258,
+      0.4823
+    ],
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 1.519918441772461e-06,
+    "max_err_irregular": 1.9073486328125e-06,
+    "max_err_unseen": 1.9073486328125e-06,
+    "compile_ms": 0.3248860011808574,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 1
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      0,
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.12350437790155411,
+    "shape_ms": [
+      0.0256,
+      0.15258,
+      0.4823
+    ],
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 1.519918441772461e-06,
+    "max_err_irregular": 1.9073486328125e-06,
+    "max_err_unseen": 1.9073486328125e-06,
+    "compile_ms": 0.3248860011808574,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "f0.reduce_mode": "warp_shfl",
+      "f0.unroll": 1
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "B": 2,
+        "H": 16,
+        "Nq": 512,
+        "D": 64
+      },
+      "best_ms": 0.0256,
+      "q_vec": [
+        0,
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.unroll": 1
+      },
+      "geomean_ms": 0.1235
+    },
+    {
+      "shape": {
+        "B": 2,
+        "H": 16,
+        "Nq": 2048,
+        "D": 128
+      },
+      "best_ms": 0.15258,
+      "q_vec": [
+        0,
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.unroll": 1
+      },
+      "geomean_ms": 0.1235
+    },
+    {
+      "shape": {
+        "B": 4,
+        "H": 32,
+        "Nq": 2048,
+        "D": 128
+      },
+      "best_ms": 0.4823,
+      "q_vec": [
+        0,
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.unroll": 1
+      },
+      "geomean_ms": 0.1235
+    }
+  ],
+  "speedup_vs_seed": 1.2852,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        0,
+        0,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.12350437790155411,
+      "shape_ms": [
+        0.0256,
+        0.15258,
+        0.4823
+      ],
+      "regs": 40,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 1.519918441772461e-06,
+      "max_err_irregular": 1.9073486328125e-06,
+      "max_err_unseen": 1.9073486328125e-06,
+      "compile_ms": 0.3248860011808574,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.unroll": 1
+      }
+    },
+    {
+      "q_vec": [
+        0,
+        0,
+        2
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.12350437790155411,
+      "shape_ms": [
+        0.0256,
+        0.15258,
+        0.4823
+      ],
+      "regs": 30,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 1.519918441772461e-06,
+      "max_err_irregular": 1.9073486328125e-06,
+      "max_err_unseen": Infinity,
+      "compile_ms": 1.4688830124214292,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.unroll": 4
+      }
+    },
+    {
+      "q_vec": [
+        0,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.12378005683422089,
+      "shape_ms": [
+        0.0256,
+        0.1536,
+        0.4823
+      ],
+      "regs": 40,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 1.519918441772461e-06,
+      "max_err_irregular": 1.430511474609375e-06,
+      "max_err_unseen": Infinity,
+      "compile_ms": 0.28834701515734196,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "smem_tree",
+        "f0.unroll": 1
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/suite54_p2_attn_bwd_preprocess_f32_best.cu",
+    "gbean": "checkpoints/suite54_p2_attn_bwd_preprocess_f32_best.gbean"
+  }
+}

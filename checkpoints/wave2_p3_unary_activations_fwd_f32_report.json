@@ -1,0 +1,201 @@
+{
+  "out_prefix": "wave2_p3_unary_activations_fwd_f32",
+  "spec_path": "specs/act/unary_activations_fwd.bean",
+  "spec_hash": "1f0de4997f9e36dc",
+  "dtype": "f32",
+  "mode_consts": {},
+  "schema_dim": 2,
+  "total_space": 4,
+  "budget": 8192,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 0.973,
+  "tier1_evals": 4,
+  "evals_per_sec": 4.11,
+  "gpu_duty_pct": 99.4,
+  "dims": {
+    "aligned": {
+      "N": 256
+    },
+    "irregular": {
+      "N": 257
+    },
+    "unseen": {
+      "N": 389
+    },
+    "bench_shapes": [
+      {
+        "N": 65536
+      },
+      {
+        "N": 1048576
+      },
+      {
+        "N": 4194304
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      0
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 1.9981651306152344,
+    "shape_ms": [
+      0.2007,
+      3.15392,
+      12.60339
+    ],
+    "regs": 25,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 2.384185791015625e-07,
+    "max_err_irregular": 2.384185791015625e-07,
+    "max_err_unseen": Infinity,
+    "compile_ms": 2.31284397887066,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p0.math_mode": "ieee"
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.5353574752807617,
+    "shape_ms": [
+      0.0553,
+      0.83046,
+      3.34131
+    ],
+    "regs": 25,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 2.384185791015625e-07,
+    "max_err_irregular": 2.384185791015625e-07,
+    "max_err_unseen": 2.384185791015625e-07,
+    "compile_ms": 2.242294023744762,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p0.math_mode": "ieee"
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.5353574752807617,
+    "shape_ms": [
+      0.0553,
+      0.83046,
+      3.34131
+    ],
+    "regs": 25,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 2.384185791015625e-07,
+    "max_err_irregular": 2.384185791015625e-07,
+    "max_err_unseen": 2.384185791015625e-07,
+    "compile_ms": 2.242294023744762,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p0.math_mode": "ieee"
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "N": 65536
+      },
+      "best_ms": 0.0553,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      },
+      "geomean_ms": 0.53536
+    },
+    {
+      "shape": {
+        "N": 1048576
+      },
+      "best_ms": 0.83046,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      },
+      "geomean_ms": 0.53536
+    },
+    {
+      "shape": {
+        "N": 4194304
+      },
+      "best_ms": 3.34131,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      },
+      "geomean_ms": 0.53536
+    }
+  ],
+  "speedup_vs_seed": 3.7324,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        0,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.5353574752807617,
+      "shape_ms": [
+        0.0553,
+        0.83046,
+        3.34131
+      ],
+      "regs": 25,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 2.384185791015625e-07,
+      "max_err_irregular": 2.384185791015625e-07,
+      "max_err_unseen": 2.384185791015625e-07,
+      "compile_ms": 2.242294023744762,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/wave2_p3_unary_activations_fwd_f32_best.cu",
+    "gbean": "checkpoints/wave2_p3_unary_activations_fwd_f32_best.gbean"
+  }
+}

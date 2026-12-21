@@ -1,0 +1,20 @@
+// Selective LogSoftmax Forward (RLHF / GRPO / DPO / Policy Evaluation):
+// Computes exact log P[r, T[r]] = Logits[r, T[r]] * inv_temp - LSE(Logits[r, :] * inv_temp)
+// WITHOUT materializing the full [R, V] log-probability tensor!
+bean selective_log_softmax_fwd(
+    Logits: f32[R, V],
+    Targets: i32[R],
+    inv_temp: f32
+) -> (LogProb: f32[R], Lse: f32[R]) {
+  par r in 0..R {
+    let (m, l, s_tgt) = tile_fold v in 0..V using Product(OnlineLSE, Sum) {
+      let sc = Logits[r, v] * inv_temp
+      let lse_v = lift_lse(sc)
+      let hit = mask(v == Targets[r], sc, 0.0)
+      (lse_v, hit)
+    }
+    let lse = m + log(l)
+    Lse[r] := lse
+    LogProb[r] := mask(Targets[r] < 0, 0.0, s_tgt - lse)
+  }
+}

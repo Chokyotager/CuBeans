@@ -1,0 +1,22 @@
+// Short Causal Depthwise Conv1D Forward (Mamba / Mamba-2 / Gated DeltaNet / Hyena):
+// X_pad has shape [B, C, L + K - 1] (left-padded with K-1 zeros or previous conv state),
+// W has shape [C, K], Bias has shape [C]. Optional SiLU activation when use_silu != 0.
+bean short_causal_conv1d_fwd(
+    X_pad: f32[B, C, LP],
+    W: f32[C, K],
+    Bias: f32[C],
+    use_silu: i32
+) -> (Y: f32[B, C, L]) {
+  par b in 0..B {
+    par c in 0..C {
+      par t in 0..L {
+        let conv = tile_fold k in 0..K using Sum {
+          X_pad[b, c, clamp_idx(t + k, LP)] * W[c, k]
+        }
+        let pre = conv + Bias[c]
+        let act = pre / (1.0 + exp(-pre))
+        Y[b, c, t] := mask(use_silu == 0, pre, act)
+      }
+    }
+  }
+}

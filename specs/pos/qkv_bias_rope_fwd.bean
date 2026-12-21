@@ -1,0 +1,27 @@
+// Joint Q/K Bias + Half-Split Rotary Positional Embedding (RoPE) Forward ([BH, T, 2, Dh]):
+// Applies per-channel bias to Q and K then exact 2D rotation via Cos/Sin.
+bean qkv_bias_rope_fwd(
+    Q: f32[BH, T, 2, Dh],
+    K: f32[BH, T, 2, Dh],
+    Bq: f32[2, Dh],
+    Bk: f32[2, Dh],
+    Cos: f32[T, Dh],
+    Sin: f32[T, Dh]
+) -> (Qo: f32[BH, T, 2, Dh], Ko: f32[BH, T, 2, Dh]) {
+  par bh in 0..BH {
+    par t in 0..T {
+      par d in 0..Dh {
+        let q0 = Q[bh, t, 0, d] + Bq[0, d]
+        let q1 = Q[bh, t, 1, d] + Bq[1, d]
+        let k0 = K[bh, t, 0, d] + Bk[0, d]
+        let k1 = K[bh, t, 1, d] + Bk[1, d]
+        let c = Cos[t, d]
+        let s = Sin[t, d]
+        Qo[bh, t, 0, d] := q0 * c - q1 * s
+        Qo[bh, t, 1, d] := q1 * c + q0 * s
+        Ko[bh, t, 0, d] := k0 * c - k1 * s
+        Ko[bh, t, 1, d] := k1 * c + k0 * s
+      }
+    }
+  }
+}

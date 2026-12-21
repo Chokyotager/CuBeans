@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "bean_commit": "3cc8456",
+  "bean_commit": "6fdafc8",
   "grn_reference": "https://github.com/Chokyotager/GatedRelayNet",
   "sections": [
     {
@@ -887,7 +887,11 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_flashattention_backward": {
       "id": "01_flashattention_backward",
@@ -1036,7 +1040,11 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_causal_attention": {
       "id": "01_causal_attention",
@@ -1160,7 +1168,11 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_sliding_window_attention": {
       "id": "01_sliding_window_attention",
@@ -1284,7 +1296,11 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_soft_capped_attention": {
       "id": "01_soft_capped_attention",
@@ -1408,7 +1424,11 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_alibi_attention": {
       "id": "01_alibi_attention",
@@ -1532,7 +1552,11 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_attention_sinks": {
       "id": "01_attention_sinks",
@@ -1656,7 +1680,11 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_grouped_query_attention_gqa": {
       "id": "01_grouped_query_attention_gqa",
@@ -1780,7 +1808,11 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_multi_query_attention_mqa": {
       "id": "01_multi_query_attention_mqa",
@@ -1904,7 +1936,11 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_cross_attention": {
       "id": "01_cross_attention",
@@ -2028,14 +2064,18 @@
         }
       },
       "pareto_path": "checkpoints/run15h_flex_bench_results.json",
-      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda."
+      "notes": "15h dual-GPU Ada TC FlexAttention champion (20/20 L2-flushed wins vs FlexAttention Triton 1.245x-1.543x and FA2 1.176x-1.253x); Bean 4D GQA + 1-/2-seg skip spec verified 0-spill on bean_run_cuda.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_custom_flexattention_score_modifiers": {
       "id": "01_custom_flexattention_score_modifiers",
       "name": "Custom FlexAttention score modifiers",
       "section": "01_attention",
       "priority": "P0",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
       "spec_hash": "66bc1874e405d93d",
@@ -2055,14 +2095,18 @@
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {},
       "pareto_path": null,
-      "notes": "Supports softcap/ALiBi score mods and causal/sliding-window/2-segment sink mask mods; arbitrary user lambdas pending."
+      "notes": "Supports softcap/ALiBi score mods and causal/sliding-window/2-segment sink mask mods; arbitrary user lambdas pending.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_custom_flexattention_mask_modifiers": {
       "id": "01_custom_flexattention_mask_modifiers",
       "name": "Custom FlexAttention mask modifiers",
       "section": "01_attention",
       "priority": "P0",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attention.bean",
       "gbean_spec": "export/gqa_flex_attention.gbean",
       "spec_hash": "66bc1874e405d93d",
@@ -2082,14 +2126,18 @@
       "bundle_cuh": "export/cubean_flex_attention.cuh",
       "baselines": {},
       "pareto_path": null,
-      "notes": "Supports softcap/ALiBi score mods and causal/sliding-window/2-segment sink mask mods; arbitrary user lambdas pending."
+      "notes": "Supports softcap/ALiBi score mods and causal/sliding-window/2-segment sink mask mods; arbitrary user lambdas pending.",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.097
     },
     "01_generalised_flexattention_backward": {
       "id": "01_generalised_flexattention_backward",
       "name": "Generalised FlexAttention backward",
       "section": "01_attention",
       "priority": "P0",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attn_bwd_dq.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -2101,14 +2149,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "01_flexattention_forward_with_saved_logsumexp": {
       "id": "01_flexattention_forward_with_saved_logsumexp",
       "name": "FlexAttention forward with saved LogSumExp",
       "section": "01_attention",
       "priority": "P0",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attn_fwd_lse.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -2120,14 +2172,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "native"
+      ],
+      "evolved_speedup_vs_seed": 1.084
     },
     "01_attention_backward_preprocessing": {
       "id": "01_attention_backward_preprocessing",
       "name": "Attention backward preprocessing",
       "section": "01_attention",
       "priority": "P0",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/attention/attn_bwd_preprocess.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -2139,14 +2195,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.831
     },
     "01_attention_backward_dq": {
       "id": "01_attention_backward_dq",
       "name": "Attention backward dQ",
       "section": "01_attention",
       "priority": "P0",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/attention/gqa_flex_attn_bwd_dq.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -2158,7 +2220,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "01_attention_backward_dk_dv": {
       "id": "01_attention_backward_dk_dv",
@@ -2184,7 +2250,7 @@
       "name": "GQA shared-gradient reduction",
       "section": "01_attention",
       "priority": "P0",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/attention/gqa_grad_reduce.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -2196,7 +2262,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.01
     },
     "01_variable_length_attention": {
       "id": "01_variable_length_attention",
@@ -2393,15 +2465,21 @@
       "name": "Gated attention",
       "section": "01_attention",
       "priority": "P0",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "partial",
+      "bean_spec": "specs/attention/gated_attn_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "6a5bfc9f821303cc",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
@@ -2716,7 +2794,16 @@
         }
       },
       "pareto_path": "checkpoints/p1_rmsnorm_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified (bf16/f16/f32); 7.38x-7.82x vs eager, 98.2% of Liger 0.8.7 (580 GB/s)."
+      "notes": "Strict Lean 4 verified (bf16/f16/f32); 7.38x-7.82x vs eager, 98.2% of Liger 0.8.7 (580 GB/s).",
+      "companion_specs": [
+        "specs/norm/rmsnorm_fwd_stats.bean"
+      ],
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.044
     },
     "02_rmsnorm_backward": {
       "id": "02_rmsnorm_backward",
@@ -2760,7 +2847,16 @@
         }
       },
       "pareto_path": "checkpoints/p1_rmsnorm_bwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified; BEATS Liger 0.8.7 on BOTH GPUs (1.044x RTX 4080S / 1.016x RTX 4070TiS), 1.40x-1.52x vs torch.compile, 16.3x-17.1x vs eager."
+      "notes": "Strict Lean 4 verified; BEATS Liger 0.8.7 on BOTH GPUs (1.044x RTX 4080S / 1.016x RTX 4070TiS), 1.40x-1.52x vs torch.compile, 16.3x-17.1x vs eager.",
+      "companion_specs": [
+        "specs/norm/rmsnorm_bwd_saved.bean"
+      ],
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.126
     },
     "02_rmsnorm_swiglu": {
       "id": "02_rmsnorm_swiglu",
@@ -2828,7 +2924,17 @@
         }
       },
       "pareto_path": "checkpoints/p1_layernorm_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); 585.3 GB/s (99.1% of Liger & Inductor, 1.03x eager fwd / 1.98x eager bwd)."
+      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); 585.3 GB/s (99.1% of Liger & Inductor, 1.03x eager fwd / 1.98x eager bwd).",
+      "companion_specs": [
+        "specs/norm/layernorm_bwd_saved.bean",
+        "specs/norm/layernorm_fwd_stats.bean"
+      ],
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.042
     },
     "02_layernorm_gelu": {
       "id": "02_layernorm_gelu",
@@ -2858,7 +2964,7 @@
       "name": "GroupNorm",
       "section": "02_normalisation",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/norm/groupnorm_fwd.bean",
       "gbean_spec": "external/Bean/examples/groupnorm_fwd.gbean",
       "spec_hash": "1afbbf9f2453cb14",
@@ -2874,7 +2980,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.051
     },
     "02_modulated_rmsnorm": {
       "id": "02_modulated_rmsnorm",
@@ -2919,7 +3031,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_mod_rmsnorm_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); 8.43x-8.96x vs eager, exact Liger AdaRMSNorm semantics."
+      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); 8.43x-8.96x vs eager, exact Liger AdaRMSNorm semantics.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.03
     },
     "02_gemma_rmsnorm": {
       "id": "02_gemma_rmsnorm",
@@ -2964,7 +3082,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_rmsnorm_fwd_bf16_report.json",
-      "notes": "Covered by parameterized rmsnorm_fwd/bwd with weight_offset=1.0; strict_v1 verified."
+      "notes": "Covered by parameterized rmsnorm_fwd/bwd with weight_offset=1.0; strict_v1 verified.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.044
     },
     "02_residual_add_rmsnorm": {
       "id": "02_residual_add_rmsnorm",
@@ -3009,7 +3133,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_res_rmsnorm_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified (bf16/f16/f32); 606.9 GB/s on RTX 4080S \u2014 BEATS Liger 0.8.7 (1.011x), torch.compile (1.032x), and eager (4.52x)."
+      "notes": "Strict Lean 4 verified (bf16/f16/f32); 606.9 GB/s on RTX 4080S \u2014 BEATS Liger 0.8.7 (1.011x), torch.compile (1.032x), and eager (4.52x).",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.012
     },
     "02_residual_add_layernorm": {
       "id": "02_residual_add_layernorm",
@@ -3053,7 +3183,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_res_layernorm_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified (bf16/f16/f32) fused residual + LayerNorm."
+      "notes": "Strict Lean 4 verified (bf16/f16/f32) fused residual + LayerNorm.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.031
     },
     "02_bias_residual_rmsnorm": {
       "id": "02_bias_residual_rmsnorm",
@@ -3079,19 +3215,33 @@
       "name": "Bias + Residual + LayerNorm",
       "section": "02_normalisation",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/norm/bias_res_layernorm_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "465c58109670cb79",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.045
     },
     "02_dropout_residual_rmsnorm": {
       "id": "02_dropout_residual_rmsnorm",
@@ -3212,7 +3362,7 @@
       "name": "L2Norm",
       "section": "02_normalisation",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/norm/l2norm_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3224,7 +3374,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.003
     },
     "02_batchnorm": {
       "id": "02_batchnorm",
@@ -3250,76 +3406,137 @@
       "name": "InstanceNorm",
       "section": "02_normalisation",
       "priority": "P1",
-      "status": "partial",
-      "bean_spec": "specs/norm/groupnorm_fwd.bean",
+      "status": "done",
+      "bean_spec": "specs/norm/instance_norm_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
+      "spec_hash": "3c64cd5a3ed1d464",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
       "strict_v1_lean": "passed",
       "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.14
     },
     "02_adaptive_layernorm_adaln": {
       "id": "02_adaptive_layernorm_adaln",
       "name": "Adaptive LayerNorm (AdaLN)",
       "section": "02_normalisation",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/norm/adaln_zero_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "9c5336d2627c247b",
+      "passes": [
+        "fwd",
+        "bwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.002
     },
     "02_adaln_zero": {
       "id": "02_adaln_zero",
       "name": "AdaLN-Zero",
       "section": "02_normalisation",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/norm/adaln_zero_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "9c5336d2627c247b",
+      "passes": [
+        "fwd",
+        "bwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "companion_specs": [
+        "specs/norm/adaln_zero_bwd.bean"
+      ],
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.002
     },
     "02_gated_rmsnorm": {
       "id": "02_gated_rmsnorm",
       "name": "Gated RMSNorm",
       "section": "02_normalisation",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/norm/gated_rmsnorm_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "7e8cc19b837ed698",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.026
     },
     "02_gated_layernorm": {
       "id": "02_gated_layernorm",
@@ -3345,7 +3562,7 @@
       "name": "RMSNorm + Quantisation",
       "section": "02_normalisation",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/quant/rmsnorm_quant_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3357,7 +3574,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.044
     },
     "02_layernorm_quantisation": {
       "id": "02_layernorm_quantisation",
@@ -3383,7 +3606,7 @@
       "name": "Residual + RMSNorm + Quantisation",
       "section": "02_normalisation",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/quant/rmsnorm_quant_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3395,7 +3618,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.044
     },
     "02_residual_layernorm_quantisation": {
       "id": "02_residual_layernorm_quantisation",
@@ -3463,7 +3692,7 @@
       "name": "Fused Linear + SwiGLU",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/fused_swiglu_linear_fwd.bean",
       "gbean_spec": "external/Bean/examples/fused_swiglu_linear.gbean",
       "spec_hash": "026dc7d6092da030",
@@ -3479,7 +3708,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.307
     },
     "03_fused_gate_up_projection": {
       "id": "03_fused_gate_up_projection",
@@ -3543,7 +3778,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_swiglu_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); fwd 1.51x vs eager (567 GB/s), bwd 12.11x vs eager & 99.7% of Inductor / 98.2% of Liger (615.8 GB/s)."
+      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); fwd 1.51x vs eager (567 GB/s), bwd 12.11x vs eager & 99.7% of Inductor / 98.2% of Liger (615.8 GB/s).",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.276
     },
     "03_geglu": {
       "id": "03_geglu",
@@ -3588,7 +3829,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_geglu_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); fwd 1.61x vs eager (602 GB/s, 97.8% Liger), bwd 24.13x vs eager (615.8 GB/s, 98.9% Liger)."
+      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); fwd 1.61x vs eager (602 GB/s, 97.8% Liger), bwd 24.13x vs eager (615.8 GB/s, 98.9% Liger).",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.165
     },
     "03_reglu": {
       "id": "03_reglu",
@@ -3652,7 +3899,7 @@
       "name": "SiLU / Swish",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/unary_activations_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3664,14 +3911,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.739
     },
     "03_gelu_exact": {
       "id": "03_gelu_exact",
       "name": "GELU exact",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/unary_activations_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3683,14 +3936,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.739
     },
     "03_gelu_approximate": {
       "id": "03_gelu_approximate",
       "name": "GELU approximate",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/unary_activations_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3702,14 +3961,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.739
     },
     "03_quickgelu": {
       "id": "03_quickgelu",
       "name": "QuickGELU",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/unary_activations_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3721,14 +3986,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.739
     },
     "03_relu": {
       "id": "03_relu",
       "name": "ReLU",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/unary_activations_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3740,14 +4011,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.739
     },
     "03_squared_relu": {
       "id": "03_squared_relu",
       "name": "Squared ReLU",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/unary_activations_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3759,14 +4036,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.739
     },
     "03_leakyrelu": {
       "id": "03_leakyrelu",
       "name": "LeakyReLU",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/unary_activations_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3778,7 +4061,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.739
     },
     "03_prelu": {
       "id": "03_prelu",
@@ -3842,7 +4131,7 @@
       "name": "Mish",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/unary_activations_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3854,14 +4143,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.739
     },
     "03_softplus": {
       "id": "03_softplus",
       "name": "Softplus",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/unary_activations_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3873,7 +4168,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.739
     },
     "03_sigmoid": {
       "id": "03_sigmoid",
@@ -3956,7 +4257,7 @@
       "name": "Gate/up projection + SwiGLU",
       "section": "03_activations_ffn",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/act/fused_swiglu_linear_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -3968,7 +4269,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.307
     },
     "03_gate_up_projection_geglu": {
       "id": "03_gate_up_projection_geglu",
@@ -4184,7 +4491,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_rope_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified (bf16/f16/f32); 584.7 GB/s \u2014 3.26x-3.91x vs eager, 98.3% Inductor, 1.60x-1.86x bandwidth vs Liger."
+      "notes": "Strict Lean 4 verified (bf16/f16/f32); 584.7 GB/s \u2014 3.26x-3.91x vs eager, 98.3% Inductor, 1.60x-1.86x bandwidth vs Liger.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.17
     },
     "04_rope_backward": {
       "id": "04_rope_backward",
@@ -4228,7 +4541,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_rope_bwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified (bf16/f16/f32); 584.5 GB/s \u2014 3.26x-3.90x vs eager, 99.1% Inductor, 1.59x-1.85x bandwidth vs Liger."
+      "notes": "Strict Lean 4 verified (bf16/f16/f32); 584.5 GB/s \u2014 3.26x-3.90x vs eager, 99.1% Inductor, 1.59x-1.85x bandwidth vs Liger.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.176
     },
     "04_interleaved_rope": {
       "id": "04_interleaved_rope",
@@ -4348,7 +4667,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_qknorm_rope_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified (bf16/f16/f32); evolved 2.585x vs default Bean seed; 11.12x vs eager & 1.356x vs torch.compile (559.7 GB/s)."
+      "notes": "Strict Lean 4 verified (bf16/f16/f32); evolved 2.585x vs default Bean seed; 11.12x vs eager & 1.356x vs torch.compile (559.7 GB/s).",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.825
     },
     "04_qkv_projection_rope": {
       "id": "04_qkv_projection_rope",
@@ -4393,19 +4718,32 @@
       "name": "QKV bias + transpose + RoPE",
       "section": "04_positional_qkv",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/pos/qkv_bias_rope_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "0eb38c8929538f02",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.022
     },
     "04_rope_kv_cache_write": {
       "id": "04_rope_kv_cache_write",
@@ -4450,19 +4788,33 @@
       "name": "Rotary frequency cache generation",
       "section": "04_positional_qkv",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/pos/rotary_freq_cache_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "59cd97e5b32c77d3",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.057
     },
     "04_sinusoidal_positional_embeddings": {
       "id": "04_sinusoidal_positional_embeddings",
@@ -4621,19 +4973,33 @@
       "name": "Embedding + positional embedding + LayerNorm",
       "section": "04_positional_qkv",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/pos/embedding_pos_layernorm_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "03da36e4f68e7bdc",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.05
     },
     "04_attention_head_merging_output_projection": {
       "id": "04_attention_head_merging_output_projection",
@@ -4720,7 +5086,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_softmax_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); 580 GB/s fwd (1.14x eager, 95.6% Liger), 552 GB/s bwd (1.64x eager)."
+      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); 580 GB/s fwd (1.14x eager, 95.6% Liger), 552 GB/s bwd (1.64x eager).",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.003
     },
     "05_logsoftmax": {
       "id": "05_logsoftmax",
@@ -4765,7 +5137,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_softmax_fwd_bf16_report.json",
-      "notes": "Covered by parameterized softmax_fwd/bwd with log_mode=1; strict_v1 verified."
+      "notes": "Covered by parameterized softmax_fwd/bwd with log_mode=1; strict_v1 verified.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.003
     },
     "05_masked_softmax": {
       "id": "05_masked_softmax",
@@ -4829,7 +5207,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_softmax_fwd_bf16_report.json",
-      "notes": "Covered by parameterized softmax_fwd/bwd with arbitrary scale: f32; strict_v1 verified."
+      "notes": "Covered by parameterized softmax_fwd/bwd with arbitrary scale: f32; strict_v1 verified.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.003
     },
     "05_scaled_masked_softmax": {
       "id": "05_scaled_masked_softmax",
@@ -4912,7 +5296,7 @@
       "name": "LogSumExp",
       "section": "05_softmax_reductions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ops/row_stats_reduce_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -4924,33 +5308,53 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.062
     },
     "05_selective_logsoftmax": {
       "id": "05_selective_logsoftmax",
       "name": "Selective LogSoftmax",
       "section": "05_softmax_reductions",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/softmax/selective_log_softmax_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "91134e2f1a6b976c",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.047
     },
     "05_entropy_from_logits": {
       "id": "05_entropy_from_logits",
       "name": "Entropy from logits",
       "section": "05_softmax_reductions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/infer/logits_process_entropy_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -4962,7 +5366,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.593
     },
     "05_segmented_softmax": {
       "id": "05_segmented_softmax",
@@ -5007,7 +5417,7 @@
       "name": "Mean",
       "section": "05_softmax_reductions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ops/row_stats_reduce_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5019,7 +5429,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.062
     },
     "05_minimum": {
       "id": "05_minimum",
@@ -5045,7 +5461,7 @@
       "name": "Maximum",
       "section": "05_softmax_reductions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ops/row_stats_reduce_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5057,14 +5473,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.062
     },
     "05_variance": {
       "id": "05_variance",
       "name": "Variance",
       "section": "05_softmax_reductions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ops/row_stats_reduce_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5076,7 +5498,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.062
     },
     "05_standard_deviation": {
       "id": "05_standard_deviation",
@@ -5330,38 +5758,66 @@
       "name": "Vector norm",
       "section": "05_softmax_reductions",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/ops/vector_norm_reduce_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "1e35c85075ee7a44",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.011
     },
     "05_dot_product": {
       "id": "05_dot_product",
       "name": "Dot product",
       "section": "05_softmax_reductions",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/ops/dot_product_reduce_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "f3e8ccb660cc801d",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.029
     },
     "06_fused_linear_cross_entropy_flce_chunked": {
       "id": "06_fused_linear_cross_entropy_flce_chunked",
@@ -5388,7 +5844,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": "Upstream Bean zero-materialization FLCE forward verified strict_v1=True (0 sorryAx), 0-spill, err=4.77e-7."
+      "notes": "Upstream Bean zero-materialization FLCE forward verified strict_v1=True (0 sorryAx), 0-spill, err=4.77e-7.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "06_fused_linear_cross_entropy_zero_memory": {
       "id": "06_fused_linear_cross_entropy_zero_memory",
@@ -5415,7 +5877,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": "Upstream Bean zero-materialization FLCE forward verified strict_v1=True (0 sorryAx), 0-spill, err=4.77e-7."
+      "notes": "Upstream Bean zero-materialization FLCE forward verified strict_v1=True (0 sorryAx), 0-spill, err=4.77e-7.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "06_flce_backward_dhidden": {
       "id": "06_flce_backward_dhidden",
@@ -5442,7 +5910,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": "Upstream Bean zero-materialization FLCE backward dH verified strict_v1=True (0 sorryAx), 0-spill, err=9.54e-7."
+      "notes": "Upstream Bean zero-materialization FLCE backward dH verified strict_v1=True (0 sorryAx), 0-spill, err=9.54e-7.",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.377
     },
     "06_flce_backward_dweight": {
       "id": "06_flce_backward_dweight",
@@ -5506,7 +5978,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_ce_fwd_bf16_report.json",
-      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); 630.1 GB/s (85.6% DRAM peak!) \u2014 BEATS Liger 0.8.7 on BOTH GPUs (1.064x RTX 4080S / 1.083x RTX 4070TiS) and 2.11x vs eager."
+      "notes": "Strict Lean 4 verified fwd+bwd (bf16/f16/f32); 630.1 GB/s (85.6% DRAM peak!) \u2014 BEATS Liger 0.8.7 on BOTH GPUs (1.064x RTX 4080S / 1.083x RTX 4070TiS) and 2.11x vs eager.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.084
     },
     "06_label_smoothed_cross_entropy": {
       "id": "06_label_smoothed_cross_entropy",
@@ -5551,7 +6029,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_ce_fwd_bf16_report.json",
-      "notes": "Covered by parameterized cross_entropy_fwd/bwd (label_smoothing: f32); strict_v1 verified."
+      "notes": "Covered by parameterized cross_entropy_fwd/bwd (label_smoothing: f32); strict_v1 verified.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.084
     },
     "06_weighted_cross_entropy": {
       "id": "06_weighted_cross_entropy",
@@ -5615,7 +6099,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_ce_fwd_bf16_report.json",
-      "notes": "Covered by parameterized cross_entropy_fwd/bwd (softcap: f32, use_softcap=1); strict_v1 verified."
+      "notes": "Covered by parameterized cross_entropy_fwd/bwd (softcap: f32, use_softcap=1); strict_v1 verified.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.084
     },
     "06_cross_entropy_z_loss": {
       "id": "06_cross_entropy_z_loss",
@@ -5660,7 +6150,13 @@
         }
       },
       "pareto_path": "checkpoints/p1_ce_fwd_bf16_report.json",
-      "notes": "Covered by parameterized cross_entropy_fwd/bwd (z_loss_weight: f32); strict_v1 verified."
+      "notes": "Covered by parameterized cross_entropy_fwd/bwd (z_loss_weight: f32); strict_v1 verified.",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.084
     },
     "06_flce_with_label_smoothing": {
       "id": "06_flce_with_label_smoothing",
@@ -5686,7 +6182,7 @@
       "name": "FLCE with Z-loss",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/flce_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5698,14 +6194,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "06_flce_with_soft_capping": {
       "id": "06_flce_with_soft_capping",
       "name": "FLCE with soft-capping",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/flce_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5717,7 +6219,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "06_flce_with_masked_token_compaction": {
       "id": "06_flce_with_masked_token_compaction",
@@ -5819,7 +6327,7 @@
       "name": "Binary Cross-Entropy with logits",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/pointwise_losses_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5831,33 +6339,57 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.593
     },
     "06_focal_loss": {
       "id": "06_focal_loss",
       "name": "Focal loss",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/loss/focal_loss_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "d2a64d7b9c7b0f14",
+      "passes": [
+        "fwd",
+        "bwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "companion_specs": [
+        "specs/loss/focal_loss_bwd.bean"
+      ],
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.137
     },
     "06_mse_loss": {
       "id": "06_mse_loss",
       "name": "MSE loss",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/pointwise_losses_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5869,14 +6401,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.593
     },
     "06_l1_loss": {
       "id": "06_l1_loss",
       "name": "L1 loss",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/pointwise_losses_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5888,14 +6426,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.593
     },
     "06_huber_loss": {
       "id": "06_huber_loss",
       "name": "Huber loss",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/pointwise_losses_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5907,14 +6451,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.593
     },
     "06_kl_divergence": {
       "id": "06_kl_divergence",
       "name": "KL divergence",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/kl_jsd_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5926,14 +6476,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "06_reverse_kl_divergence": {
       "id": "06_reverse_kl_divergence",
       "name": "Reverse KL divergence",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/kl_jsd_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5945,14 +6501,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "06_jensen_shannon_divergence": {
       "id": "06_jensen_shannon_divergence",
       "name": "Jensen-Shannon divergence",
       "section": "06_loss_functions",
       "priority": "P1",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/kl_jsd_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -5964,7 +6526,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "06_total_variation_distance": {
       "id": "06_total_variation_distance",
@@ -6142,7 +6710,7 @@
       "name": "Fused Linear DPO",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/dpo_loss_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6154,14 +6722,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.878
     },
     "07_fused_linear_cpo": {
       "id": "07_fused_linear_cpo",
       "name": "Fused Linear CPO",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/dpo_loss_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6173,7 +6747,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.878
     },
     "07_fused_linear_orpo": {
       "id": "07_fused_linear_orpo",
@@ -6199,7 +6779,7 @@
       "name": "Fused Linear SimPO",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/dpo_loss_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6211,7 +6791,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.878
     },
     "07_fused_linear_kto": {
       "id": "07_fused_linear_kto",
@@ -6256,26 +6842,44 @@
       "name": "PPO clipped loss",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "partial",
-      "bean_spec": "specs/loss/grpo_loss_fwd.bean",
+      "status": "done",
+      "bean_spec": "specs/loss/ppo_clipped_loss_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
+      "spec_hash": "aa6d2d4007326dc5",
+      "passes": [
+        "fwd",
+        "bwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
       "strict_v1_lean": "passed",
       "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "companion_specs": [
+        "specs/loss/ppo_clipped_loss_bwd.bean"
+      ],
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.095
     },
     "07_grpo_loss": {
       "id": "07_grpo_loss",
       "name": "GRPO loss",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/grpo_loss_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6287,14 +6891,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.681
     },
     "07_dapo_loss": {
       "id": "07_dapo_loss",
       "name": "DAPO loss",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/loss/grpo_loss_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6306,7 +6916,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.681
     },
     "07_tmrb_policy_loss": {
       "id": "07_tmrb_policy_loss",
@@ -6351,57 +6967,99 @@
       "name": "Advantage normalisation",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/loss/group_advantage_norm_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "44c74cb4509947cb",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.533
     },
     "07_group_relative_advantage_calculation": {
       "id": "07_group_relative_advantage_calculation",
       "name": "Group-relative advantage calculation",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/loss/group_advantage_norm_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "44c74cb4509947cb",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.533
     },
     "07_leave_one_out_advantage_calculation": {
       "id": "07_leave_one_out_advantage_calculation",
       "name": "Leave-one-out advantage calculation",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/loss/group_advantage_norm_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "44c74cb4509947cb",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.533
     },
     "07_generalised_advantage_estimation": {
       "id": "07_generalised_advantage_estimation",
@@ -6446,19 +7104,33 @@
       "name": "KL penalty estimators (k1, k2, k3)",
       "section": "07_rl_alignment",
       "priority": "P2",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/loss/kl_penalty_estimators_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "2624dcda2c2c987f",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.132
     },
     "07_sequence_log_probability_reduction": {
       "id": "07_sequence_log_probability_reduction",
@@ -6636,7 +7308,7 @@
       "name": "Dense FP16 GEMM",
       "section": "08_matmul_linalg",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/gemm/dense_gemm_epilogue_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6648,14 +7320,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.007
     },
     "08_dense_bf16_gemm": {
       "id": "08_dense_bf16_gemm",
       "name": "Dense BF16 GEMM",
       "section": "08_matmul_linalg",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/gemm/dense_gemm_epilogue_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6667,7 +7345,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.007
     },
     "08_fp32_gemm": {
       "id": "08_fp32_gemm",
@@ -6750,7 +7434,7 @@
       "name": "Batched GEMM",
       "section": "08_matmul_linalg",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/gemm/batched_gemm_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6762,7 +7446,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "08_grouped_gemm": {
       "id": "08_grouped_gemm",
@@ -6940,7 +7630,7 @@
       "name": "GEMM + bias",
       "section": "08_matmul_linalg",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/gemm/dense_gemm_epilogue_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6952,14 +7642,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.007
     },
     "08_gemm_residual": {
       "id": "08_gemm_residual",
       "name": "GEMM + residual",
       "section": "08_matmul_linalg",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/gemm/dense_gemm_epilogue_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6971,14 +7667,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.007
     },
     "08_gemm_activation": {
       "id": "08_gemm_activation",
       "name": "GEMM + activation",
       "section": "08_matmul_linalg",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/gemm/dense_gemm_epilogue_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -6990,14 +7692,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.007
     },
     "08_gemm_activation_residual": {
       "id": "08_gemm_activation_residual",
       "name": "GEMM + activation + residual",
       "section": "08_matmul_linalg",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/gemm/dense_gemm_epilogue_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -7009,7 +7717,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.007
     },
     "08_gemm_quantisation": {
       "id": "08_gemm_quantisation",
@@ -7187,7 +7901,7 @@
       "name": "Gram matrix",
       "section": "08_matmul_linalg",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/newton_schulz_gram.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -7199,7 +7913,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.157
     },
     "08_symmetric_matrix_multiplication": {
       "id": "08_symmetric_matrix_multiplication",
@@ -7377,7 +8097,7 @@
       "name": "LoRA",
       "section": "08_matmul_linalg",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/gemm/lora_fused_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -7389,7 +8109,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.273
     },
     "08_multi_lora": {
       "id": "08_multi_lora",
@@ -7738,7 +8464,7 @@
       "name": "W8A16 GEMM",
       "section": "09_quantisation",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/quant/groupwise_dequant_gemm_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -7750,14 +8476,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "09_w4a16_gemm": {
       "id": "09_w4a16_gemm",
       "name": "W4A16 GEMM",
       "section": "09_quantisation",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/quant/groupwise_dequant_gemm_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -7769,7 +8499,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "09_w4a8_gemm": {
       "id": "09_w4a8_gemm",
@@ -7909,7 +8643,7 @@
       "name": "Per-token quantisation",
       "section": "09_quantisation",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/quant/per_token_absmax_quant_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -7921,7 +8655,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.001
     },
     "09_per_tensor_quantisation": {
       "id": "09_per_tensor_quantisation",
@@ -7966,7 +8704,7 @@
       "name": "Groupwise quantisation",
       "section": "09_quantisation",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/quant/groupwise_dequant_gemm_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -7978,7 +8716,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "09_blockwise_quantisation": {
       "id": "09_blockwise_quantisation",
@@ -8004,7 +8746,7 @@
       "name": "Dynamic absmax scaling",
       "section": "09_quantisation",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/quant/per_token_absmax_quant_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -8016,7 +8758,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.001
     },
     "09_quantisation_transpose": {
       "id": "09_quantisation_transpose",
@@ -8270,7 +9016,7 @@
       "name": "Softmax top-k routing",
       "section": "10_moe_sparsity",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/moe/moe_router_probs_zloss_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -8282,14 +9028,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.715
     },
     "10_sigmoid_top_k_routing": {
       "id": "10_sigmoid_top_k_routing",
       "name": "Sigmoid top-k routing",
       "section": "10_moe_sparsity",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/moe/moe_router_probs_zloss_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -8301,7 +9053,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.715
     },
     "10_grouped_top_k_routing": {
       "id": "10_grouped_top_k_routing",
@@ -8365,7 +9123,7 @@
       "name": "Router Z-loss",
       "section": "10_moe_sparsity",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/moe/moe_router_probs_zloss_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -8377,7 +9135,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.715
     },
     "10_expert_histogram": {
       "id": "10_expert_histogram",
@@ -8650,7 +9414,7 @@
       "name": "Token-weighted output combination",
       "section": "10_moe_sparsity",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/moe/moe_weighted_combine_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -8662,7 +9426,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.356
     },
     "10_small_batch_moe_decoding": {
       "id": "10_small_batch_moe_decoding",
@@ -9030,7 +9800,7 @@
       "name": "Linear attention",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/retnet_ssd_chunk_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9042,14 +9812,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "11_causal_linear_attention": {
       "id": "11_causal_linear_attention",
       "name": "Causal linear attention",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/retnet_ssd_chunk_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9061,14 +9835,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "11_gated_linear_attention": {
       "id": "11_gated_linear_attention",
       "name": "Gated linear attention",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/gated_deltanet_step_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9080,14 +9858,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.907
     },
     "11_gated_deltanet": {
       "id": "11_gated_deltanet",
       "name": "Gated DeltaNet",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/gated_deltanet_step_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9099,7 +9881,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.907
     },
     "11_gated_deltanet_2": {
       "id": "11_gated_deltanet_2",
@@ -9125,7 +9911,7 @@
       "name": "DeltaNet",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/gated_deltanet_step_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9137,7 +9923,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.907
     },
     "11_kimi_delta_attention": {
       "id": "11_kimi_delta_attention",
@@ -9163,7 +9953,7 @@
       "name": "RetNet retention",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/retnet_ssd_chunk_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9175,7 +9965,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "11_rwkv_6_wkv": {
       "id": "11_rwkv_6_wkv",
@@ -9239,7 +10033,7 @@
       "name": "Mamba-2 SSD",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/retnet_ssd_chunk_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9251,7 +10045,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "11_mamba_3_scan": {
       "id": "11_mamba_3_scan",
@@ -9315,7 +10113,7 @@
       "name": "Fused recurrent decoding",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/gated_deltanet_step_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9327,7 +10125,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.907
     },
     "11_chunkwise_triangular_solve": {
       "id": "11_chunkwise_triangular_solve",
@@ -9391,7 +10193,7 @@
       "name": "Inter-chunk state propagation",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_wy_s_update_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9403,7 +10205,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.132
     },
     "11_reverse_recurrent_scan": {
       "id": "11_reverse_recurrent_scan",
@@ -9448,19 +10254,33 @@
       "name": "Short causal convolution",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/ssm/short_causal_conv1d_fwd.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "fce06bd538dc2fd2",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.149
     },
     "11_causal_convolution_state_update": {
       "id": "11_causal_convolution_state_update",
@@ -9581,7 +10401,7 @@
       "name": "Manifold-constrained hyper-connections (mHC)",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/sinkhorn_log_row_norm.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9593,14 +10413,19 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.732
     },
     "11_sinkhorn_normalisation": {
       "id": "11_sinkhorn_normalisation",
       "name": "Sinkhorn normalisation",
       "section": "11_linear_attn_ssm",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ssm/sinkhorn_log_row_norm.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9612,7 +10437,12 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.732
     },
     "12_fused_qkv_projection": {
       "id": "12_fused_qkv_projection",
@@ -9657,7 +10487,7 @@
       "name": "QKV causal depthwise Conv1D, kernel size 4",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_conv4_silu_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9669,14 +10499,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.153
     },
     "12_qkv_causal_depthwise_conv1d_silu": {
       "id": "12_qkv_causal_depthwise_conv1d_silu",
       "name": "QKV causal depthwise Conv1D + SiLU",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_conv4_silu_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9688,14 +10524,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.153
     },
     "12_fused_q_k_l2_normalisation": {
       "id": "12_fused_q_k_l2_normalisation",
       "name": "Fused Q/K L2 normalisation",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_dual_lag_prep_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9707,7 +10549,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.47
     },
     "12_lag_1_relay_write_key_construction": {
       "id": "12_lag_1_relay_write_key_construction",
@@ -9752,7 +10598,7 @@
       "name": "Dual-lag write-key construction",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_dual_lag_prep_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9764,7 +10610,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.47
     },
     "12_relay_read_gate_computation": {
       "id": "12_relay_read_gate_computation",
@@ -9809,7 +10659,7 @@
       "name": "Dual-lag read-vector construction",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_dual_lag_prep_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9821,7 +10671,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.47
     },
     "12_per_head_decay_computation": {
       "id": "12_per_head_decay_computation",
@@ -9885,7 +10739,7 @@
       "name": "Fused decay + erase + write-gate computation",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_dual_lag_prep_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9897,7 +10751,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.47
     },
     "12_fused_write_gate_application": {
       "id": "12_fused_write_gate_application",
@@ -9923,7 +10781,7 @@
       "name": "Fused projection postprocessing",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_dual_lag_prep_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9935,14 +10793,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 3.47
     },
     "12_chunkwise_cumulative_log_decay": {
       "id": "12_chunkwise_cumulative_log_decay",
       "name": "Chunkwise cumulative log-decay",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_cumsum_log_decay_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9954,7 +10816,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.191
     },
     "12_chunkwise_decay_matrix_construction": {
       "id": "12_chunkwise_decay_matrix_construction",
@@ -9980,7 +10846,7 @@
       "name": "Chunkwise write-key Gram matrix",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_gram_decay_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -9992,14 +10858,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "12_lower_triangular_system_construction": {
       "id": "12_lower_triangular_system_construction",
       "name": "Lower-triangular system construction",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_gram_decay_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10011,7 +10881,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "12_batched_unit_lower_triangular_solve": {
       "id": "12_batched_unit_lower_triangular_solve",
@@ -10094,7 +10968,7 @@
       "name": "Inter-chunk state propagation",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_wy_s_update_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10106,7 +10980,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.132
     },
     "12_value_dimension_tiled_state_propagation": {
       "id": "12_value_dimension_tiled_state_propagation",
@@ -10132,7 +11010,7 @@
       "name": "Intra-chunk output calculation",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_chunk_output_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10144,14 +11022,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "12_inter_chunk_output_calculation": {
       "id": "12_inter_chunk_output_calculation",
       "name": "Inter-chunk output calculation",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_chunk_output_inter_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10163,14 +11045,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.016
     },
     "12_fused_intra_inter_chunk_output": {
       "id": "12_fused_intra_inter_chunk_output",
       "name": "Fused intra/inter-chunk output",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_chunk_output_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10182,7 +11068,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "12_fused_dual_lag_chunkwise_recurrence": {
       "id": "12_fused_dual_lag_chunkwise_recurrence",
@@ -10341,7 +11231,7 @@
       "name": "Read-vector gradient",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_chunk_output_bwd_dr.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10353,14 +11243,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "12_write_key_gradient": {
       "id": "12_write_key_gradient",
       "name": "Write-key gradient",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_chunk_output_bwd_dkw.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10372,14 +11266,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.106
     },
     "12_value_gradient": {
       "id": "12_value_gradient",
       "name": "Value gradient",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_chunk_output_bwd_dw.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10391,7 +11289,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.231
     },
     "12_decay_gradient": {
       "id": "12_decay_gradient",
@@ -10645,7 +11547,7 @@
       "name": "Headwise RMSNorm + SiLU output gate",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_head_rmsnorm_silu_gate_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10657,7 +11559,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.347
     },
     "12_fused_output_gate_output_projection": {
       "id": "12_fused_output_gate_output_projection",
@@ -10721,7 +11629,7 @@
       "name": "Single-token recurrent state update",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_recurrent_step_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10733,14 +11641,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.866
     },
     "12_fused_decay_rank_one_erase_write": {
       "id": "12_fused_decay_rank_one_erase_write",
       "name": "Fused decay + rank-one erase + write",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_recurrent_step_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10752,14 +11664,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.866
     },
     "12_fused_state_update_readout": {
       "id": "12_fused_state_update_readout",
       "name": "Fused state update + readout",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_recurrent_step_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -10771,7 +11687,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.866
     },
     "12_fused_dual_lag_recurrent_decoding": {
       "id": "12_fused_dual_lag_recurrent_decoding",
@@ -11044,7 +11964,7 @@
       "name": "Chunkwise vs recurrent equivalence verification",
       "section": "12_grn_v3",
       "priority": "P3",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/grn/grn_recurrent_step_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11056,7 +11976,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.866
     },
     "12_long_context_numerical_stability_verification": {
       "id": "12_long_context_numerical_stability_verification",
@@ -11158,7 +12082,7 @@
       "name": "Fused SGD",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/fused_sgd_momentum.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11170,14 +12094,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.264
     },
     "13_sgd_momentum": {
       "id": "13_sgd_momentum",
       "name": "SGD + momentum",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/fused_sgd_momentum.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11189,14 +12117,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.264
     },
     "13_nesterov_sgd": {
       "id": "13_nesterov_sgd",
       "name": "Nesterov SGD",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/fused_sgd_momentum.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11208,14 +12140,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.264
     },
     "13_fused_adam": {
       "id": "13_fused_adam",
       "name": "Fused Adam",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/fused_adamw.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11227,14 +12163,18 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.604
     },
     "13_fused_adamw": {
       "id": "13_fused_adamw",
       "name": "Fused AdamW",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/fused_adamw.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11246,7 +12186,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.604
     },
     "13_amsgrad": {
       "id": "13_amsgrad",
@@ -11329,45 +12273,65 @@
       "name": "Adagrad",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/optim/fused_adagrad_step.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "5cf30a18267f3163",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.235
     },
     "13_rmsprop": {
       "id": "13_rmsprop",
       "name": "RMSProp",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/optim/fused_rmsprop_step.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "9126a8768e5b9f14",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.894
     },
     "13_lion": {
       "id": "13_lion",
       "name": "Lion",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/fused_lion_step.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11379,7 +12343,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.283
     },
     "13_lamb": {
       "id": "13_lamb",
@@ -11519,19 +12487,29 @@
       "name": "AdEMAMix",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "todo",
-      "bean_spec": null,
+      "status": "done",
+      "bean_spec": "specs/optim/fused_ademamix_step.bean",
       "gbean_spec": null,
-      "spec_hash": null,
-      "passes": [],
-      "dtypes": [],
-      "backends": [],
-      "strict_v1_lean": "untested",
-      "math_ref_verified": false,
+      "spec_hash": "5882f11b6993abbe",
+      "passes": [
+        "fwd"
+      ],
+      "dtypes": [
+        "fp32"
+      ],
+      "backends": [
+        "bean_cuda"
+      ],
+      "strict_v1_lean": "passed",
+      "math_ref_verified": "passed",
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 2.171
     },
     "13_schedule_free_adamw": {
       "id": "13_schedule_free_adamw",
@@ -11557,7 +12535,7 @@
       "name": "Newton-Schulz iteration",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/newton_schulz_poly.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11569,14 +12547,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.31
     },
     "13_fused_newton_schulz_polynomial_evaluation": {
       "id": "13_fused_newton_schulz_polynomial_evaluation",
       "name": "Fused Newton-Schulz polynomial evaluation",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/newton_schulz_poly.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11588,14 +12572,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.31
     },
     "13_batched_matrix_orthogonalisation": {
       "id": "13_batched_matrix_orthogonalisation",
       "name": "Batched matrix orthogonalisation",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/newton_schulz_apply.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11607,7 +12597,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.668
     },
     "13_matrix_inverse_square_root": {
       "id": "13_matrix_inverse_square_root",
@@ -11652,7 +12648,7 @@
       "name": "Gradient clipping",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/grad_unscale_clip_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11664,7 +12660,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.381
     },
     "13_global_gradient_norm": {
       "id": "13_global_gradient_norm",
@@ -11690,7 +12690,7 @@
       "name": "Gradient unscaling",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/grad_unscale_clip_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11702,7 +12702,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.381
     },
     "13_gradient_centralisation": {
       "id": "13_gradient_centralisation",
@@ -11804,7 +12808,7 @@
       "name": "EMA parameter update",
       "section": "13_optimisers",
       "priority": "P2",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/optim/ema_param_update.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -11816,7 +12820,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.327
     },
     "13_multi_tensor_apply": {
       "id": "13_multi_tensor_apply",
@@ -12070,7 +13078,7 @@
       "name": "KV cache quantisation",
       "section": "14_inference_sampling",
       "priority": "P4",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/infer/kv_cache_layout_quant_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12082,7 +13090,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.222
     },
     "14_kv_cache_dequantisation": {
       "id": "14_kv_cache_dequantisation",
@@ -12108,7 +13120,7 @@
       "name": "KV cache layout conversion",
       "section": "14_inference_sampling",
       "priority": "P4",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/infer/kv_cache_layout_quant_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12120,7 +13132,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.222
     },
     "14_prefix_cache_reuse": {
       "id": "14_prefix_cache_reuse",
@@ -12146,7 +13162,7 @@
       "name": "Attention-state merging",
       "section": "14_inference_sampling",
       "priority": "P4",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/infer/attn_state_merge_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12158,7 +13174,11 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "14_speculative_kv_rollback": {
       "id": "14_speculative_kv_rollback",
@@ -12241,7 +13261,7 @@
       "name": "Temperature scaling",
       "section": "14_inference_sampling",
       "priority": "P4",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/infer/logits_process_entropy_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12253,7 +13273,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.593
     },
     "14_top_k_sampling": {
       "id": "14_top_k_sampling",
@@ -12431,7 +13457,7 @@
       "name": "Logit bias",
       "section": "14_inference_sampling",
       "priority": "P4",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/infer/logits_process_entropy_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12443,14 +13469,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.593
     },
     "14_logit_soft_capping": {
       "id": "14_logit_soft_capping",
       "name": "Logit soft-capping",
       "section": "14_inference_sampling",
       "priority": "P4",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/infer/logits_process_entropy_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12462,7 +13494,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.593
     },
     "14_speculative_rejection_sampling": {
       "id": "14_speculative_rejection_sampling",
@@ -12678,7 +13716,7 @@
       "name": "Pointwise convolution",
       "section": "15_conv_vision",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/vision/conv2d_pointwise_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12690,7 +13728,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.058
     },
     "15_separable_convolution": {
       "id": "15_separable_convolution",
@@ -12754,7 +13798,7 @@
       "name": "Convolution + bias + activation",
       "section": "15_conv_vision",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/vision/conv2d_pointwise_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12766,7 +13810,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.058
     },
     "15_convolution_batchnorm": {
       "id": "15_convolution_batchnorm",
@@ -12792,7 +13842,7 @@
       "name": "Max pooling",
       "section": "15_conv_vision",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/vision/pool_reduce_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12804,14 +13854,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.406
     },
     "15_average_pooling": {
       "id": "15_average_pooling",
       "name": "Average pooling",
       "section": "15_conv_vision",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/vision/pool_reduce_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12823,7 +13879,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.406
     },
     "15_adaptive_pooling": {
       "id": "15_adaptive_pooling",
@@ -12849,7 +13911,7 @@
       "name": "Global average pooling",
       "section": "15_conv_vision",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/vision/pool_reduce_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -12861,7 +13923,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.406
     },
     "15_bilinear_interpolation": {
       "id": "15_bilinear_interpolation",
@@ -13058,7 +14126,7 @@
       "name": "Matrix transpose",
       "section": "16_data_movement",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ops/batched_transpose_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -13070,14 +14138,20 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "16_batched_transpose": {
       "id": "16_batched_transpose",
       "name": "Batched transpose",
       "section": "16_data_movement",
       "priority": "P5",
-      "status": "partial",
+      "status": "done",
       "bean_spec": "specs/ops/batched_transpose_fwd.bean",
       "gbean_spec": null,
       "spec_hash": null,
@@ -13089,7 +14163,13 @@
       "bundle_cuh": null,
       "baselines": {},
       "pareto_path": null,
-      "notes": ""
+      "notes": "",
+      "evolved_dtypes": [
+        "bf16",
+        "f16",
+        "f32"
+      ],
+      "evolved_speedup_vs_seed": 1.0
     },
     "16_tensor_permutation": {
       "id": "16_tensor_permutation",

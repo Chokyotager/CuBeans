@@ -1,0 +1,21 @@
+// PPO Clipped Surrogate Policy Loss Backward:
+// Active (unclipped) when surr1 <= surr2 (i.e. (adv >= 0 && ratio <= hi) || (adv < 0 && ratio >= lo)).
+bean ppo_clipped_loss_bwd(
+    LogP: f32[N],
+    OldLogP: f32[N],
+    Adv: f32[N],
+    dLoss: f32[N],
+    eps_clip: f32
+) -> (dLogP: f32[N]) {
+  par i in 0..N {
+    let ratio = exp(LogP[i] - OldLogP[i])
+    let adv = Adv[i]
+    let lo = 1.0 - eps_clip
+    let hi = 1.0 + eps_clip
+    let r_clip = min(max(ratio, lo), hi)
+    let surr1 = ratio * adv
+    let surr2 = r_clip * adv
+    let unclipped = surr1 <= surr2
+    dLogP[i] := mask(unclipped, -dLoss[i] * ratio * adv, 0.0)
+  }
+}

@@ -1,0 +1,494 @@
+{
+  "out_prefix": "wave2_p5_batched_gemm_fwd_f16",
+  "spec_path": "specs/gemm/batched_gemm_fwd.bean",
+  "spec_hash": "76eb54d8a380f1cf",
+  "dtype": "f16",
+  "mode_consts": {},
+  "schema_dim": 6,
+  "total_space": 810,
+  "budget": 8192,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 17.225,
+  "tier1_evals": 810,
+  "evals_per_sec": 47.03,
+  "gpu_duty_pct": 99.5,
+  "dims": {
+    "aligned": {
+      "B": 4,
+      "M": 32,
+      "K": 64,
+      "N": 32
+    },
+    "irregular": {
+      "B": 3,
+      "M": 37,
+      "K": 71,
+      "N": 41
+    },
+    "unseen": {
+      "B": 5,
+      "M": 48,
+      "K": 96,
+      "N": 64
+    },
+    "bench_shapes": [
+      {
+        "B": 8,
+        "M": 128,
+        "K": 256,
+        "N": 256
+      },
+      {
+        "B": 16,
+        "M": 256,
+        "K": 512,
+        "N": 512
+      },
+      {
+        "B": 32,
+        "M": 256,
+        "K": 512,
+        "N": 512
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      1,
+      1,
+      1,
+      1,
+      4,
+      2
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.14569459855556488,
+    "shape_ms": [
+      0.02662,
+      0.24554,
+      0.47309
+    ],
+    "regs": 56,
+    "spill_bytes": 0,
+    "smem_bytes": 4096,
+    "max_err_aligned": 0.00048828125,
+    "max_err_irregular": 0.00048828125,
+    "max_err_unseen": 0.00048828125,
+    "compile_ms": 3.0571320094168186,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p1.tile_m": 16,
+      "p2.tile_n": 16,
+      "c0.mma_mode": "tc_mma",
+      "c0.tile_k": 32,
+      "c0.swz_B": 5,
+      "c0.unroll": 4
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      1,
+      1,
+      1,
+      1,
+      4,
+      2
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.14569459855556488,
+    "shape_ms": [
+      0.02662,
+      0.24554,
+      0.47309
+    ],
+    "regs": 56,
+    "spill_bytes": 0,
+    "smem_bytes": 4096,
+    "max_err_aligned": 0.00048828125,
+    "max_err_irregular": 0.00048828125,
+    "max_err_unseen": 0.00048828125,
+    "compile_ms": 3.0571320094168186,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p1.tile_m": 16,
+      "p2.tile_n": 16,
+      "c0.mma_mode": "tc_mma",
+      "c0.tile_k": 32,
+      "c0.swz_B": 5,
+      "c0.unroll": 4
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      1,
+      1,
+      1,
+      1,
+      4,
+      2
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.14569459855556488,
+    "shape_ms": [
+      0.02662,
+      0.24554,
+      0.47309
+    ],
+    "regs": 56,
+    "spill_bytes": 0,
+    "smem_bytes": 4096,
+    "max_err_aligned": 0.00048828125,
+    "max_err_irregular": 0.00048828125,
+    "max_err_unseen": 0.00048828125,
+    "compile_ms": 3.0571320094168186,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p1.tile_m": 16,
+      "p2.tile_n": 16,
+      "c0.mma_mode": "tc_mma",
+      "c0.tile_k": 32,
+      "c0.swz_B": 5,
+      "c0.unroll": 4
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "B": 8,
+        "M": 128,
+        "K": 256,
+        "N": 256
+      },
+      "best_ms": 0.02662,
+      "q_vec": [
+        1,
+        1,
+        1,
+        1,
+        4,
+        2
+      ],
+      "schedule_dict": {
+        "p1.tile_m": 16,
+        "p2.tile_n": 16,
+        "c0.mma_mode": "tc_mma",
+        "c0.tile_k": 32,
+        "c0.swz_B": 5,
+        "c0.unroll": 4
+      },
+      "geomean_ms": 0.14569
+    },
+    {
+      "shape": {
+        "B": 16,
+        "M": 256,
+        "K": 512,
+        "N": 512
+      },
+      "best_ms": 0.24554,
+      "q_vec": [
+        1,
+        1,
+        1,
+        1,
+        4,
+        2
+      ],
+      "schedule_dict": {
+        "p1.tile_m": 16,
+        "p2.tile_n": 16,
+        "c0.mma_mode": "tc_mma",
+        "c0.tile_k": 32,
+        "c0.swz_B": 5,
+        "c0.unroll": 4
+      },
+      "geomean_ms": 0.14569
+    },
+    {
+      "shape": {
+        "B": 32,
+        "M": 256,
+        "K": 512,
+        "N": 512
+      },
+      "best_ms": 0.47309,
+      "q_vec": [
+        1,
+        1,
+        1,
+        1,
+        4,
+        2
+      ],
+      "schedule_dict": {
+        "p1.tile_m": 16,
+        "p2.tile_n": 16,
+        "c0.mma_mode": "tc_mma",
+        "c0.tile_k": 32,
+        "c0.swz_B": 5,
+        "c0.unroll": 4
+      },
+      "geomean_ms": 0.14569
+    }
+  ],
+  "speedup_vs_seed": 1.0,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        1,
+        1,
+        1,
+        1,
+        4,
+        2
+      ],
+      "source": "seed",
+      "passed": true,
+      "cand_ms": 0.14569459855556488,
+      "shape_ms": [
+        0.02662,
+        0.24554,
+        0.47309
+      ],
+      "regs": 56,
+      "spill_bytes": 0,
+      "smem_bytes": 4096,
+      "max_err_aligned": 0.00048828125,
+      "max_err_irregular": 0.00048828125,
+      "max_err_unseen": 0.00048828125,
+      "compile_ms": 3.0571320094168186,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p1.tile_m": 16,
+        "p2.tile_n": 16,
+        "c0.mma_mode": "tc_mma",
+        "c0.tile_k": 32,
+        "c0.swz_B": 5,
+        "c0.unroll": 4
+      }
+    },
+    {
+      "q_vec": [
+        2,
+        2,
+        1,
+        0,
+        0,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.15780772268772125,
+      "shape_ms": [
+        0.0297,
+        0.26214,
+        0.50483
+      ],
+      "regs": 56,
+      "spill_bytes": 0,
+      "smem_bytes": 2048,
+      "max_err_aligned": 0.00048828125,
+      "max_err_irregular": 0.00048828125,
+      "max_err_unseen": Infinity,
+      "compile_ms": 1.0184859856963158,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p1.tile_m": 32,
+        "p2.tile_n": 32,
+        "c0.mma_mode": "tc_mma",
+        "c0.tile_k": 16,
+        "c0.swz_B": 0,
+        "c0.unroll": 1
+      }
+    },
+    {
+      "q_vec": [
+        1,
+        0,
+        0,
+        2,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.3358505368232727,
+      "shape_ms": [
+        0.04685,
+        0.62874,
+        1.28611
+      ],
+      "regs": 64,
+      "spill_bytes": 0,
+      "smem_bytes": 6144,
+      "max_err_aligned": 1.1920928955078125e-07,
+      "max_err_irregular": 6.103515625e-05,
+      "max_err_unseen": Infinity,
+      "compile_ms": 0.9620269993320107,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p1.tile_m": 16,
+        "p2.tile_n": 8,
+        "c0.mma_mode": "fma",
+        "c0.tile_k": 64,
+        "c0.swz_B": 2,
+        "c0.unroll": 1
+      }
+    },
+    {
+      "q_vec": [
+        0,
+        0,
+        0,
+        2,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.3744664490222931,
+      "shape_ms": [
+        0.05101,
+        0.6953,
+        1.48058
+      ],
+      "regs": 64,
+      "spill_bytes": 0,
+      "smem_bytes": 4096,
+      "max_err_aligned": 1.1920928955078125e-07,
+      "max_err_irregular": 6.103515625e-05,
+      "max_err_unseen": Infinity,
+      "compile_ms": 0.7088080164976418,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p1.tile_m": 8,
+        "p2.tile_n": 8,
+        "c0.mma_mode": "fma",
+        "c0.tile_k": 64,
+        "c0.swz_B": 2,
+        "c0.unroll": 1
+      }
+    },
+    {
+      "q_vec": [
+        0,
+        0,
+        0,
+        1,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.38312289118766785,
+      "shape_ms": [
+        0.05757,
+        0.70042,
+        1.39469
+      ],
+      "regs": 80,
+      "spill_bytes": 0,
+      "smem_bytes": 2048,
+      "max_err_aligned": 1.1920928955078125e-07,
+      "max_err_irregular": 6.103515625e-05,
+      "max_err_unseen": Infinity,
+      "compile_ms": 0.4975079791620374,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p1.tile_m": 8,
+        "p2.tile_n": 8,
+        "c0.mma_mode": "fma",
+        "c0.tile_k": 32,
+        "c0.swz_B": 2,
+        "c0.unroll": 1
+      }
+    },
+    {
+      "q_vec": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.48354843258857727,
+      "shape_ms": [
+        0.07782,
+        0.8704,
+        1.66912
+      ],
+      "regs": 64,
+      "spill_bytes": 0,
+      "smem_bytes": 1536,
+      "max_err_aligned": 1.1920928955078125e-07,
+      "max_err_irregular": 6.103515625e-05,
+      "max_err_unseen": Infinity,
+      "compile_ms": 0.836758001241833,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p1.tile_m": 16,
+        "p2.tile_n": 8,
+        "c0.mma_mode": "fma",
+        "c0.tile_k": 16,
+        "c0.swz_B": 2,
+        "c0.unroll": 1
+      }
+    },
+    {
+      "q_vec": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.535111129283905,
+      "shape_ms": [
+        0.08499,
+        0.96154,
+        1.87494
+      ],
+      "regs": 64,
+      "spill_bytes": 0,
+      "smem_bytes": 1024,
+      "max_err_aligned": 1.1920928955078125e-07,
+      "max_err_irregular": 6.103515625e-05,
+      "max_err_unseen": Infinity,
+      "compile_ms": 0.5005290149711072,
+      "strict_v1_ok": null,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p1.tile_m": 8,
+        "p2.tile_n": 8,
+        "c0.mma_mode": "fma",
+        "c0.tile_k": 16,
+        "c0.swz_B": 2,
+        "c0.unroll": 1
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/wave2_p5_batched_gemm_fwd_f16_best.cu",
+    "gbean": "checkpoints/wave2_p5_batched_gemm_fwd_f16_best.gbean"
+  }
+}

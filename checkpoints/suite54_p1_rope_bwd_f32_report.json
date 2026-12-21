@@ -1,0 +1,219 @@
+{
+  "out_prefix": "suite54_p1_rope_bwd_f32",
+  "spec_path": "specs/pos/rope_bwd.bean",
+  "spec_hash": "7cafbfd76ab5aa1c",
+  "dtype": "f32",
+  "mode_consts": {},
+  "schema_dim": 2,
+  "total_space": 12,
+  "budget": 8192,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 0.327,
+  "tier1_evals": 12,
+  "evals_per_sec": 36.67,
+  "gpu_duty_pct": 95.4,
+  "dims": {
+    "aligned": {
+      "BH": 4,
+      "T": 32,
+      "Dh": 32
+    },
+    "irregular": {
+      "BH": 5,
+      "T": 29,
+      "Dh": 37
+    },
+    "unseen": {
+      "BH": 3,
+      "T": 41,
+      "Dh": 48
+    },
+    "bench_shapes": [
+      {
+        "BH": 16,
+        "T": 512,
+        "Dh": 64
+      },
+      {
+        "BH": 32,
+        "T": 1024,
+        "Dh": 64
+      },
+      {
+        "BH": 64,
+        "T": 2048,
+        "Dh": 64
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.0570639967918396,
+    "shape_ms": [
+      0.01638,
+      0.05325,
+      0.21299
+    ],
+    "regs": 39,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 4.76837158203125e-07,
+    "max_err_irregular": 9.5367431640625e-07,
+    "max_err_unseen": Infinity,
+    "compile_ms": 0.5552429938688874,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p2.unroll": 2
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      0,
+      1
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.05575985088944435,
+    "shape_ms": [
+      0.01536,
+      0.05325,
+      0.21197
+    ],
+    "regs": 39,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 4.76837158203125e-07,
+    "max_err_irregular": 9.5367431640625e-07,
+    "max_err_unseen": 4.76837158203125e-07,
+    "compile_ms": 0.38397498428821564,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p2.unroll": 2
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      0,
+      1
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.05575985088944435,
+    "shape_ms": [
+      0.01536,
+      0.05325,
+      0.21197
+    ],
+    "regs": 39,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 4.76837158203125e-07,
+    "max_err_irregular": 9.5367431640625e-07,
+    "max_err_unseen": 4.76837158203125e-07,
+    "compile_ms": 0.38397498428821564,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p2.unroll": 2
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "BH": 16,
+        "T": 512,
+        "Dh": 64
+      },
+      "best_ms": 0.01536,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p2.unroll": 1
+      },
+      "geomean_ms": 0.05586
+    },
+    {
+      "shape": {
+        "BH": 32,
+        "T": 1024,
+        "Dh": 64
+      },
+      "best_ms": 0.05325,
+      "q_vec": [
+        2,
+        1
+      ],
+      "schedule_dict": {
+        "p0.block_size": 256,
+        "p2.unroll": 2
+      },
+      "geomean_ms": 0.05706
+    },
+    {
+      "shape": {
+        "BH": 64,
+        "T": 2048,
+        "Dh": 64
+      },
+      "best_ms": 0.21197,
+      "q_vec": [
+        0,
+        1
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p2.unroll": 2
+      },
+      "geomean_ms": 0.05576
+    }
+  ],
+  "speedup_vs_seed": 1.0234,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        0,
+        1
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.05575985088944435,
+      "shape_ms": [
+        0.01536,
+        0.05325,
+        0.21197
+      ],
+      "regs": 39,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 4.76837158203125e-07,
+      "max_err_irregular": 9.5367431640625e-07,
+      "max_err_unseen": 4.76837158203125e-07,
+      "compile_ms": 0.38397498428821564,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p2.unroll": 2
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/suite54_p1_rope_bwd_f32_best.cu",
+    "gbean": "checkpoints/suite54_p1_rope_bwd_f32_best.gbean"
+  }
+}

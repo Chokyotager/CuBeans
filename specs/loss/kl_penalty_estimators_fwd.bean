@@ -1,0 +1,20 @@
+// Schulman KL Penalty Estimators (k1, k2, k3) for RLHF / GRPO / PPO:
+// log_r = RefLogP[i] - LogP[i]
+//   k1 = -log_r   (unbiased, high variance)
+//   k2 = 0.5 * log_r * log_r   (low variance, non-negative)
+//   k3 = exp(log_r) - 1 - log_r   (unbiased & non-negative)
+bean kl_penalty_estimators_fwd(
+    LogP: f32[N],
+    RefLogP: f32[N],
+    beta: f32,
+    mode: i32
+) -> (KlPen: f32[N]) {
+  par i in 0..N {
+    let lr = RefLogP[i] - LogP[i]
+    let k1 = -lr
+    let k2 = 0.5 * lr * lr
+    let k3 = exp(lr) - 1.0 - lr
+    let raw = mask(mode == 0, k1, mask(mode == 1, k2, k3))
+    KlPen[i] := beta * raw
+  }
+}

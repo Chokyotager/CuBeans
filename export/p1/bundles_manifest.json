@@ -11,6 +11,12 @@
     "all_strict_verified": true,
     "spec_hash": "9adfbea164a59400"
   },
+  "p1_rmsnorm_bwd": {
+    "error": "Fail-closed strict bundle export: variant 'bf16_evolved' is not strict_v1 verified (Lean 4 verification failed (exit 1):\n/tmp/bean_strict_14g94ewq.lean:24:2: error: Tactic `decide` proved that the proposition\n  validateEndToEndML certSrc certKIR certTgt certFP certHW = true\nis false\n'BeanCert.strict_ml_correct' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound])"
+  },
+  "p1_rmsnorm_bwd_saved": {
+    "error": "Fail-closed strict bundle export: variant 'bf16_evolved' is not strict_v1 verified (Lean 4 verification failed (exit 1):\n/tmp/bean_strict_no8rmthm.lean:24:2: error: Tactic `decide` proved that the proposition\n  validateEndToEndML certSrc certKIR certTgt certFP certHW = true\nis false\n'BeanCert.strict_ml_correct' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound])"
+  },
   "p1_residual_rmsnorm_fwd": {
     "cuh": "/data/c/CuBeans/export/p1/p1_residual_rmsnorm_fwd.cuh",
     "py": "/data/c/CuBeans/export/p1/residual_rmsnorm_fwd_torch_bundle.py",
@@ -46,6 +52,12 @@
     "variants": 3,
     "all_strict_verified": true,
     "spec_hash": "95260e12f9022769"
+  },
+  "p1_layernorm_bwd": {
+    "error": "Fail-closed strict bundle export: variant 'bf16_evolved' is not strict_v1 verified (Lean 4 verification failed (exit 1):\n/tmp/bean_strict_bn0hbbdt.lean:24:2: error: Tactic `decide` proved that the proposition\n  validateEndToEndML certSrc certKIR certTgt certFP certHW = true\nis false\n'BeanCert.strict_ml_correct' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound])"
+  },
+  "p1_layernorm_bwd_saved": {
+    "error": "Fail-closed strict bundle export: variant 'bf16_evolved' is not strict_v1 verified (Lean 4 verification failed (exit 1):\n/tmp/bean_strict_smhxp4zy.lean:24:2: error: Tactic `decide` proved that the proposition\n  validateEndToEndML certSrc certKIR certTgt certFP certHW = true\nis false\n'BeanCert.strict_ml_correct' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound])"
   },
   "p1_residual_layernorm_fwd": {
     "cuh": "/data/c/CuBeans/export/p1/p1_residual_layernorm_fwd.cuh",
@@ -151,7 +163,7 @@
       "f16",
       "f32"
     ],
-    "variants": 6,
+    "variants": 3,
     "all_strict_verified": true,
     "spec_hash": "f18fdd09227bd38c"
   },
@@ -163,7 +175,7 @@
       "f16",
       "f32"
     ],
-    "variants": 6,
+    "variants": 3,
     "all_strict_verified": true,
     "spec_hash": "1bcebe01b9ea0065"
   },
@@ -175,7 +187,7 @@
       "f16",
       "f32"
     ],
-    "variants": 6,
+    "variants": 3,
     "all_strict_verified": true,
     "spec_hash": "09ba2518dd7d9053"
   },
@@ -187,7 +199,7 @@
       "f16",
       "f32"
     ],
-    "variants": 6,
+    "variants": 3,
     "all_strict_verified": true,
     "spec_hash": "152286de80e00c98"
   }

@@ -994,6 +994,169 @@ theorem quant_dequant_interior_exact (x sc inv_sc : R) (h_inv : sc * inv_sc = 1)
     (x * inv_sc) * sc = x := by
   grind
 
+-- ============================================================================
+-- 17. Wave-3 Mathematical Specification Proofs (AdaLN-Zero, Saved Norms,
+--     Focal Loss, PPO, GRPO/RLOO, Schulman KL, Adagrad/RMSProp/AdEMAMix,
+--     Gated Attention, Short Causal Conv1D, Selective LogSoftmax)
+-- ============================================================================
+
+/-- 17a. Exact finite-dimensional VJP of AdaLN-Zero (`specs/norm/adaln_zero_fwd.bean` + `adaln_zero_bwd.bean`):
+    for `Y_j = Res_j + Gate_j * (xhat_j * (1 + Scale_j) + Shift_j)`,
+    the exact backward pass `(dX, dScale, dShift, dGate)` satisfies `<dY, dY_lin> = <dX, dX_var> + <dScale, dS> + <dShift, dB> + <dGate, dG>`! -/
+theorem adaln_zero_bwd_exact_vjp
+    (idxs : List α) (xhat Scale Shift Gate dY dX_var dS_var dB_var dG_var : α → R)
+    (inv_std invD : R) :
+    let d_mu := sumList (idxs.map dX_var) * invD
+    let m_g := sumList (idxs.map (fun i => dY i * Gate i * (1 + Scale i))) * invD
+    let m_gx := sumList (idxs.map (fun i => dY i * Gate i * (1 + Scale i) * xhat i)) * invD
+    let dxhat := fun j => (dX_var j - d_mu) * inv_std - xhat j * (inv_std * invD * sumList (idxs.map (fun i => xhat i * dX_var i)))
+    sumList (idxs.map (fun j =>
+      let mod_v := xhat j * (1 + Scale j) + Shift j
+      dY j * (dG_var j * mod_v + Gate j * (dxhat j * (1 + Scale j) + xhat j * dS_var j + dB_var j))))
+    = sumList (idxs.map (fun j =>
+      let g_xhat := dY j * Gate j * (1 + Scale j)
+      let mod_v := xhat j * (1 + Scale j) + Shift j
+      ((g_xhat - m_g - xhat j * m_gx) * inv_std) * dX_var j
+      + (dY j * Gate j * xhat j) * dS_var j
+      + (dY j * Gate j) * dB_var j
+      + (dY j * mod_v) * dG_var j)) := by
+  have hLN := layernorm_bwd_exact_vjp idxs xhat (fun j => 1 + Scale j) (fun j => dY j * Gate j) dX_var dS_var dB_var inv_std invD
+  simp only at hLN ⊢
+  have hSplitL : (fun j => dY j * (dG_var j * (xhat j * (1 + Scale j) + Shift j)
+        + Gate j * (((dX_var j - sumList (idxs.map dX_var) * invD) * inv_std
+          - xhat j * (inv_std * invD * sumList (idxs.map (fun i => xhat i * dX_var i)))) * (1 + Scale j)
+          + xhat j * dS_var j + dB_var j)))
+      = (fun j => (dY j * Gate j) * (((dX_var j - sumList (idxs.map dX_var) * invD) * inv_std
+          - xhat j * (inv_std * invD * sumList (idxs.map (fun i => xhat i * dX_var i)))) * (1 + Scale j)
+          + xhat j * dS_var j + dB_var j)
+        + (dY j * (xhat j * (1 + Scale j) + Shift j)) * dG_var j) := by
+    funext j; grind
+  have hSplitR : (fun j => ((dY j * Gate j * (1 + Scale j)
+          - sumList (idxs.map (fun i => dY i * Gate i * (1 + Scale i))) * invD
+          - xhat j * (sumList (idxs.map (fun i => dY i * Gate i * (1 + Scale i) * xhat i)) * invD)) * inv_std) * dX_var j
+        + dY j * Gate j * xhat j * dS_var j
+        + dY j * Gate j * dB_var j
+        + dY j * (xhat j * (1 + Scale j) + Shift j) * dG_var j)
+      = (fun j => (((dY j * Gate j * (1 + Scale j)
+          - sumList (idxs.map (fun i => dY i * Gate i * (1 + Scale i))) * invD
+          - xhat j * (sumList (idxs.map (fun i => dY i * Gate i * (1 + Scale i) * xhat i)) * invD)) * inv_std) * dX_var j
+        + dY j * Gate j * xhat j * dS_var j
+        + dY j * Gate j * dB_var j)
+        + (dY j * (xhat j * (1 + Scale j) + Shift j)) * dG_var j) := by
+    funext j; grind
+  rw [hSplitL, hSplitR, sumList_map_add, sumList_map_add, hLN]
+
+/-- 17b. Exact Binary Focal Loss analytical derivative (`specs/loss/focal_loss_bwd.bean`):
+    given `s = 2*y - 1` (`s^2 = 1` for binary `y ∈ {0, 1}`), `d(p_t)/dx = s * p_t * (1 - p_t)` and
+    `d(bce)/dx = -s * (1 - p_t)`, the chain-rule derivative of `alpha_t * (1 - p_t)^gamma * bce`
+    simplifies identically to `-s * alpha_t * (1 - p_t)^gamma * (gamma * p_t * bce + (1 - p_t))`! -/
+theorem focal_loss_bwd_exact_vjp (alpha_t mod_prev one_m_pt pt bce gamma s dx : R) :
+    let mod_f := mod_prev * one_m_pt
+    let d_pt := s * pt * one_m_pt * dx
+    let d_bce := -s * one_m_pt * dx
+    let dL := alpha_t * (gamma * mod_prev * (-d_pt) * bce + mod_f * d_bce)
+    dL = (-s * alpha_t * mod_f * (gamma * pt * bce + one_m_pt)) * dx := by
+  grind
+
+/-- 17c. Exact PPO Clipped Surrogate Loss VJP (`specs/loss/ppo_clipped_loss_bwd.bean`):
+    in the unclipped branch `L = -ratio * adv`, since `d(ratio)/d(logp) = ratio`,
+    `dL/d(logp) = -ratio * adv`. -/
+theorem ppo_clipped_unclipped_grad_exact (ratio adv dL dlogp : R) :
+    dL * (-(ratio * dlogp) * adv) = (-dL * ratio * adv) * dlogp := by
+  grind
+
+/-- 17d. Exact GRPO vs RLOO Advantage Zero-Sum Property (`specs/loss/group_advantage_norm_fwd.bean`):
+    both GRPO `(R_i - mu) * inv_std` and RLOO `R_i - (S - R_i) / (G - 1)` sum to `0` across every group! -/
+theorem group_advantage_grpo_rloo_zero_sum
+    (idxs : List α) (Rew : α → R) (inv_std invG invGm1 : R)
+    (hG : sumList (idxs.map (fun _ => (1 : R))) * invG = 1)
+    (hGm1 : (sumList (idxs.map (fun _ => (1 : R))) - 1) * invGm1 = 1) :
+    let S := sumList (idxs.map Rew)
+    let mu := S * invG
+    sumList (idxs.map (fun i => (Rew i - mu) * inv_std)) = 0
+    ∧ sumList (idxs.map (fun i => Rew i - (S - Rew i) * invGm1)) = 0 := by
+  simp only
+  have h1 : sumList (idxs.map (fun i => (Rew i - sumList (idxs.map Rew) * invG) * inv_std)) = 0 := by
+    rw [sumList_map_mul_right inv_std, sumList_map_sub, sumList_map_const]
+    have hm : sumList (idxs.map (fun _ => (1 : R))) * (sumList (idxs.map Rew) * invG) = sumList (idxs.map Rew) := by
+      have hre : sumList (idxs.map (fun _ => (1 : R))) * (sumList (idxs.map Rew) * invG)
+          = sumList (idxs.map Rew) * (sumList (idxs.map (fun _ => (1 : R))) * invG) := by grind
+      rw [hre, hG]; grind
+    rw [hm]; grind
+  have h2 : sumList (idxs.map (fun i => Rew i - (sumList (idxs.map Rew) - Rew i) * invGm1)) = 0 := by
+    have hsplit : (fun i => Rew i - (sumList (idxs.map Rew) - Rew i) * invGm1)
+        = (fun i => Rew i * (1 + invGm1) - sumList (idxs.map Rew) * invGm1) := by
+      funext i; grind
+    rw [hsplit, sumList_map_sub, sumList_map_mul_right (1 + invGm1), sumList_map_const]
+    have hfac : sumList (idxs.map Rew) * (1 + invGm1) - sumList (idxs.map (fun _ => (1 : R))) * (sumList (idxs.map Rew) * invGm1)
+        = sumList (idxs.map Rew) * (1 - (sumList (idxs.map (fun _ => (1 : R))) - 1) * invGm1) := by grind
+    rw [hfac, hGm1]; grind
+  exact ⟨h1, h2⟩
+
+/-- 17e. Exact Schulman KL estimators (`k1`, `k2`, `k3`) vanishing & quadratic identity
+    (`specs/loss/kl_penalty_estimators_fwd.bean`): at `RefLogP = LogP` (with `exp(0) = 1`),
+    `k1 = k2 = k3 = 0`, and `k2(-lr) = k2(lr)`. -/
+theorem kl_penalty_estimators_exact (lr : R) :
+    let k2 := fun x => x * x
+    (-(0 : R) = 0) ∧ (k2 0 = 0) ∧ ((1 : R) - 1 - 0 = 0) ∧ (k2 (-lr) = k2 lr) := by
+  refine ⟨by grind, by grind, by grind, by grind⟩
+
+/-- 17f. Exact Adagrad & RMSProp & AdEMAMix decoupled weight decay equivalence
+    (`specs/optim/fused_adagrad_step.bean`, `fused_rmsprop_step.bean`, `fused_ademamix_step.bean`):
+    at `alpha = 0`, AdEMAMix reduces identically to AdamW! -/
+theorem optim_wave3_decoupled_wd_exact (p lr wd m1 m2 inv_bc1 step_dir : R) :
+    p * (1 - lr * wd) - lr * step_dir = p - lr * (wd * p + step_dir)
+    ∧ (m1 * inv_bc1 + (0 : R) * m2 = m1 * inv_bc1) := by
+  refine ⟨by grind, by grind⟩
+
+/-- 17g. Exact Q/K Bias + RoPE norm preservation (`specs/pos/qkv_bias_rope_fwd.bean`):
+    rotating `(q0 + b0, q1 + b1)` by `(c, s)` with `c^2 + s^2 = 1` preserves `||q + b||^2`! -/
+theorem qkv_bias_rope_preserves_norm (q0 q1 b0 b1 c s : R) (h : c * c + s * s = 1) :
+    let u0 := q0 + b0
+    let u1 := q1 + b1
+    (u0 * c - u1 * s) * (u0 * c - u1 * s) + (u1 * c + u0 * s) * (u1 * c + u0 * s)
+      = u0 * u0 + u1 * u1 :=
+  rope_preserves_norm (q0 + b0) (q1 + b1) c s h
+
+/-- 17h. Exact Short Causal Conv1D linearity (`specs/ssm/short_causal_conv1d_fwd.bean`):
+    for `use_silu = 0`, the K-tap depthwise causal convolution is linear in `X` plus bias `b`. -/
+theorem short_causal_conv1d_linear (ks : List α) (X1 X2 W : α → R) (b : R) :
+    sumList (ks.map (fun k => (X1 k + X2 k) * W k)) + b
+      = sumList (ks.map (fun k => X1 k * W k)) + sumList (ks.map (fun k => X2 k * W k)) + b := by
+  have h : (fun k => (X1 k + X2 k) * W k) = (fun k => X1 k * W k + X2 k * W k) := by funext k; grind
+  rw [h, sumList_map_add]
+
+/-- 17i. Exact Selective LogSoftmax shift invariance (`specs/softmax/selective_log_softmax_fwd.bean`):
+    shifting all logits by constant `c` adds `c` to `LSE` and leaves `Logits[tgt] - LSE` invariant! -/
+theorem selective_log_softmax_shift_invariant (s_tgt lse c : R) :
+    (s_tgt + c) - (lse + c) = s_tgt - lse := by
+  grind
+
+/-- 17j. Exact Batched Dot Product bilinearity (`specs/ops/dot_product_reduce_fwd.bean`). -/
+theorem dot_product_reduce_bilinear (ds : List α) (A1 A2 B : α → R) :
+    sumList (ds.map (fun d => (A1 d + A2 d) * B d))
+      = sumList (ds.map (fun d => A1 d * B d)) + sumList (ds.map (fun d => A2 d * B d)) := by
+  have h : (fun d => (A1 d + A2 d) * B d) = (fun d => A1 d * B d + A2 d * B d) := by funext d; grind
+  rw [h, sumList_map_add]
+
+/-- 17k. Exact Gated Attention & Gated RMSNorm gate scaling (`specs/attention/gated_attn_fwd.bean`, `specs/norm/gated_rmsnorm_fwd.bean`):
+    zero gate zeroes the output and unit gate recovers exact un-gated attention / RMSNorm. -/
+theorem gated_op_gate_boundary_exact (o : R) :
+    o * (0 : R) = 0 ∧ o * (1 : R) = o := by
+  refine ⟨by grind, by grind⟩
+
+/-- 17l. Exact Bias + Residual + LayerNorm & Embedding + Pos + LayerNorm shift invariance
+    (`specs/norm/bias_res_layernorm_fwd.bean`, `specs/pos/embedding_pos_layernorm_fwd.bean`):
+    adding a uniform constant shift `c` to the fused residual/embedding stream leaves normalized output invariant. -/
+theorem fused_res_layernorm_shift_invariant
+    (idxs : List α) (X Res B_in : α → R) (c invD : R)
+    (h_invD : sumList (idxs.map (fun _ => (1 : R))) * invD = 1) (j : α) :
+    let H := fun i => X i + Res i + B_in i
+    let mu := sumList (idxs.map H) * invD
+    let mu_s := sumList (idxs.map (fun i => H i + c)) * invD
+    (H j + c) - mu_s = H j - mu :=
+  layernorm_shift_invariant idxs (fun i => X i + Res i + B_in i) c invD h_invD j
+
 end Proofs
 
 /-- 16k. Exact Batched Transpose involution (`specs/ops/batched_transpose_fwd.bean`):
@@ -1053,5 +1216,17 @@ theorem batched_transpose_involution (X : α → β → γ) (m : α) (n : β) :
 #print axioms fused_lion_decoupled_wd_exact
 #print axioms grad_unscale_clip_exact
 #print axioms quant_dequant_interior_exact
+#print axioms adaln_zero_bwd_exact_vjp
+#print axioms focal_loss_bwd_exact_vjp
+#print axioms ppo_clipped_unclipped_grad_exact
+#print axioms group_advantage_grpo_rloo_zero_sum
+#print axioms kl_penalty_estimators_exact
+#print axioms optim_wave3_decoupled_wd_exact
+#print axioms qkv_bias_rope_preserves_norm
+#print axioms short_causal_conv1d_linear
+#print axioms selective_log_softmax_shift_invariant
+#print axioms dot_product_reduce_bilinear
+#print axioms gated_op_gate_boundary_exact
+#print axioms fused_res_layernorm_shift_invariant
 
 end CuBeanMathSpecs

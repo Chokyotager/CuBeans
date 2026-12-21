@@ -1,0 +1,25 @@
+// Bias + Residual + LayerNorm Forward:
+// H = X + Res + Bias; Y = LayerNorm(H, W, B)
+bean bias_res_layernorm_fwd(
+    X: f32[R, D],
+    Res: f32[R, D],
+    Bias: f32[D],
+    W: f32[D],
+    B: f32[D],
+    eps: f32
+) -> (Y: f32[R, D], H: f32[R, D]) {
+  par r in 0..R {
+    let sx = tile_fold d in 0..D using Sum { X[r, d] + Res[r, d] + Bias[d] }
+    let mu = sx / f32(D)
+    let sv = tile_fold d in 0..D using Sum {
+      let h = X[r, d] + Res[r, d] + Bias[d]
+      (h - mu) * (h - mu)
+    }
+    let inv_std = rsqrt(sv / f32(D) + eps)
+    par d in 0..D {
+      let h = X[r, d] + Res[r, d] + Bias[d]
+      H[r, d] := h
+      Y[r, d] := (h - mu) * inv_std * W[d] + B[d]
+    }
+  }
+}

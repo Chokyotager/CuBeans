@@ -1,0 +1,26 @@
+// Fused Token Embedding + Positional Embedding + LayerNorm Forward (Section 04):
+// H[r, d] = TokEmb[r, d] + pos_scale * PosEmb[r, d]
+// Y[r, d] = LayerNorm(H[r, :], W, B, eps)
+bean embedding_pos_layernorm_fwd(
+    TokEmb: f32[R, D],
+    PosEmb: f32[R, D],
+    W: f32[D],
+    B: f32[D],
+    pos_scale: f32,
+    eps: f32
+) -> (Y: f32[R, D], H: f32[R, D]) {
+  par r in 0..R {
+    let sx = tile_fold d in 0..D using Sum { TokEmb[r, d] + pos_scale * PosEmb[r, d] }
+    let mu = sx / f32(D)
+    let sv = tile_fold d in 0..D using Sum {
+      let h = TokEmb[r, d] + pos_scale * PosEmb[r, d]
+      (h - mu) * (h - mu)
+    }
+    let inv_std = rsqrt(sv / f32(D) + eps)
+    par d in 0..D {
+      let h = TokEmb[r, d] + pos_scale * PosEmb[r, d]
+      H[r, d] := h
+      Y[r, d] := (h - mu) * inv_std * W[d] + B[d]
+    }
+  }
+}

@@ -1,0 +1,30 @@
+// Gated 4D GQA FlashAttention Forward (Qwen3-Next / Gated Attention):
+// O[b, h, q, d] = sigmoid(Gate[b, h, q, d]) * FlashAttn(Q, K, V)[b, h, q, d]
+bean gated_attn_fwd(
+    Q: bf16[B, H, Nq, D],
+    K: bf16[B, H_kv, Nkv, D],
+    V: bf16[B, H_kv, Nkv, D],
+    Gate: bf16[B, H, Nq, D],
+    scale: f32,
+    is_causal: i32,
+    gqa_groups: i32
+) -> (O: bf16[B, H, Nq, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..Nq {
+        let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+        let (m, l, O_vec) = tile_fold kv in 0..Nkv using OnlineSoftmax(D) {
+          let raw = contract(Q[b, h, q, :], K[b, kv_h, kv, :]^T) * scale
+          let active = (is_causal == 0 || kv <= q)
+          let s_m = mask(active, raw, -1e30)
+          (lift_lse(s_m), V[b, kv_h, kv, :])
+        }
+        par d in 0..D {
+          let g = Gate[b, h, q, d]
+          let sig_g = 1.0 / (1.0 + exp(-g))
+          O[b, h, q, d] := (O_vec[d] / l) * sig_g
+        }
+      }
+    }
+  }
+}

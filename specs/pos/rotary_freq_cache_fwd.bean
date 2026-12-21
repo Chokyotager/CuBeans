@@ -1,0 +1,16 @@
+// Rotary Frequency Cache Generation:
+// angle[t, d] = (f32(t) * scale) * exp(-log_base * f32(mod(d, half)) / f32(half))
+// Outputs both Cos[T, Dh] and Sin[T, Dh] in one fused pass.
+bean rotary_freq_cache_fwd(
+    Pos: f32[T],
+    InvFreq: f32[Dh],
+    scale: f32
+) -> (Cos: f32[T, Dh], Sin: f32[T, Dh]) {
+  par t in 0..T {
+    par d in 0..Dh {
+      let theta = Pos[t] * scale * InvFreq[d]
+      Cos[t, d] := cos(theta)
+      Sin[t, d] := sin(theta)
+    }
+  }
+}

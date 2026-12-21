@@ -1,0 +1,36 @@
+// Adaptive LayerNorm-Zero Backward (with saved Mean, Rstd):
+// Computes exact dX, dScale, dShift, dGate in one fused kernel (dRes = dY).
+bean adaln_zero_bwd(
+    X: f32[R, D],
+    Scale: f32[R, D],
+    Shift: f32[R, D],
+    Gate: f32[R, D],
+    dY: f32[R, D],
+    Mean: f32[R],
+    Rstd: f32[R]
+) -> (dX: f32[R, D], dScale: f32[R, D], dShift: f32[R, D], dGate: f32[R, D]) {
+  par r in 0..R {
+    let mu = Mean[r]
+    let inv_std = Rstd[r]
+    let sum_g = tile_fold d in 0..D using Sum {
+      dY[r, d] * Gate[r, d] * (1.0 + Scale[r, d])
+    }
+    let sum_gx = tile_fold d in 0..D using Sum {
+      dY[r, d] * Gate[r, d] * (1.0 + Scale[r, d]) * (X[r, d] - mu) * inv_std
+    }
+    let m_g = sum_g / f32(D)
+    let m_gx = sum_gx / f32(D)
+    par d in 0..D {
+      let xhat = (X[r, d] - mu) * inv_std
+      let dy = dY[r, d]
+      let gt = Gate[r, d]
+      let sc = 1.0 + Scale[r, d]
+      let mod_v = xhat * sc + Shift[r, d]
+      let g_xhat = dy * gt * sc
+      dX[r, d] := (g_xhat - m_g - xhat * m_gx) * inv_std
+      dScale[r, d] := dy * gt * xhat
+      dShift[r, d] := dy * gt
+      dGate[r, d] := dy * mod_v
+    }
+  }
+}

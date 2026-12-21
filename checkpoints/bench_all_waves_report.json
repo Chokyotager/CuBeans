@@ -1,0 +1,99 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "arch": "sm_89",
+  "results": [
+    {
+      "op": "rmsnorm_fwd_bf16",
+      "shape": "4096x4096",
+      "cubean_ms": 0.11395,
+      "liger_ms": 0.10957,
+      "vs_liger_x": 0.962,
+      "eager_ms": 1.02298,
+      "vs_eager_x": 8.977
+    },
+    {
+      "op": "rmsnorm_bwd_saved_bf16",
+      "shape": "4096x4096",
+      "cubean_ms": 0.18637,
+      "liger_ms": 0.19251,
+      "vs_liger_x": 1.033
+    },
+    {
+      "op": "layernorm_fwd_bf16",
+      "shape": "4096x4096",
+      "cubean_ms": 0.11366,
+      "liger_ms": 0.1096,
+      "vs_liger_x": 0.964,
+      "eager_ms": 0.11571,
+      "vs_eager_x": 1.018
+    },
+    {
+      "op": "layernorm_bwd_saved_bf16",
+      "shape": "4096x4096",
+      "cubean_ms": 0.18432,
+      "liger_ms": 0.20003,
+      "vs_liger_x": 1.085
+    },
+    {
+      "op": "swiglu_fwd_bf16",
+      "shape": "4096x11008",
+      "cubean_ms": 0.44304,
+      "liger_ms": 0.42826,
+      "vs_liger_x": 0.967,
+      "eager_ms": 0.7192,
+      "vs_eager_x": 1.623
+    },
+    {
+      "op": "swiglu_bwd_bf16",
+      "shape": "4096x11008",
+      "cubean_ms": 0.72602,
+      "liger_ms": 0.71782,
+      "vs_liger_x": 0.989
+    },
+    {
+      "op": "geglu_fwd_bf16",
+      "shape": "4096x11008",
+      "cubean_ms": 0.44851,
+      "liger_ms": 0.43827,
+      "vs_liger_x": 0.977,
+      "eager_ms": 0.71987,
+      "vs_eager_x": 1.605
+    },
+    {
+      "op": "adaln_zero_fwd_bf16",
+      "shape": "4096x4096",
+      "cubean_ms": 0.34406,
+      "inductor_ms": 0.32154,
+      "vs_inductor_x": 0.935,
+      "eager_ms": 2.91533,
+      "vs_eager_x": 8.473
+    },
+    {
+      "op": "gated_rmsnorm_fwd_bf16",
+      "shape": "4096x4096",
+      "cubean_ms": 0.16998,
+      "inductor_ms": 0.1687,
+      "vs_inductor_x": 0.992,
+      "eager_ms": 1.67936,
+      "vs_eager_x": 9.88
+    },
+    {
+      "op": "selective_log_softmax_bf16",
+      "shape": "2048x32768",
+      "cubean_ms": 0.28083,
+      "inductor_ms": 0.27034,
+      "vs_inductor_x": 0.963,
+      "eager_ms": 3.7335,
+      "vs_eager_x": 13.295
+    },
+    {
+      "op": "fused_ademamix_step_f32",
+      "shape": "4194304",
+      "cubean_ms": 2.06118,
+      "inductor_ms": 0.256,
+      "vs_inductor_x": 0.124,
+      "eager_ms": 0.6455,
+      "vs_eager_x": 0.313
+    }
+  ]
+}

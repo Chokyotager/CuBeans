@@ -1,0 +1,28 @@
+// Binary Focal Loss with Logits Backward:
+// Exact analytical dL/dx for L = alpha_t * (1 - p_t)^gamma * bce(x, y):
+// dL/dx = alpha_t * (1 - p_t)^(gamma - 1) * (y - p_t? -> sign = (1 - 2*y)) *
+//   [ (1 - p_t) * (p - y) + gamma * p_t * (1 - p_t) * bce * (1 - 2*y) / (1 - p_t) ]
+// Exact simplified form:
+// Let s = 2*y - 1 (s=+1 if y=1 else -1). Then d(p_t)/dx = s * p_t * (1 - p_t),
+// d(bce)/dx = -s * (1 - p_t), so:
+// dL/dx = -s * alpha_t * (1 - p_t)^gamma * (gamma * p_t * bce + (1 - p_t))
+bean focal_loss_bwd(
+    Logits: f32[N],
+    Targets: f32[N],
+    dOut: f32[N],
+    alpha: f32,
+    gamma: f32
+) -> (dLogits: f32[N]) {
+  par i in 0..N {
+    let x = Logits[i]
+    let y = Targets[i]
+    let p = 1.0 / (1.0 + exp(-x))
+    let pt = y * p + (1.0 - y) * (1.0 - p)
+    let one_m_pt = max(1.0 - pt, 1e-7)
+    let mod_factor = exp(gamma * log(one_m_pt))
+    let bce = max(x, 0.0) - x * y + log(1.0 + exp(-abs(x)))
+    let alpha_t = y * alpha + (1.0 - y) * (1.0 - alpha)
+    let s = 2.0 * y - 1.0
+    dLogits[i] := dOut[i] * (-s) * alpha_t * mod_factor * (gamma * pt * bce + (1.0 - pt))
+  }
+}

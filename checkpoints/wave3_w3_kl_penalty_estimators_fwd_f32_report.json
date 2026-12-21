@@ -1,0 +1,201 @@
+{
+  "out_prefix": "wave3_w3_kl_penalty_estimators_fwd_f32",
+  "spec_path": "specs/loss/kl_penalty_estimators_fwd.bean",
+  "spec_hash": "2624dcda2c2c987f",
+  "dtype": "f32",
+  "mode_consts": {},
+  "schema_dim": 2,
+  "total_space": 4,
+  "budget": 8192,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 0.478,
+  "tier1_evals": 4,
+  "evals_per_sec": 8.37,
+  "gpu_duty_pct": 98.2,
+  "dims": {
+    "aligned": {
+      "N": 256
+    },
+    "irregular": {
+      "N": 257
+    },
+    "unseen": {
+      "N": 389
+    },
+    "bench_shapes": [
+      {
+        "N": 65536
+      },
+      {
+        "N": 1048576
+      },
+      {
+        "N": 4194304
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      0
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.6506444811820984,
+    "shape_ms": [
+      0.06758,
+      1.02605,
+      3.9721
+    ],
+    "regs": 12,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 2.384185791015625e-07,
+    "max_err_irregular": 2.384185791015625e-07,
+    "max_err_unseen": Infinity,
+    "compile_ms": 0.9866530308499932,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p0.math_mode": "ieee"
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.32933560013771057,
+    "shape_ms": [
+      0.03504,
+      0.50586,
+      2.01523
+    ],
+    "regs": 12,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 2.384185791015625e-07,
+    "max_err_irregular": 2.384185791015625e-07,
+    "max_err_unseen": 9.5367431640625e-07,
+    "compile_ms": 0.8437740034423769,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p0.math_mode": "ieee"
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.32933560013771057,
+    "shape_ms": [
+      0.03504,
+      0.50586,
+      2.01523
+    ],
+    "regs": 12,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 2.384185791015625e-07,
+    "max_err_irregular": 2.384185791015625e-07,
+    "max_err_unseen": 9.5367431640625e-07,
+    "compile_ms": 0.8437740034423769,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p0.math_mode": "ieee"
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "N": 65536
+      },
+      "best_ms": 0.03504,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      },
+      "geomean_ms": 0.32934
+    },
+    {
+      "shape": {
+        "N": 1048576
+      },
+      "best_ms": 0.50586,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      },
+      "geomean_ms": 0.32934
+    },
+    {
+      "shape": {
+        "N": 4194304
+      },
+      "best_ms": 2.01523,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      },
+      "geomean_ms": 0.32934
+    }
+  ],
+  "speedup_vs_seed": 1.9756,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        0,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.32933560013771057,
+      "shape_ms": [
+        0.03504,
+        0.50586,
+        2.01523
+      ],
+      "regs": 12,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 2.384185791015625e-07,
+      "max_err_irregular": 2.384185791015625e-07,
+      "max_err_unseen": 9.5367431640625e-07,
+      "compile_ms": 0.8437740034423769,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/wave3_w3_kl_penalty_estimators_fwd_f32_best.cu",
+    "gbean": "checkpoints/wave3_w3_kl_penalty_estimators_fwd_f32_best.gbean"
+  }
+}

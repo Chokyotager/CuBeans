@@ -15,22 +15,26 @@ from cubean import CHECKPOINTS_DIR, EXPORT_DIR
 from cubean.bean_engine import export_pareto_bundle, load_bean_program
 
 P1_EXPORT_TARGETS = [
-    ("specs/norm/rmsnorm_fwd.bean",           "p1_rmsnorm_fwd",           "p1_rmsnorm_fwd_bf16",     None),
-    ("specs/norm/residual_rmsnorm_fwd.bean",  "p1_residual_rmsnorm_fwd",  "p1_res_rmsnorm_fwd_bf16", None),
-    ("specs/norm/modulated_rmsnorm_fwd.bean", "p1_modulated_rmsnorm_fwd", "p1_mod_rmsnorm_fwd_bf16", None),
-    ("specs/norm/layernorm_fwd.bean",         "p1_layernorm_fwd",         "p1_layernorm_fwd_bf16",   None),
-    ("specs/norm/residual_layernorm_fwd.bean","p1_residual_layernorm_fwd","p1_res_layernorm_fwd_bf16", None),
-    ("specs/act/swiglu_fwd.bean",             "p1_swiglu_fwd",            "p1_swiglu_fwd_bf16",      None),
-    ("specs/act/swiglu_bwd.bean",             "p1_swiglu_bwd",            "p1_swiglu_bwd_bf16",      None),
-    ("specs/act/geglu_fwd.bean",              "p1_geglu_fwd",             "p1_geglu_fwd_bf16",       None),
-    ("specs/act/geglu_bwd.bean",              "p1_geglu_bwd",             "p1_geglu_bwd_bf16",       None),
-    ("specs/pos/rope_fwd.bean",               "p1_rope_fwd",              "p1_rope_fwd_bf16",        None),
-    ("specs/pos/rope_bwd.bean",               "p1_rope_bwd",              "p1_rope_bwd_bf16",        None),
-    ("specs/pos/qknorm_rope_fwd.bean",        "p1_qknorm_rope_fwd",       "p1_qknorm_rope_fwd_bf16", None),
-    ("specs/softmax/softmax_fwd.bean",        "p1_softmax_fwd",           "p1_softmax_fwd_bf16",     {"log_mode": 0}),
-    ("specs/softmax/softmax_bwd.bean",        "p1_softmax_bwd",           "p1_softmax_bwd_bf16",     {"log_mode": 0}),
-    ("specs/loss/cross_entropy_fwd.bean",     "p1_cross_entropy_fwd",     "p1_ce_fwd_bf16",          {"use_softcap": 0}),
-    ("specs/loss/cross_entropy_bwd.bean",     "p1_cross_entropy_bwd",     "p1_ce_bwd_bf16",          {"use_softcap": 0}),
+    ("specs/norm/rmsnorm_fwd.bean",            "p1_rmsnorm_fwd",            "suite54_p1_rmsnorm_fwd",            None),
+    ("specs/norm/rmsnorm_bwd.bean",            "p1_rmsnorm_bwd",            "suite54_p1_rmsnorm_bwd",            None),
+    ("specs/norm/rmsnorm_bwd_saved.bean",      "p1_rmsnorm_bwd_saved",      "wave3_w3_rmsnorm_bwd_saved",        None),
+    ("specs/norm/residual_rmsnorm_fwd.bean",   "p1_residual_rmsnorm_fwd",   "suite54_p1_residual_rmsnorm_fwd",   None),
+    ("specs/norm/modulated_rmsnorm_fwd.bean",  "p1_modulated_rmsnorm_fwd",  "suite54_p1_modulated_rmsnorm_fwd",  None),
+    ("specs/norm/layernorm_fwd.bean",          "p1_layernorm_fwd",          "suite54_p1_layernorm_fwd",          None),
+    ("specs/norm/layernorm_bwd.bean",          "p1_layernorm_bwd",          "suite54_p1_layernorm_bwd",          None),
+    ("specs/norm/layernorm_bwd_saved.bean",    "p1_layernorm_bwd_saved",    "wave3_w3_layernorm_bwd_saved",      None),
+    ("specs/norm/residual_layernorm_fwd.bean", "p1_residual_layernorm_fwd", "suite54_p1_residual_layernorm_fwd", None),
+    ("specs/act/swiglu_fwd.bean",              "p1_swiglu_fwd",             "suite54_p1_swiglu_fwd",             None),
+    ("specs/act/swiglu_bwd.bean",              "p1_swiglu_bwd",             "suite54_p1_swiglu_bwd",             None),
+    ("specs/act/geglu_fwd.bean",               "p1_geglu_fwd",              "suite54_p1_geglu_fwd",              None),
+    ("specs/act/geglu_bwd.bean",               "p1_geglu_bwd",              "suite54_p1_geglu_bwd",              None),
+    ("specs/pos/rope_fwd.bean",                "p1_rope_fwd",               "suite54_p1_rope_fwd",               None),
+    ("specs/pos/rope_bwd.bean",                "p1_rope_bwd",               "suite54_p1_rope_bwd",               None),
+    ("specs/pos/qknorm_rope_fwd.bean",         "p1_qknorm_rope_fwd",        "suite54_p1_qknorm_rope_fwd",        None),
+    ("specs/softmax/softmax_fwd.bean",         "p1_softmax_fwd",            "suite54_p1_softmax_fwd",            None),
+    ("specs/softmax/softmax_bwd.bean",         "p1_softmax_bwd",            "suite54_p1_softmax_bwd",            None),
+    ("specs/loss/cross_entropy_fwd.bean",      "p1_cross_entropy_fwd",      "suite54_p1_cross_entropy_fwd",      None),
+    ("specs/loss/cross_entropy_bwd.bean",      "p1_cross_entropy_bwd",      "suite54_p1_cross_entropy_bwd",      None),
 ]
 
 
@@ -39,7 +43,7 @@ def _load_best_q(prefix: str) -> Optional[List[int]]:
     if not p.exists():
         return None
     d = json.loads(p.read_text(encoding="utf-8"))
-    if d.get("evolved_best", {}).get("passed"):
+    if d.get("evolved_best", {}).get("passed") and d.get("evolved_best", {}).get("strict_v1_ok"):
         return d["evolved_best"]["q_vec"]
     return None
 
@@ -49,16 +53,16 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     summary: Dict[str, Any] = {}
     ok = 0
-    for spec_rel, bundle_name, ckpt_prefix, mc in P1_EXPORT_TARGETS:
+    for spec_rel, bundle_name, ckpt_base, mc in P1_EXPORT_TARGETS:
         prog, _, sh = load_bean_program(REPO_ROOT / spec_rel)
-        q_best = _load_best_q(ckpt_prefix)
         variants = []
         for dt in ("bf16", "f16", "f32"):
+            q_best = _load_best_q(f"{ckpt_base}_{dt}")
             variants.append({
-                "variant_id": f"{dt}_default",
+                "variant_id": f"{dt}_evolved",
                 "dtype": dt,
                 "mode_consts": mc or {},
-                "schedule_q": q_best if dt == "bf16" else None,
+                "schedule_q": q_best,
                 "optimize": True,
             })
             # If mode_consts was specialized (e.g. add_residual=0), also provide an unspecialized fallback rule

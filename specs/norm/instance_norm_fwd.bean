@@ -1,0 +1,22 @@
+// InstanceNorm Forward over 3D [N, C, L] (spatial length L = H*W):
+// Y[n, c, l] = (X[n, c, l] - mu[n, c]) * inv_std[n, c] * W[c] + B[c]
+bean instance_norm_fwd(
+    X: f32[N, C, L],
+    W: f32[C],
+    B: f32[C],
+    eps: f32
+) -> (Y: f32[N, C, L]) {
+  par n in 0..N {
+    par c in 0..C {
+      let sx = tile_fold l in 0..L using Sum { X[n, c, l] }
+      let mu = sx / f32(L)
+      let sv = tile_fold l in 0..L using Sum {
+        (X[n, c, l] - mu) * (X[n, c, l] - mu)
+      }
+      let inv_std = rsqrt(sv / f32(L) + eps)
+      par l in 0..L {
+        Y[n, c, l] := (X[n, c, l] - mu) * inv_std * W[c] + B[c]
+      }
+    }
+  }
+}

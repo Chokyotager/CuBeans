@@ -1,0 +1,23 @@
+// PPO Clipped Surrogate Policy Loss + Optional Value & Entropy Regularisation Forward:
+// ratio = exp(logp - old_logp), r_clip = clamp(ratio, 1 - eps_clip, 1 + eps_clip)
+// L_pol = -min(ratio * adv, r_clip * adv) - ent_coef * ent
+bean ppo_clipped_loss_fwd(
+    LogP: f32[N],
+    OldLogP: f32[N],
+    Adv: f32[N],
+    Ent: f32[N],
+    eps_clip: f32,
+    ent_coef: f32
+) -> (Loss: f32[N], Ratio: f32[N]) {
+  par i in 0..N {
+    let ratio = exp(LogP[i] - OldLogP[i])
+    let adv = Adv[i]
+    let lo = 1.0 - eps_clip
+    let hi = 1.0 + eps_clip
+    let r_clip = min(max(ratio, lo), hi)
+    let surr1 = ratio * adv
+    let surr2 = r_clip * adv
+    Ratio[i] := ratio
+    Loss[i] := -min(surr1, surr2) - ent_coef * Ent[i]
+  }
+}

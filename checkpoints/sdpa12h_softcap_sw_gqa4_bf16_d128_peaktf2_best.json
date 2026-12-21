@@ -1,0 +1,22 @@
+{
+  "prefix": "sdpa12h_softcap_sw_gqa4_bf16_d128_peaktf2",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER", "sm_arch": 89,
+  "mode": "softcap_sw", "dtype": "bf16",
+  "B": 4, "Hq": 32, "Hkv": 8,
+  "Nq": 4096, "Nkv": 4096, "D": 128,
+  "window": 1024, "sinks": 0, "softcap": 50,
+  "eval_idx": 3197, "elapsed_s": 2340.93,
+  "real_ms": 3.99155, "real_tflops": 60.2652,
+  "ref_ms": 4.56806, "ref_tflops": 52.6594,
+  "speedup_vs_ref": 1.14443,
+  "ext_ref_tflops": 0,
+  "ratio_vs_ext_ref": 0,
+  "Br": 128, "Bc": 64,
+  "threads": 256, "max_regs": 0,
+  "regs": 212, "spill_bytes": 0,
+  "smem_bytes": 98304,
+  "max_err_aligned": 0.00433969,
+  "max_err_nondiv": 0.00380158,
+  "q23": [3, 0, 2, 0, 4, 3, 1, 0, 0, 1, 1, 4, 0, 1, 1, 1, 0, 0, 0, 0, 1, 2, 0],
+  "genome_summary": "Br=128 Bc=64 w=8(wm=1) Q=SMEM KV=deep4 swz=3 cp=ca exp=ptxEx2 th=ptxTh sc=fmaS ord=snk cf=1 csch=rbhS4 lz=0 db=11 pp=1 ldm=4 epi=0 ur=u4/u4 lb=1 mr=0 smem=98304B"
+}

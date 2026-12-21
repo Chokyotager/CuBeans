@@ -187,7 +187,17 @@ class HostFixtureData:
                             raw = [0.1 + 0.89 / (1.0 + math.exp(-max(-10.0, min(10.0, float(v))))) for v in raw]
                         elif p.name in ("Beta", "beta"):
                             raw = [0.05 + 0.9 / (1.0 + math.exp(-max(-10.0, min(10.0, float(v))))) for v in raw]
-                        elif p.name == "V" and "adam" in tp.program.name.lower():
+                        elif p.name == "U" and "gumbel" in tp.program.name.lower():
+                            raw = [0.05 + 0.9 / (1.0 + math.exp(-max(-10.0, min(10.0, float(v))))) for v in raw]
+                        elif p.name in ("Rstd", "rstd"):
+                            raw = [abs(float(v)) + 0.25 for v in raw]
+                        elif p.name == "LSE":
+                            raw = [2.5 + 0.5 * math.tanh(float(v)) for v in raw]
+                        elif p.name == "Targets" and "focal" in tp.program.name.lower():
+                            raw = [1.0 if float(v) > 0.0 else 0.0 for v in raw]
+                        elif (p.name == "V" and any(k in tp.program.name.lower() for k in ("adam", "rmsprop", "ademamix"))) or (
+                            p.name == "S" and "adagrad" in tp.program.name.lower()
+                        ):
                             raw = [abs(float(v)) + 0.05 for v in raw]
                     if p.dtype == "bf16":
                         q_inputs[p.name] = [_bf16_bits_to_float(_float_to_bf16_bits(v)) for v in raw]

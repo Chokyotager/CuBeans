@@ -1,0 +1,17 @@
+// Gated RMSNorm Forward: Y = RMSNorm(X, W) * SiLU(Z) (Mamba-2 / Gated Linear Attention).
+bean gated_rmsnorm_fwd(
+    X: f32[R, D],
+    Z: f32[R, D],
+    W: f32[D],
+    eps: f32
+) -> (Y: f32[R, D]) {
+  par r in 0..R {
+    let s_sq = tile_fold d in 0..D using Sum { X[r, d] * X[r, d] }
+    let inv_rms = rsqrt(s_sq / f32(D) + eps)
+    par d in 0..D {
+      let z = Z[r, d]
+      let silu_z = z / (1.0 + exp(-z))
+      Y[r, d] := X[r, d] * inv_rms * W[d] * silu_z
+    }
+  }
+}

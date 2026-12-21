@@ -1,0 +1,238 @@
+{
+  "out_prefix": "suite54_p1_swiglu_bwd_bf16",
+  "spec_path": "specs/act/swiglu_bwd.bean",
+  "spec_hash": "15ac1210772a773b",
+  "dtype": "bf16",
+  "mode_consts": {},
+  "schema_dim": 4,
+  "total_space": 36,
+  "budget": 8192,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 2.263,
+  "tier1_evals": 36,
+  "evals_per_sec": 15.91,
+  "gpu_duty_pct": 97.5,
+  "dims": {
+    "aligned": {
+      "R": 32,
+      "D": 64
+    },
+    "irregular": {
+      "R": 37,
+      "D": 131
+    },
+    "unseen": {
+      "R": 41,
+      "D": 192
+    },
+    "bench_shapes": [
+      {
+        "R": 512,
+        "D": 2048
+      },
+      {
+        "R": 2048,
+        "D": 8192
+      },
+      {
+        "R": 4096,
+        "D": 11008
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      1,
+      1,
+      0,
+      0
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.18200410902500153,
+    "shape_ms": [
+      0.0295,
+      0.28467,
+      0.71782
+    ],
+    "regs": 18,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": Infinity,
+    "compile_ms": 0.7800680468790233,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.tile_m": 16,
+      "p1.tile_n": 16,
+      "p1.math_mode": "ieee",
+      "p1.vec_width": 1
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      2,
+      2,
+      0,
+      3
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.16615533828735352,
+    "shape_ms": [
+      0.02355,
+      0.26941,
+      0.72294
+    ],
+    "regs": 63,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": 0.0,
+    "compile_ms": 2.155383990611881,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.tile_m": 32,
+      "p1.tile_n": 32,
+      "p1.math_mode": "ieee",
+      "p1.vec_width": 8
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      2,
+      2,
+      0,
+      3
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.16615533828735352,
+    "shape_ms": [
+      0.02355,
+      0.26941,
+      0.72294
+    ],
+    "regs": 63,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": 0.0,
+    "compile_ms": 2.155383990611881,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.tile_m": 32,
+      "p1.tile_n": 32,
+      "p1.math_mode": "ieee",
+      "p1.vec_width": 8
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "R": 512,
+        "D": 2048
+      },
+      "best_ms": 0.02253,
+      "q_vec": [
+        0,
+        1,
+        0,
+        3
+      ],
+      "schedule_dict": {
+        "p0.tile_m": 8,
+        "p1.tile_n": 16,
+        "p1.math_mode": "ieee",
+        "p1.vec_width": 8
+      },
+      "geomean_ms": 0.16894
+    },
+    {
+      "shape": {
+        "R": 2048,
+        "D": 8192
+      },
+      "best_ms": 0.26941,
+      "q_vec": [
+        2,
+        2,
+        0,
+        3
+      ],
+      "schedule_dict": {
+        "p0.tile_m": 32,
+        "p1.tile_n": 32,
+        "p1.math_mode": "ieee",
+        "p1.vec_width": 8
+      },
+      "geomean_ms": 0.16616
+    },
+    {
+      "shape": {
+        "R": 4096,
+        "D": 11008
+      },
+      "best_ms": 0.70554,
+      "q_vec": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.tile_m": 16,
+        "p1.tile_n": 8,
+        "p1.math_mode": "ieee",
+        "p1.vec_width": 1
+      },
+      "geomean_ms": 0.18318
+    }
+  ],
+  "speedup_vs_seed": 1.0954,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        2,
+        2,
+        0,
+        3
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.16615533828735352,
+      "shape_ms": [
+        0.02355,
+        0.26941,
+        0.72294
+      ],
+      "regs": 63,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": 0.0,
+      "compile_ms": 2.155383990611881,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.tile_m": 32,
+        "p1.tile_n": 32,
+        "p1.math_mode": "ieee",
+        "p1.vec_width": 8
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/suite54_p1_swiglu_bwd_bf16_best.cu",
+    "gbean": "checkpoints/suite54_p1_swiglu_bwd_bf16_best.gbean"
+  }
+}

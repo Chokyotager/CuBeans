@@ -1,0 +1,16 @@
+// RMSNorm Forward with Saved Rstd (Y, Rstd) for fused training forward.
+bean rmsnorm_fwd_stats(
+    X: f32[R, D],
+    W: f32[D],
+    eps: f32,
+    weight_offset: f32
+) -> (Y: f32[R, D], Rstd: f32[R]) {
+  par r in 0..R {
+    let s_sq = tile_fold d in 0..D using Sum { X[r, d] * X[r, d] }
+    let inv_rms = rsqrt(s_sq / f32(D) + eps)
+    Rstd[r] := inv_rms
+    par d in 0..D {
+      Y[r, d] := X[r, d] * inv_rms * (W[d] + weight_offset)
+    }
+  }
+}

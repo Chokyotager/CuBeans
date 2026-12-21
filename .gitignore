@@ -12,3 +12,5 @@ plots/pilot_*
 checkpoints/*.log
 checkpoints/run15h_*_history.csv
 plots/run15h_*.svg
+checkpoints/sdpa12h_*_history.csv
+plots/sdpa12h_*.svg

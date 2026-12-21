@@ -1,0 +1,22 @@
+{
+  "prefix": "sdpa12h_gqa4_causal_bf16_d128_peaktf1",
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER", "sm_arch": 89,
+  "mode": "causal", "dtype": "bf16",
+  "B": 4, "Hq": 32, "Hkv": 8,
+  "Nq": 4096, "Nkv": 4096, "D": 128,
+  "window": 4096, "sinks": 0, "softcap": 0,
+  "eval_idx": 2966, "elapsed_s": 2520.73,
+  "real_ms": 8.53094, "real_tflops": 64.4583,
+  "ref_ms": 9.17299, "ref_tflops": 59.9466,
+  "speedup_vs_ref": 1.07526,
+  "ext_ref_tflops": 0,
+  "ratio_vs_ext_ref": 0,
+  "Br": 128, "Bc": 32,
+  "threads": 128, "max_regs": 0,
+  "regs": 240, "spill_bytes": 0,
+  "smem_bytes": 40960,
+  "max_err_aligned": 0.0043385,
+  "max_err_nondiv": 0.00380158,
+  "q23": [1, 1, 1, 0, 0, 3, 0, 0, 0, 1, 1, 7, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0],
+  "genome_summary": "Br=128 Bc=32 w=4(wm=2) Q=SMEM KV=1buf swz=3 cp=cg exp=ptxEx2 th=ptxTh sc=fmaS ord=snk cf=1 csch=rgqaG lz=1 db=01 pp=0 ldm=4 epi=0 ur=uF/u2 lb=1 mr=0 smem=40960B"
+}

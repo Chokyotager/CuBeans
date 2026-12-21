@@ -1,0 +1,27 @@
+// Fused RMSProp Optimizer Step (with optional momentum & decoupled weight decay):
+// V_out = alpha * V + (1 - alpha) * g^2
+// Buf_out = momentum * Buf + g / (sqrt(V_out) + eps)
+// P_out = P * (1 - lr*wd) - lr * (momentum > 0 ? Buf_out : g / (sqrt(V_out) + eps))
+bean fused_rmsprop_step(
+    P: f32[N],
+    G: f32[N],
+    V: f32[N],
+    Buf: f32[N],
+    lr: f32,
+    alpha: f32,
+    momentum: f32,
+    wd: f32,
+    eps: f32
+) -> (P_out: f32[N], V_out: f32[N], Buf_out: f32[N]) {
+  par i in 0..N {
+    let p = P[i]
+    let g = G[i]
+    let v_new = alpha * V[i] + (1.0 - alpha) * g * g
+    let step_dir = g / (sqrt(v_new) + eps)
+    let buf_new = momentum * Buf[i] + step_dir
+    let upd = mask(momentum > 0.0, buf_new, step_dir)
+    V_out[i] := v_new
+    Buf_out[i] := buf_new
+    P_out[i] := p * (1.0 - lr * wd) - lr * upd
+  }
+}

@@ -1,0 +1,265 @@
+{
+  "out_prefix": "suite54_p3_grn_conv4_silu_bwd_dx_bf16",
+  "spec_path": "specs/grn/grn_conv4_silu_bwd_dx.bean",
+  "spec_hash": "968b7cf62f2f6625",
+  "dtype": "bf16",
+  "mode_consts": {},
+  "schema_dim": 4,
+  "total_space": 24,
+  "budget": 8192,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 47.636,
+  "tier1_evals": 24,
+  "evals_per_sec": 0.5,
+  "gpu_duty_pct": 99.8,
+  "dims": {
+    "aligned": {
+      "B": 2,
+      "N": 16,
+      "NP": 19,
+      "C": 32,
+      "K": 4
+    },
+    "irregular": {
+      "B": 2,
+      "N": 19,
+      "NP": 22,
+      "C": 37,
+      "K": 4
+    },
+    "unseen": {
+      "B": 3,
+      "N": 24,
+      "NP": 27,
+      "C": 48,
+      "K": 4
+    },
+    "bench_shapes": [
+      {
+        "B": 4,
+        "N": 512,
+        "NP": 515,
+        "C": 1536,
+        "K": 4
+      },
+      {
+        "B": 4,
+        "N": 2048,
+        "NP": 2051,
+        "C": 3072,
+        "K": 4
+      },
+      {
+        "B": 8,
+        "N": 2048,
+        "NP": 2051,
+        "C": 3072,
+        "K": 4
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      0,
+      0,
+      1
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 41.212833404541016,
+    "shape_ms": [
+      8.17869,
+      65.47661,
+      130.71565
+    ],
+    "regs": 32,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": Infinity,
+    "compile_ms": 0.7651869673281908,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "f0.reduce_mode": "warp_shfl",
+      "f0.math_mode": "ieee",
+      "f0.unroll": 2
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 11.797246932983398,
+    "shape_ms": [
+      2.3593,
+      18.6409,
+      37.33299
+    ],
+    "regs": 35,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": 0.0,
+    "compile_ms": 0.6005670293234289,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "f0.reduce_mode": "warp_shfl",
+      "f0.math_mode": "ieee",
+      "f0.unroll": 1
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 11.797246932983398,
+    "shape_ms": [
+      2.3593,
+      18.6409,
+      37.33299
+    ],
+    "regs": 35,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": 0.0,
+    "compile_ms": 0.6005670293234289,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "f0.reduce_mode": "warp_shfl",
+      "f0.math_mode": "ieee",
+      "f0.unroll": 1
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "B": 4,
+        "N": 512,
+        "NP": 515,
+        "C": 1536,
+        "K": 4
+      },
+      "best_ms": 2.3593,
+      "q_vec": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.math_mode": "ieee",
+        "f0.unroll": 1
+      },
+      "geomean_ms": 11.79725
+    },
+    {
+      "shape": {
+        "B": 4,
+        "N": 2048,
+        "NP": 2051,
+        "C": 3072,
+        "K": 4
+      },
+      "best_ms": 18.6409,
+      "q_vec": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.math_mode": "ieee",
+        "f0.unroll": 1
+      },
+      "geomean_ms": 11.79725
+    },
+    {
+      "shape": {
+        "B": 8,
+        "N": 2048,
+        "NP": 2051,
+        "C": 3072,
+        "K": 4
+      },
+      "best_ms": 37.33299,
+      "q_vec": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.math_mode": "ieee",
+        "f0.unroll": 1
+      },
+      "geomean_ms": 11.79725
+    }
+  ],
+  "speedup_vs_seed": 3.4934,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 11.797246932983398,
+      "shape_ms": [
+        2.3593,
+        18.6409,
+        37.33299
+      ],
+      "regs": 35,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": 0.0,
+      "compile_ms": 0.6005670293234289,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.reduce_mode": "warp_shfl",
+        "f0.math_mode": "ieee",
+        "f0.unroll": 1
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/suite54_p3_grn_conv4_silu_bwd_dx_bf16_best.cu",
+    "gbean": "checkpoints/suite54_p3_grn_conv4_silu_bwd_dx_bf16_best.gbean"
+  }
+}

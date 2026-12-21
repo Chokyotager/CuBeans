@@ -1,0 +1,18 @@
+// Fused Adagrad Optimizer Step with Decoupled Weight Decay:
+// S_out = S + g^2; P_out = P * (1 - lr*wd) - lr * g / (sqrt(S_out) + eps)
+bean fused_adagrad_step(
+    P: f32[N],
+    G: f32[N],
+    S: f32[N],
+    lr: f32,
+    wd: f32,
+    eps: f32
+) -> (P_out: f32[N], S_out: f32[N]) {
+  par i in 0..N {
+    let p = P[i]
+    let g = G[i]
+    let s_new = S[i] + g * g
+    S_out[i] := s_new
+    P_out[i] := p * (1.0 - lr * wd) - lr * g / (sqrt(s_new) + eps)
+  }
+}

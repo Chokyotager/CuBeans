@@ -1,0 +1,24 @@
+// Adaptive LayerNorm-Zero (AdaLN-Zero, DiT / Flux / SD3):
+// H_norm = (X - mu) * inv_std; Mod = H_norm * (1 + Scale) + Shift; Y = Res + Gate * Mod
+bean adaln_zero_fwd(
+    X: f32[R, D],
+    Res: f32[R, D],
+    Scale: f32[R, D],
+    Shift: f32[R, D],
+    Gate: f32[R, D],
+    eps: f32
+) -> (Y: f32[R, D], Mean: f32[R], Rstd: f32[R]) {
+  par r in 0..R {
+    let sx = tile_fold d in 0..D using Sum { X[r, d] }
+    let mu = sx / f32(D)
+    let sv = tile_fold d in 0..D using Sum { (X[r, d] - mu) * (X[r, d] - mu) }
+    let inv_std = rsqrt(sv / f32(D) + eps)
+    Mean[r] := mu
+    Rstd[r] := inv_std
+    par d in 0..D {
+      let xhat = (X[r, d] - mu) * inv_std
+      let mod_v = xhat * (1.0 + Scale[r, d]) + Shift[r, d]
+      Y[r, d] := Res[r, d] + Gate[r, d] * mod_v
+    }
+  }
+}

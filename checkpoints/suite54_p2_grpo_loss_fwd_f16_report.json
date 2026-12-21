@@ -1,0 +1,201 @@
+{
+  "out_prefix": "suite54_p2_grpo_loss_fwd_f16",
+  "spec_path": "specs/loss/grpo_loss_fwd.bean",
+  "spec_hash": "37f83fb9ad035906",
+  "dtype": "f16",
+  "mode_consts": {},
+  "schema_dim": 2,
+  "total_space": 4,
+  "budget": 8192,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 0.478,
+  "tier1_evals": 4,
+  "evals_per_sec": 8.36,
+  "gpu_duty_pct": 95.5,
+  "dims": {
+    "aligned": {
+      "N": 256
+    },
+    "irregular": {
+      "N": 521
+    },
+    "unseen": {
+      "N": 1031
+    },
+    "bench_shapes": [
+      {
+        "N": 65536
+      },
+      {
+        "N": 1048576
+      },
+      {
+        "N": 4194304
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      2,
+      0
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 0.9062546491622925,
+    "shape_ms": [
+      0.09933,
+      1.36909,
+      5.47328
+    ],
+    "regs": 17,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": Infinity,
+    "compile_ms": 1.0924379457719624,
+    "strict_v1_ok": null,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 256,
+      "p0.math_mode": "ieee"
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.3379998803138733,
+    "shape_ms": [
+      0.03686,
+      0.51507,
+      2.03366
+    ],
+    "regs": 17,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": 3.814697265625e-06,
+    "compile_ms": 0.9218910126946867,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p0.math_mode": "ieee"
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      0,
+      0
+    ],
+    "source": "exhaustive",
+    "passed": true,
+    "cand_ms": 0.3379998803138733,
+    "shape_ms": [
+      0.03686,
+      0.51507,
+      2.03366
+    ],
+    "regs": 17,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 0.0,
+    "max_err_irregular": 0.0,
+    "max_err_unseen": 3.814697265625e-06,
+    "compile_ms": 0.9218910126946867,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 64,
+      "p0.math_mode": "ieee"
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "N": 65536
+      },
+      "best_ms": 0.03686,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      },
+      "geomean_ms": 0.338
+    },
+    {
+      "shape": {
+        "N": 1048576
+      },
+      "best_ms": 0.51507,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      },
+      "geomean_ms": 0.338
+    },
+    {
+      "shape": {
+        "N": 4194304
+      },
+      "best_ms": 2.03366,
+      "q_vec": [
+        0,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      },
+      "geomean_ms": 0.338
+    }
+  ],
+  "speedup_vs_seed": 2.6812,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        0,
+        0
+      ],
+      "source": "exhaustive",
+      "passed": true,
+      "cand_ms": 0.3379998803138733,
+      "shape_ms": [
+        0.03686,
+        0.51507,
+        2.03366
+      ],
+      "regs": 17,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 0.0,
+      "max_err_irregular": 0.0,
+      "max_err_unseen": 3.814697265625e-06,
+      "compile_ms": 0.9218910126946867,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "p0.math_mode": "ieee"
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/suite54_p2_grpo_loss_fwd_f16_best.cu",
+    "gbean": "checkpoints/suite54_p2_grpo_loss_fwd_f16_best.gbean"
+  }
+}

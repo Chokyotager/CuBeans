@@ -13,7 +13,7 @@ _CUH_FILE = _BUNDLE_DIR / 'p1_softmax_fwd.cuh' if 'p1_softmax_fwd.cuh' else None
 _INPUTS_META = json.loads('[{"name": "X", "dtype": "f32", "shape": ["R", "C"]}, {"name": "scale", "dtype": "f32", "shape": []}, {"name": "log_mode", "dtype": "i32", "shape": []}]')
 _OUTPUTS_META = json.loads('[{"name": "Y", "dtype": "f32", "shape": ["R", "C"]}]')
 _DIMS = json.loads('["R", "C"]')
-_VARIANTS = json.loads('[\n  {\n    "index": 0,\n    "variant_id": "bf16_default",\n    "symbol": "bean_softmax_fwd__bf16_default",\n    "target": "cuda",\n    "dtype": "bf16",\n    "mode_consts": {\n      "log_mode": 0\n    },\n    "schedule_q": [\n      3,\n      1,\n      0,\n      2,\n      0,\n      0\n    ],\n    "schedule_dict": {\n      "p0.block_size": 512,\n      "f0.reduce_mode": "smem_tree",\n      "f0.math_mode": "ieee",\n      "f0.unroll": 4,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 1\n    },\n    "rule": {\n      "dtype": "bf16",\n      "mode_eq": {\n        "log_mode": 0\n      },\n      "dim_bounds": {},\n      "is_default": false\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      512,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 1,\n    "variant_id": "f16_default",\n    "symbol": "bean_softmax_fwd__f16_default",\n    "target": "cuda",\n    "dtype": "f16",\n    "mode_consts": {\n      "log_mode": 0\n    },\n    "schedule_q": [\n      2,\n      0,\n      0,\n      1,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f16",\n      "mode_eq": {\n        "log_mode": 0\n      },\n      "dim_bounds": {},\n      "is_default": false\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 2,\n    "variant_id": "f32_default",\n    "symbol": "bean_softmax_fwd__f32_default",\n    "target": "cuda",\n    "dtype": "f32",\n    "mode_consts": {\n      "log_mode": 0\n    },\n    "schedule_q": [\n      2,\n      0,\n      2,\n      0,\n      1,\n      2,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.vec_width": 4,\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.vec_width": 4,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f32",\n      "mode_eq": {\n        "log_mode": 0\n      },\n      "dim_bounds": {},\n      "is_default": false\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 3,\n    "variant_id": "bf16_generic_fallback",\n    "symbol": "bean_softmax_fwd__bf16_generic_fallback",\n    "target": "cuda",\n    "dtype": "bf16",\n    "mode_consts": {},\n    "schedule_q": [\n      2,\n      0,\n      0,\n      1,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "bf16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 4,\n    "variant_id": "f16_generic_fallback",\n    "symbol": "bean_softmax_fwd__f16_generic_fallback",\n    "target": "cuda",\n    "dtype": "f16",\n    "mode_consts": {},\n    "schedule_q": [\n      2,\n      0,\n      0,\n      1,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 5,\n    "variant_id": "f32_generic_fallback",\n    "symbol": "bean_softmax_fwd__f32_generic_fallback",\n    "target": "cuda",\n    "dtype": "f32",\n    "mode_consts": {},\n    "schedule_q": [\n      2,\n      0,\n      2,\n      0,\n      1,\n      2,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.vec_width": 4,\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.vec_width": 4,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f32",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  }\n]')
+_VARIANTS = json.loads('[\n  {\n    "index": 0,\n    "variant_id": "bf16_evolved",\n    "symbol": "bean_softmax_fwd__bf16_evolved",\n    "target": "cuda",\n    "dtype": "bf16",\n    "mode_consts": {},\n    "schedule_q": [\n      2,\n      0,\n      3,\n      0,\n      0,\n      3,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.vec_width": 8,\n      "f0.math_mode": "ieee",\n      "f0.unroll": 1,\n      "p1.vec_width": 8,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "bf16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 1,\n    "variant_id": "f16_evolved",\n    "symbol": "bean_softmax_fwd__f16_evolved",\n    "target": "cuda",\n    "dtype": "f16",\n    "mode_consts": {},\n    "schedule_q": [\n      2,\n      0,\n      3,\n      0,\n      0,\n      1,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.vec_width": 8,\n      "f0.math_mode": "ieee",\n      "f0.unroll": 1,\n      "p1.vec_width": 2,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f16",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  },\n  {\n    "index": 2,\n    "variant_id": "f32_evolved",\n    "symbol": "bean_softmax_fwd__f32_evolved",\n    "target": "cuda",\n    "dtype": "f32",\n    "mode_consts": {},\n    "schedule_q": [\n      2,\n      0,\n      2,\n      0,\n      1,\n      2,\n      0,\n      1\n    ],\n    "schedule_dict": {\n      "p0.block_size": 256,\n      "f0.reduce_mode": "warp_shfl",\n      "f0.vec_width": 4,\n      "f0.math_mode": "ieee",\n      "f0.unroll": 2,\n      "p1.vec_width": 4,\n      "p1.math_mode": "ieee",\n      "p1.unroll": 2\n    },\n    "rule": {\n      "dtype": "f32",\n      "mode_eq": {},\n      "dim_bounds": {},\n      "is_default": true\n    },\n    "metrics": {},\n    "grid_expr": [\n      "R",\n      "1",\n      "1"\n    ],\n    "block_dims": [\n      256,\n      1,\n      1\n    ],\n    "smem_bytes": 0,\n    "warp_size": 32,\n    "skip_plans": 0,\n    "strict_verified": true,\n    "interval_skip_verified": true,\n    "strict_error": ""\n  }\n]')
 
 _TORCH_TO_DTYPE = {
     torch.float32: ("f32", 0),
@@ -37,15 +37,147 @@ def _bean_fill(v, shape, dev, dtype):
     t = _bean_to_tensor(v, dev, dtype)
     return t.expand(shape).clone() if shape else t
 
-def _bean_floordiv_t(a, b):
-    if bool((b == 0).any().item()):
-        raise ZeroDivisionError('integer floor division by zero')
-    return torch.div(a, b, rounding_mode='floor')
+def _bean_div_t(a, b, mask=None):
+    if mask is None:
+        return a / b
+    if not isinstance(mask, torch.Tensor):
+        return (a / b) if bool(mask) else (a * 0.0 if isinstance(a, torch.Tensor) else 0.0)
+    m = mask.to(dtype=torch.bool)
+    at = _bean_to_tensor(a, m.device, torch.float32)
+    bt = _bean_to_tensor(b, m.device, torch.float32)
+    b_safe = torch.where(m, bt, torch.ones((), device=m.device, dtype=torch.float32))
+    return at / b_safe
 
-def _bean_mod_t(a, b):
-    if bool((b == 0).any().item()):
+def _bean_floordiv_t(a, b, mask=None):
+    if mask is None:
+        if isinstance(b, torch.Tensor):
+            if bool((b == 0).any().item()):
+                raise ZeroDivisionError('integer floor division by zero')
+            return torch.div(a, b, rounding_mode='floor')
+        if int(b) == 0:
+            raise ZeroDivisionError('integer floor division by zero')
+        return torch.div(a, int(b), rounding_mode='floor') if isinstance(a, torch.Tensor) else (int(a) // int(b))
+    if not isinstance(mask, torch.Tensor):
+        if not bool(mask):
+            return torch.zeros_like(a, dtype=torch.int64) if isinstance(a, torch.Tensor) else 0
+        return _bean_floordiv_t(a, b, None)
+    m = mask.to(dtype=torch.bool)
+    at = _bean_to_tensor(a, m.device, torch.int64)
+    bt = _bean_to_tensor(b, m.device, torch.int64)
+    if bool(((bt == 0) & m).any().item()):
+        raise ZeroDivisionError('integer floor division by zero')
+    b_safe = torch.where(m, bt, torch.ones((), device=m.device, dtype=torch.int64))
+    return torch.div(at, b_safe, rounding_mode='floor')
+
+def _bean_mod_t(a, b, mask=None):
+    if mask is None:
+        if isinstance(b, torch.Tensor):
+            if bool((b == 0).any().item()):
+                raise ZeroDivisionError('integer modulo by zero')
+            return torch.remainder(a, b)
+        if int(b) == 0:
+            raise ZeroDivisionError('integer modulo by zero')
+        return torch.remainder(a, int(b)) if isinstance(a, torch.Tensor) else (int(a) % int(b))
+    if not isinstance(mask, torch.Tensor):
+        if not bool(mask):
+            return torch.zeros_like(a, dtype=torch.int64) if isinstance(a, torch.Tensor) else 0
+        return _bean_mod_t(a, b, None)
+    m = mask.to(dtype=torch.bool)
+    at = _bean_to_tensor(a, m.device, torch.int64)
+    bt = _bean_to_tensor(b, m.device, torch.int64)
+    if bool(((bt == 0) & m).any().item()):
         raise ZeroDivisionError('integer modulo by zero')
-    return torch.remainder(a, b)
+    b_safe = torch.where(m, bt, torch.ones((), device=m.device, dtype=torch.int64))
+    return torch.remainder(at, b_safe)
+
+def _bean_safe_arg(x, mask, safe_val):
+    if mask is None:
+        return x
+    if not isinstance(mask, torch.Tensor):
+        return x if bool(mask) else safe_val
+    m = mask.to(dtype=torch.bool)
+    xt = _bean_to_tensor(x, m.device, torch.float32)
+    return torch.where(m, xt, torch.tensor(safe_val, device=m.device, dtype=torch.float32))
+
+def _bean_attach_zero_grad(out, deps):
+    if not torch.is_grad_enabled() or not out.is_floating_point() or not deps:
+        return out
+    z = None
+    for d in deps:
+        if isinstance(d, torch.Tensor) and d.requires_grad:
+            # An empty sum connects autograd without reading any skipped values.
+            term = d.unsqueeze(0)[:0].sum().to(device=out.device, dtype=out.dtype)
+            z = term if z is None else (z + term)
+    return (out + z) if z is not None else out
+
+def _bean_where(cond, true_fn, false_fn, dev, dtype, outer_mask=None, shape=None, c_align_fn=None, t_deps=(), f_deps=()):
+    if not isinstance(cond, torch.Tensor):
+        take_t = bool(cond)
+        val = true_fn(outer_mask) if take_t else false_fn(outer_mask)
+        t = _bean_to_tensor(val, dev, dtype)
+        out = t.expand(shape) if (shape is not None and t.shape != shape) else t
+        return _bean_attach_zero_grad(out, f_deps if take_t else t_deps)
+    c = cond.to(device=dev, dtype=torch.bool)
+    if c.ndim == 0:
+        take_t = bool(c.item())
+        val = true_fn(outer_mask) if take_t else false_fn(outer_mask)
+        t = _bean_to_tensor(val, dev, dtype)
+        out = t.expand(shape) if (shape is not None and t.shape != shape) else t
+        return _bean_attach_zero_grad(out, f_deps if take_t else t_deps)
+    if outer_mask is not None and isinstance(outer_mask, torch.Tensor):
+        om = outer_mask.to(device=dev, dtype=torch.bool)
+        mt, mf = om & c, om & (~c)
+    else:
+        mt, mf = c, ~c
+    c_w = c_align_fn(c) if c_align_fn is not None else c
+    has_t, has_f = bool(mt.any().item()), bool(mf.any().item())
+    if has_t and not has_f:
+        t = _bean_to_tensor(true_fn(mt), dev, dtype)
+        out = (t.expand(shape) if t.shape != shape else t) if shape is not None else t.expand(torch.broadcast_shapes(c_w.shape, t.shape))
+        return _bean_attach_zero_grad(out, f_deps)
+    if has_f and not has_t:
+        t = _bean_to_tensor(false_fn(mf), dev, dtype)
+        out = (t.expand(shape) if t.shape != shape else t) if shape is not None else t.expand(torch.broadcast_shapes(c_w.shape, t.shape))
+        return _bean_attach_zero_grad(out, t_deps)
+    if not has_t and not has_f:
+        out = torch.zeros(shape if shape is not None else c_w.shape, device=dev, dtype=dtype)
+        return _bean_attach_zero_grad(out, t_deps + f_deps)
+    tv = _bean_to_tensor(true_fn(mt), dev, dtype)
+    fv = _bean_to_tensor(false_fn(mf), dev, dtype)
+    out = torch.where(c_w, tv, fv)
+    return out.expand(shape) if (shape is not None and out.shape != shape) else out
+
+def _bean_and(lhs, rhs_fn, dev, outer_mask=None, shape=None, l_align_fn=None):
+    if not isinstance(lhs, torch.Tensor):
+        if not bool(lhs):
+            return torch.zeros(shape, device=dev, dtype=torch.bool) if shape is not None else False
+        val = rhs_fn(outer_mask)
+        t = _bean_to_tensor(val, dev, torch.bool)
+        return t.expand(shape) if (shape is not None and t.shape != shape) else t
+    lt = lhs.to(device=dev, dtype=torch.bool)
+    mt = (outer_mask.to(device=dev, dtype=torch.bool) & lt) if isinstance(outer_mask, torch.Tensor) else lt
+    lt_w = l_align_fn(lt) if l_align_fn is not None else lt
+    if not bool(mt.any().item()):
+        return torch.zeros(shape if shape is not None else lt_w.shape, device=dev, dtype=torch.bool)
+    rt = _bean_to_tensor(rhs_fn(mt), dev, torch.bool)
+    out = lt_w & rt
+    return out.expand(shape) if (shape is not None and out.shape != shape) else out
+
+def _bean_or(lhs, rhs_fn, dev, outer_mask=None, shape=None, l_align_fn=None):
+    if not isinstance(lhs, torch.Tensor):
+        if bool(lhs):
+            return torch.ones(shape, device=dev, dtype=torch.bool) if shape is not None else True
+        val = rhs_fn(outer_mask)
+        t = _bean_to_tensor(val, dev, torch.bool)
+        return t.expand(shape) if (shape is not None and t.shape != shape) else t
+    lt = lhs.to(device=dev, dtype=torch.bool)
+    mf = (outer_mask.to(device=dev, dtype=torch.bool) & (~lt)) if isinstance(outer_mask, torch.Tensor) else (~lt)
+    lt_w = l_align_fn(lt) if l_align_fn is not None else lt
+    if not bool(mf.any().item()):
+        return torch.ones(shape if shape is not None else lt_w.shape, device=dev, dtype=torch.bool)
+    rt = _bean_to_tensor(rhs_fn(mf), dev, torch.bool)
+    out = lt_w | rt
+    return out.expand(shape) if (shape is not None and out.shape != shape) else out
 
 
 def _torch_fallback_softmax_fwd(X: torch.Tensor, scale: float, log_mode: int):
@@ -58,7 +190,7 @@ def _torch_fallback_softmax_fwd(X: torch.Tensor, scale: float, log_mode: int):
     l = torch.exp(_lse_x0 - m.unsqueeze(1)).sum(dim=1)
     lse = (m + torch.log(l))
     log_p = ((X.float() * scale) - lse.unsqueeze(-1))
-    Y = (torch.where(_bean_to_tensor((log_mode == 0), _dev, torch.bool), torch.exp(log_p), log_p)).to(torch.float32)
+    Y = (_bean_where((log_mode == 0), lambda _m1: torch.exp(log_p), lambda _m2: log_p, _dev, torch.float32, None, (R, C), None, (log_p,), (log_p,))).to(torch.float32)
     return Y
 
 _LIB = None

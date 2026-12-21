@@ -1,0 +1,21 @@
+// Binary Focal Loss with Logits Forward (Lin et al., RetinaNet):
+// p = sigmoid(x), p_t = y*p + (1-y)*(1-p), bce = max(x, 0) - x*y + log(1 + exp(-|x|))
+// alpha_t = y*alpha + (1-y)*(1-alpha), L = alpha_t * (1 - p_t)^gamma * bce
+bean focal_loss_fwd(
+    Logits: f32[N],
+    Targets: f32[N],
+    alpha: f32,
+    gamma: f32
+) -> (Loss: f32[N]) {
+  par i in 0..N {
+    let x = Logits[i]
+    let y = Targets[i]
+    let p = 1.0 / (1.0 + exp(-x))
+    let pt = y * p + (1.0 - y) * (1.0 - p)
+    let one_m_pt = max(1.0 - pt, 1e-7)
+    let mod_factor = exp(gamma * log(one_m_pt))
+    let bce = max(x, 0.0) - x * y + log(1.0 + exp(-abs(x)))
+    let alpha_t = y * alpha + (1.0 - y) * (1.0 - alpha)
+    Loss[i] := alpha_t * mod_factor * bce
+  }
+}

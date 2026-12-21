@@ -1,0 +1,23 @@
+// RMSNorm Backward with Saved Rstd (exact Liger training API):
+// Only 1 fold pass over X/dY + 1 row-blocked atomic epilogue.
+bean rmsnorm_bwd_saved(
+    X: f32[R, D],
+    W: f32[D],
+    dY: f32[R, D],
+    Rstd: f32[R],
+    weight_offset: f32
+) -> (dX: f32[R, D], dW: f32[D]) {
+  par r in 0..R {
+    let inv_rms = Rstd[r]
+    let dot_val = tile_fold d in 0..D using Sum {
+      dY[r, d] * (W[d] + weight_offset) * X[r, d]
+    }
+    let coeff = (inv_rms * inv_rms * inv_rms) * (dot_val / f32(D))
+    par d in 0..D {
+      let x = X[r, d]
+      let dy = dY[r, d]
+      dX[r, d] := inv_rms * (dy * (W[d] + weight_offset)) - coeff * x
+      scatter_add dW[d] += dy * x * inv_rms
+    }
+  }
+}

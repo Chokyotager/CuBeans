@@ -123,19 +123,19 @@ def _build_54_specs(budget: int) -> List[Dict[str, Any]]:
              al={"B": 1, "H": 4, "Nq": 32, "D": 32}, ir={"B": 1, "H": 5, "Nq": 29, "D": 37}, un={"B": 2, "H": 4, "Nq": 41, "D": 64},
              bsh=[{"B": 2, "H": 16, "Nq": 512, "D": 64}, {"B": 2, "H": 16, "Nq": 2048, "D": 128}, {"B": 4, "H": 32, "Nq": 2048, "D": 128}]),
         dict(name="gqa_flex_attn_bwd_dq", spec="specs/attention/gqa_flex_attn_bwd_dq.bean", tier="p2",
-             dtypes=["f32"],
+             dtypes=["f32"], optimize=False,
              al={"B": 1, "H": 4, "H_kv": 2, "Nq": 32, "Nkv": 32, "D": 32},
              ir={"B": 1, "H": 4, "H_kv": 2, "Nq": 19, "Nkv": 23, "D": 32},
              un={"B": 2, "H": 4, "H_kv": 2, "Nq": 29, "Nkv": 31, "D": 32},
              bsh=attn_bwd_3, sc={"scale": 0.125, "softcap": 50.0, "window": 512, "sinks": 16, "is_causal": 1, "gqa_groups": 4}),
         dict(name="gqa_flex_attn_bwd_dk", spec="specs/attention/gqa_flex_attn_bwd_dk.bean", tier="p2",
-             dtypes=["f32"],
+             dtypes=["f32"], optimize=False,
              al={"B": 1, "H": 4, "H_kv": 2, "Nq": 32, "Nkv": 32, "D": 32},
              ir={"B": 1, "H": 4, "H_kv": 2, "Nq": 19, "Nkv": 23, "D": 32},
              un={"B": 2, "H": 4, "H_kv": 2, "Nq": 29, "Nkv": 31, "D": 32},
              bsh=attn_bwd_3, sc={"scale": 0.125, "softcap": 50.0, "window": 512, "sinks": 16, "is_causal": 1, "gqa_groups": 4}),
         dict(name="gqa_flex_attn_bwd_dv", spec="specs/attention/gqa_flex_attn_bwd_dv.bean", tier="p2",
-             dtypes=["f32"],
+             dtypes=["f32"], optimize=False,
              al={"B": 1, "H": 4, "H_kv": 2, "Nq": 32, "Nkv": 32, "D": 32},
              ir={"B": 1, "H": 4, "H_kv": 2, "Nq": 19, "Nkv": 23, "D": 32},
              un={"B": 2, "H": 4, "H_kv": 2, "Nq": 29, "Nkv": 31, "D": 32},
@@ -202,6 +202,7 @@ def _build_54_specs(budget: int) -> List[Dict[str, Any]]:
              al={"B": 2, "N": 16, "NP": 19, "C": 32, "K": 4}, ir={"B": 2, "N": 19, "NP": 22, "C": 37, "K": 4}, un={"B": 3, "N": 24, "NP": 27, "C": 48, "K": 4},
              bsh=[{"B": 4, "N": 512, "NP": 515, "C": 1536, "K": 4}, {"B": 4, "N": 2048, "NP": 2051, "C": 3072, "K": 4}, {"B": 8, "N": 2048, "NP": 2051, "C": 3072, "K": 4}]),
         dict(name="grn_conv4_silu_bwd_dx", spec="specs/grn/grn_conv4_silu_bwd_dx.bean", tier="p3",
+             optimize=False,
              al={"B": 2, "N": 16, "NP": 19, "C": 32, "K": 4}, ir={"B": 2, "N": 19, "NP": 22, "C": 37, "K": 4}, un={"B": 3, "N": 24, "NP": 27, "C": 48, "K": 4},
              bsh=[{"B": 4, "N": 512, "NP": 515, "C": 1536, "K": 4}, {"B": 4, "N": 2048, "NP": 2051, "C": 3072, "K": 4}, {"B": 8, "N": 2048, "NP": 2051, "C": 3072, "K": 4}]),
         dict(name="grn_conv4_silu_bwd_dw", spec="specs/grn/grn_conv4_silu_bwd_dw.bean", tier="p3",
@@ -287,6 +288,8 @@ def main() -> int:
     ap.add_argument("--gpus", type=str, default="0,1")
     ap.add_argument("--nvrtc-threads", type=int, default=8)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--resume-exhaustive", action="store_true",
+                    help="Reuse already-completed provable exhaustive (total_space <= budget) checkpoints and re-evolve all large-space campaigns.")
     args = ap.parse_args()
 
     gpu_ids = [int(x) for x in args.gpus.split(",") if x.strip()]
@@ -295,12 +298,13 @@ def main() -> int:
     campaigns: List[Dict[str, Any]] = []
     for c in all_campaigns:
         rp = CHECKPOINTS_DIR / f"{c['out_prefix']}_report.json"
-        if args.resume and rp.exists():
+        if (args.resume or args.resume_exhaustive) and rp.exists():
             try:
                 rep = json.loads(rp.read_text())
                 if rep.get("evolved_best", {}).get("passed"):
-                    cached_results.append(rep)
-                    continue
+                    if args.resume or (args.resume_exhaustive and rep.get("exhaustive_global_opt")):
+                        cached_results.append(rep)
+                        continue
             except Exception:
                 pass
         campaigns.append(c)

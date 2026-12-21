@@ -92,9 +92,15 @@ __device__ __forceinline__ float bean_bf16_to_f32(unsigned short h) {
   return __uint_as_float(((unsigned int)h) << 16);
 }
 __device__ __forceinline__ unsigned short bean_f32_to_bf16(float x) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+  unsigned short h;
+  asm("cvt.rn.bf16.f32 %0, %1;" : "=h"(h) : "f"(x));
+  return h;
+#else
   unsigned int u = __float_as_uint(x);
   if ((u & 0x7FFFFFFFu) > 0x7F800000u) return 0x7FC0u;
   return (unsigned short)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
+#endif
 }
 __device__ __forceinline__ float bean_f16_to_f32(unsigned short h) {
   float f;
@@ -107,15 +113,39 @@ __device__ __forceinline__ unsigned short bean_f32_to_f16(float x) {
   return h;
 }
 __device__ __forceinline__ unsigned int bean_pack_bf16x2(float a, float b) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+  unsigned int r;
+  asm("cvt.rn.bf16x2.f32 %0, %2, %1;" : "=r"(r) : "f"(a), "f"(b));
+  return r;
+#else
   return (unsigned int)bean_f32_to_bf16(a) | (((unsigned int)bean_f32_to_bf16(b)) << 16);
+#endif
+}
+__device__ __forceinline__ uint2 bean_pack_bf16x4(float a, float b, float c, float d) {
+  return make_uint2(bean_pack_bf16x2(a, b), bean_pack_bf16x2(c, d));
+}
+__device__ __forceinline__ uint4 bean_pack_bf16x8(float a, float b, float c, float d, float e, float f, float g, float h) {
+  return make_uint4(bean_pack_bf16x2(a, b), bean_pack_bf16x2(c, d), bean_pack_bf16x2(e, f), bean_pack_bf16x2(g, h));
 }
 __device__ __forceinline__ unsigned int bean_pack_f16x2(float a, float b) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+  unsigned int r;
+  asm("cvt.rn.f16x2.f32 %0, %2, %1;" : "=r"(r) : "f"(a), "f"(b));
+  return r;
+#else
   return (unsigned int)bean_f32_to_f16(a) | (((unsigned int)bean_f32_to_f16(b)) << 16);
+#endif
+}
+__device__ __forceinline__ uint2 bean_pack_f16x4(float a, float b, float c, float d) {
+  return make_uint2(bean_pack_f16x2(a, b), bean_pack_f16x2(c, d));
+}
+__device__ __forceinline__ uint4 bean_pack_f16x8(float a, float b, float c, float d, float e, float f, float g, float h) {
+  return make_uint4(bean_pack_f16x2(a, b), bean_pack_f16x2(c, d), bean_pack_f16x2(e, f), bean_pack_f16x2(g, h));
 }
 
-// Variant [0]: bf16_default | dtype=bf16 | modes={} | rule=(dtype_code == 2)
+// Variant [0]: bf16_evolved | dtype=bf16 | modes={} | rule=(dtype_code == 2)
 extern "C" __global__ void __launch_bounds__(64)
-bean_rope_fwd__bf16_default(
+bean_rope_fwd__bf16_evolved(
     const unsigned short* __restrict__ Q,
     const unsigned short* __restrict__ Cos,
     const unsigned short* __restrict__ Sin,
@@ -143,9 +173,9 @@ bean_rope_fwd__bf16_default(
   }
 }
 
-// Variant [1]: f16_default | dtype=f16 | modes={} | rule=(dtype_code == 1)
-extern "C" __global__ void __launch_bounds__(256)
-bean_rope_fwd__f16_default(
+// Variant [1]: f16_evolved | dtype=f16 | modes={} | rule=(dtype_code == 1)
+extern "C" __global__ void __launch_bounds__(64)
+bean_rope_fwd__f16_evolved(
     const unsigned short* __restrict__ Q,
     const unsigned short* __restrict__ Cos,
     const unsigned short* __restrict__ Sin,
@@ -163,7 +193,7 @@ bean_rope_fwd__f16_default(
   int bh = _rem_bid;
   int tid = threadIdx.x;
   #pragma unroll 2
-  for (int d = tid; d < Dh; d += 256) {
+  for (int d = tid; d < Dh; d += 64) {
     float q0 = bean_f16_to_f32(Q[(((((((u64)(bh) * (u64)(T)) + (u64)(t)) * 2ULL) + 0ULL) * (u64)(Dh)) + (u64)(d))]);
     float q1 = bean_f16_to_f32(Q[(((((((u64)(bh) * (u64)(T)) + (u64)(t)) * 2ULL) + 1ULL) * (u64)(Dh)) + (u64)(d))]);
     float c = bean_f16_to_f32(Cos[(((u64)(t) * (u64)(Dh)) + (u64)(d))]);
@@ -173,9 +203,9 @@ bean_rope_fwd__f16_default(
   }
 }
 
-// Variant [2]: f32_default | dtype=f32 | modes={} | rule=(dtype_code == 0)
-extern "C" __global__ void __launch_bounds__(256)
-bean_rope_fwd__f32_default(
+// Variant [2]: f32_evolved | dtype=f32 | modes={} | rule=(dtype_code == 0)
+extern "C" __global__ void __launch_bounds__(64)
+bean_rope_fwd__f32_evolved(
     const float* __restrict__ Q,
     const float* __restrict__ Cos,
     const float* __restrict__ Sin,
@@ -193,7 +223,7 @@ bean_rope_fwd__f32_default(
   int bh = _rem_bid;
   int tid = threadIdx.x;
   #pragma unroll 2
-  for (int d = tid; d < Dh; d += 256) {
+  for (int d = tid; d < Dh; d += 64) {
     float q0 = Q[(((((((u64)(bh) * (u64)(T)) + (u64)(t)) * 2ULL) + 0ULL) * (u64)(Dh)) + (u64)(d))];
     float q1 = Q[(((((((u64)(bh) * (u64)(T)) + (u64)(t)) * 2ULL) + 1ULL) * (u64)(Dh)) + (u64)(d))];
     float c = Cos[(((u64)(t) * (u64)(Dh)) + (u64)(d))];
@@ -222,22 +252,22 @@ static inline int bean_dispatch_rope_fwd(
     cudaStream_t stream = 0) {
   int __vid = bean_select_variant_rope_fwd(dtype_code, BH, T, Dh);
   switch (__vid) {
-    case 0: { // bf16_default
+    case 0: { // bf16_evolved
       dim3 __grid((unsigned)(BH * T), (unsigned)(1), (unsigned)(1));
       dim3 __block(64u, 1u, 1u);
-      bean_rope_fwd__bf16_default<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(Q), reinterpret_cast<const unsigned short*>(Cos), reinterpret_cast<const unsigned short*>(Sin), reinterpret_cast<unsigned short*>(Out), BH, T, Dh);
+      bean_rope_fwd__bf16_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(Q), reinterpret_cast<const unsigned short*>(Cos), reinterpret_cast<const unsigned short*>(Sin), reinterpret_cast<unsigned short*>(Out), BH, T, Dh);
       return 0;
     }
-    case 1: { // f16_default
+    case 1: { // f16_evolved
       dim3 __grid((unsigned)(BH * T), (unsigned)(1), (unsigned)(1));
-      dim3 __block(256u, 1u, 1u);
-      bean_rope_fwd__f16_default<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(Q), reinterpret_cast<const unsigned short*>(Cos), reinterpret_cast<const unsigned short*>(Sin), reinterpret_cast<unsigned short*>(Out), BH, T, Dh);
+      dim3 __block(64u, 1u, 1u);
+      bean_rope_fwd__f16_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const unsigned short*>(Q), reinterpret_cast<const unsigned short*>(Cos), reinterpret_cast<const unsigned short*>(Sin), reinterpret_cast<unsigned short*>(Out), BH, T, Dh);
       return 0;
     }
-    case 2: { // f32_default
+    case 2: { // f32_evolved
       dim3 __grid((unsigned)(BH * T), (unsigned)(1), (unsigned)(1));
-      dim3 __block(256u, 1u, 1u);
-      bean_rope_fwd__f32_default<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const float*>(Q), reinterpret_cast<const float*>(Cos), reinterpret_cast<const float*>(Sin), reinterpret_cast<float*>(Out), BH, T, Dh);
+      dim3 __block(64u, 1u, 1u);
+      bean_rope_fwd__f32_evolved<<<__grid, __block, 0u, stream>>>(reinterpret_cast<const float*>(Q), reinterpret_cast<const float*>(Cos), reinterpret_cast<const float*>(Sin), reinterpret_cast<float*>(Out), BH, T, Dh);
       return 0;
     }
     default: return -1;

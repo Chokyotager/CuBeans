@@ -246,7 +246,8 @@ def _prepare_campaign_on_cpu(
         for si, sh in enumerate(b_shapes)
     ]
 
-    exhaustive = (total_space <= budget)
+    exhaustive_cap = (2 * budget) if run_random_baseline else budget
+    exhaustive = (total_space <= exhaustive_cap)
     initial_list: List[Tuple[List[int], str]] = [(default_q, "seed")]
     if exhaustive:
         # Exhaustive cap: evaluate every unique valid schedule ONCE (guaranteed global optimum, zero duplicate work!)
@@ -396,6 +397,7 @@ def _finalize_and_verify_strict(
     t_gpu_active: float,
     optimize: bool,
     verify_strict: bool,
+    sampler: str = "pt_emc",
 ) -> Dict[str, Any]:
     """Runs off the GPU thread (on async Lean 4 pool): proves strict_v1 and writes artifacts & JSON report."""
     if best_ev.passed and best_cv is not None and verify_strict:
@@ -446,6 +448,7 @@ def _finalize_and_verify_strict(
         "schema_dim": n_coords,
         "total_space": total_space,
         "budget": budget,
+        "sampler": "exhaustive" if exhaustive else sampler,
         "exhaustive_global_opt": exhaustive,
         "gpu_wall_s": round(gpu_wall_s, 3),
         "tier1_evals": total_tier1_evals,
@@ -470,7 +473,7 @@ def _finalize_and_verify_strict(
         },
     }
     json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    mode_tag = "EXHAUST" if exhaustive else f"B={budget}"
+    mode_tag = "EXHAUST" if exhaustive else f"{sampler.upper()}:{budget}"
     nsh_tag = f"{len(bench_shapes)}sh"
     print(f"  [DONE {out_prefix:26s} {mode_tag:7s} {nsh_tag}] Seed={seed_ev.cand_ms:.4f}ms | Best={best_ev.cand_ms:.4f}ms "
           f"({speedup_vs_seed:.3f}x seed) | strict_v1={best_ev.strict_v1_ok} | "
@@ -500,13 +503,14 @@ def evolve_bean_kernel(
     allow_fast_math: bool = False,
     batch_size: int = 64,
     run_random_baseline: bool = True,
+    sampler: str = "pt_emc",
     nvrtc_threads: Optional[int] = None,
     persistent_ctx: Optional[PersistentGpuContext] = None,
     prepared: Optional[_PreparedCampaign] = None,
     lean_pool: Optional[ThreadPoolExecutor] = None,
     compile_pool: Optional[Any] = None,
 ) -> Any:
-    """Run fat-CUBIN multi-shape geomean PT-DHMC + MAP-Elites evolution on ANY `.bean`/`.gbean` spec."""
+    """Run fat-CUBIN multi-shape geomean PT-EMC (or PT-DHMC) + MAP-Elites evolution on ANY `.bean`/`.gbean` spec."""
     if load_worker_lib() is None:
         raise RuntimeError("Missing build/libcubean_evo_worker.so — run `make build/libcubean_evo_worker.so`.")
 
@@ -606,127 +610,439 @@ def evolve_bean_kernel(
 
         if not prep.exhaustive:
 
-            # 2. Double-Buffered PT-DHMC + MAP-Elites QD Evolution
+            # 2. Double-Buffered PT-EMC (Liang & Wong Evolutionary Monte Carlo) / PT-DHMC + MAP-Elites Evolution
             evo_seen = {tuple(default_q)}
             niches: Dict[Tuple[int, int], ScheduleEval] = {}
+            top_elites: List[ScheduleEval] = []
             coord_sum: List[List[float]] = [[0.0] * sz for sz in dims_vec]
             coord_cnt: List[List[int]] = [[0] * sz for sz in dims_vec]
+            coord_fail: List[List[int]] = [[0] * sz for sz in dims_vec]
+            coord_tot: List[List[int]] = [[0] * sz for sz in dims_vec]
             passed_cnt = 0
             passed_lm_sum = 0.0
+
+            # Precompute AST-node blocks, categorical flags, and interacting coordinate pairs for PT-EMC
+            knobs = prep.cv0.schema.knobs
+            node_to_coords: Dict[str, List[int]] = {}
+            is_categorical: List[bool] = []
+            for ci, kn in enumerate(knobs):
+                node_to_coords.setdefault(kn.node_id, []).append(ci)
+                is_cat = (
+                    (len(kn.values) > 0 and isinstance(kn.values[0], str))
+                    or kn.field in ("reduce_mode", "mma_mode", "mma_order", "math_mode")
+                )
+                is_categorical.append(is_cat)
+            node_blocks: List[List[int]] = list(node_to_coords.values())
+            active_coords: List[int] = [d for d in range(n_coords) if dims_vec[d] > 1]
+
+            # Pairwise interaction table: same-node pairs + p0 cross-node pairs (capped at 48 for O(1) speed!)
+            inter_pairs: List[Tuple[int, int]] = []
+            p0_coords = node_to_coords.get(knobs[0].node_id, []) if knobs else []
+            for blk_cs in node_blocks:
+                for i_a in range(len(blk_cs)):
+                    for i_b in range(i_a + 1, len(blk_cs)):
+                        ca, cb = blk_cs[i_a], blk_cs[i_b]
+                        if dims_vec[ca] > 1 and dims_vec[cb] > 1:
+                            inter_pairs.append((ca, cb))
+            for ca in p0_coords:
+                if dims_vec[ca] <= 1:
+                    continue
+                for cb in active_coords:
+                    if cb > ca and (ca, cb) not in inter_pairs and len(inter_pairs) < 48:
+                        inter_pairs.append((ca, cb))
+            pair_sum: List[Dict[Tuple[int, int], float]] = [{} for _ in inter_pairs]
+            pair_cnt: List[Dict[Tuple[int, int], int]] = [{} for _ in inter_pairs]
 
             def _record_evo(ev: ScheduleEval) -> None:
                 nonlocal passed_cnt, passed_lm_sum
                 evo_evals.append(ev)
+                for d, v in enumerate(ev.q_vec):
+                    coord_tot[d][v] += 1
+                    if not ev.passed:
+                        coord_fail[d][v] += 1
                 if not ev.passed:
                     return
                 n_key = (int(ev.regs // 32), int(ev.smem_bytes // 4096))
                 if n_key not in niches or ev.cand_ms < niches[n_key].cand_ms:
                     niches[n_key] = ev
+                top_elites.append(ev)
+                if len(top_elites) > 32:
+                    top_elites.sort(key=lambda x: x.cand_ms)
+                    del top_elites[24:]
                 lm = math.log(max(ev.cand_ms, 1e-6))
                 passed_cnt += 1
                 passed_lm_sum += lm
+                mean_lm = passed_lm_sum / passed_cnt
                 for d, v in enumerate(ev.q_vec):
                     coord_sum[d][v] += lm
                     coord_cnt[d][v] += 1
+                for pi, (da, db) in enumerate(inter_pairs):
+                    key = (ev.q_vec[da], ev.q_vec[db])
+                    ca_n = coord_cnt[da][key[0]]
+                    cb_n = coord_cnt[db][key[1]]
+                    pred_add = (
+                        mean_lm
+                        + 0.45 * (coord_sum[da][key[0]] / ca_n - mean_lm)
+                        + 0.45 * (coord_sum[db][key[1]] / cb_n - mean_lm)
+                    )
+                    resid = lm - pred_add
+                    pair_sum[pi][key] = pair_sum[pi].get(key, 0.0) + resid
+                    pair_cnt[pi][key] = pair_cnt[pi].get(key, 0) + 1
 
             def _surrogate_energy(q: List[int]) -> float:
                 mean_lm = passed_lm_sum / passed_cnt if passed_cnt > 0 else 0.0
                 e = mean_lm
                 for d, v in enumerate(q):
                     c = coord_cnt[d][v]
+                    tot = coord_tot[d][v]
                     if c > 0:
                         e += 0.45 * (coord_sum[d][v] / c - mean_lm)
                     else:
-                        e -= 0.08
+                        e -= 0.06
+                    if tot >= 3:
+                        fail_rate = coord_fail[d][v] / tot
+                        if fail_rate > 0.25:
+                            e += 1.5 * fail_rate
+                    e -= 0.03 / math.sqrt(1.0 + tot)
+                if passed_cnt >= 16 and inter_pairs:
+                    for pi, (da, db) in enumerate(inter_pairs):
+                        key = (q[da], q[db])
+                        pc = pair_cnt[pi].get(key, 0)
+                        if pc >= 2:
+                            e += 0.25 * (pair_sum[pi][key] / pc)
                 return e
-
-            def _propose_pt_dhmc(cur_best_q: List[int]) -> Tuple[List[int], str]:
-                temps = [0.02, 0.05, 0.12, 0.25, 0.5, 0.9, 1.5, 2.5]
-                replicas = [list(cur_best_q) for _ in temps]
-                for ri in range(1, len(replicas)):
-                    for _ in range(ri):
-                        d = rng.randrange(n_coords)
-                        replicas[ri][d] = rng.randrange(dims_vec[d])
-                energies = [_surrogate_energy(q) for q in replicas]
-                best_prop: Optional[List[int]] = None
-                best_e = float("inf")
-                for step in range(4):
-                    for ri, T in enumerate(temps):
-                        q = replicas[ri]
-                        e = energies[ri]
-                        order = list(range(n_coords))
-                        rng.shuffle(order)
-                        for d in order:
-                            if dims_vec[d] <= 1:
-                                continue
-                            mom = -math.log(max(rng.random(), 1e-9))
-                            direction = 1 if rng.random() < 0.5 else -1
-                            ov = q[d]
-                            nv = ov + direction
-                            if nv < 0 or nv >= dims_vec[d]:
-                                continue
-                            q[d] = nv
-                            pe = _surrogate_energy(q)
-                            du = (pe - e) / T
-                            if mom > du:
-                                e = pe
-                                if tuple(q) not in evo_seen and pe < best_e:
-                                    best_e = pe
-                                    best_prop = list(q)
-                            else:
-                                q[d] = ov
-                        energies[ri] = e
-                    for ri in range(step % 2, len(temps) - 1, 2):
-                        la = (energies[ri] - energies[ri + 1]) * (1.0 / temps[ri] - 1.0 / temps[ri + 1])
-                        if la >= 0.0 or math.log(max(rng.random(), 1e-9)) < la:
-                            replicas[ri], replicas[ri + 1] = replicas[ri + 1], replicas[ri]
-                            energies[ri], energies[ri + 1] = energies[ri + 1], energies[ri]
-                if best_prop is not None:
-                    return best_prop, "dhmc"
-                if niches:
-                    elites = sorted(niches.values(), key=lambda x: x.cand_ms)
-                    base = list(elites[rng.randrange(min(len(elites), 3))].q_vec)
-                    for _ in range(100):
-                        cand = list(base)
-                        d = rng.randrange(n_coords)
-                        if dims_vec[d] > 1:
-                            cand[d] = (cand[d] + 1 + rng.randrange(dims_vec[d] - 1)) % dims_vec[d]
-                        if tuple(cand) not in evo_seen:
-                            return cand, "mut"
-                for _ in range(200):
-                    cand = [rng.randrange(sz) for sz in dims_vec]
-                    if tuple(cand) not in evo_seen:
-                        return cand, "explore"
-                return [], "exhausted"
 
             if seed_ev.passed:
                 _record_evo(seed_ev)
                 evo_evals.pop()
 
             remaining = min(budget, prep.total_space) - 1
-            step_i = 0
 
-            def _make_batch(n_take: int) -> List[Tuple[List[int], str]]:
-                nonlocal step_i
-                out_b: List[Tuple[List[int], str]] = []
-                for _ in range(n_take):
-                    step_i += 1
-                    if step_i % 4 == 3 and len(niches) >= 2:
-                        elites = sorted(niches.values(), key=lambda x: x.cand_ms)
-                        qa = elites[rng.randrange(min(len(elites), 4))].q_vec
-                        qb = elites[rng.randrange(len(elites))].q_vec
-                        cand = [qa[d] if rng.random() < 0.5 else qb[d] for d in range(n_coords)]
-                        if tuple(cand) in evo_seen:
-                            cand, tag = _propose_pt_dhmc(best_ev.q_vec)
+            if sampler == "pt_emc":
+                # --- Persistent Multi-Temperature Parallel Tempering + Evolutionary Monte Carlo (Liang & Wong) ---
+                n_rep = 12
+                emc_temps = [0.015 * ((1.50 / 0.015) ** (r / max(1, n_rep - 1))) for r in range(n_rep)]
+                emc_betas = [1.0 / t for t in emc_temps]
+                rep_q: List[List[int]] = [list(default_q) for _ in range(n_rep)]
+                init_e = math.log(max(seed_ev.cand_ms, 1e-6)) if seed_ev.passed else 6.0
+                rep_e: List[float] = [init_e] * n_rep
+                for ri in range(1, n_rep):
+                    n_kick = max(1, min(len(active_coords), 1 + ri // 2))
+                    for d in (rng.sample(active_coords, n_kick) if active_coords else []):
+                        rep_q[ri][d] = rng.randrange(dims_vec[d])
+                    rep_e[ri] = 6.0
+
+                batch_meta_map: Dict[Tuple[int, ...], Tuple[str, int, int, int]] = {}
+                next_pair_id = 0
+
+                def _emc_crossover_pair(qa: List[int], qb: List[int]) -> Tuple[List[int], List[int]]:
+                    """Symmetric AST-node-block exchange crossover (or 1-point / uniform if < 2 node blocks)."""
+                    c1, c2 = list(qa), list(qb)
+                    if len(node_blocks) >= 2 and rng.random() < 0.70:
+                        k_swap = rng.randint(1, len(node_blocks) - 1)
+                        chosen_blks = rng.sample(node_blocks, k_swap)
+                        for blk_cs in chosen_blks:
+                            for d in blk_cs:
+                                c1[d], c2[d] = c2[d], c1[d]
+                    elif n_coords >= 2:
+                        if rng.random() < 0.5:
+                            cut = rng.randint(1, n_coords - 1)
+                            c1[cut:], c2[cut:] = qb[cut:], qa[cut:]
                         else:
-                            tag = "xover"
-                    else:
-                        cand, tag = _propose_pt_dhmc(best_ev.q_vec)
-                    if not cand or tuple(cand) in evo_seen:
-                        break
-                    evo_seen.add(tuple(cand))
-                    out_b.append((cand, tag))
-                return out_b
+                            for d in range(n_coords):
+                                if rng.random() < 0.5:
+                                    c1[d], c2[d] = c2[d], c1[d]
+                    return c1, c2
+
+                def _emc_snooker(qi: List[int], anchor: List[int], temp: float) -> List[int]:
+                    """Discrete Liang-Wong snooker move along line through (qi, anchor)."""
+                    cand = list(qi)
+                    stretch = rng.choice((-1, 1, 2)) if temp > 0.15 else rng.choice((1, 2))
+                    for d in active_coords:
+                        if qi[d] == anchor[d]:
+                            if rng.random() < (0.08 if temp < 0.2 else 0.18):
+                                cand[d] = rng.randrange(dims_vec[d])
+                        elif is_categorical[d]:
+                            if rng.random() < 0.55:
+                                cand[d] = anchor[d]
+                            elif rng.random() < 0.2:
+                                cand[d] = rng.randrange(dims_vec[d])
+                        else:
+                            nv = qi[d] + stretch * (anchor[d] - qi[d])
+                            cand[d] = max(0, min(dims_vec[d] - 1, nv))
+                    return cand
+
+                def _emc_gibbs_mutate(qi: List[int], temp: float) -> List[int]:
+                    """Surrogate-guided Boltzmann-Gibbs mutation across 1..3 coordinates (categorical + ordinal safe)."""
+                    cand = list(qi)
+                    if not active_coords:
+                        return cand
+                    n_mut = 1 if (temp < 0.1 and rng.random() < 0.65) else rng.randint(1, min(3, len(active_coords)))
+                    for d in rng.sample(active_coords, n_mut):
+                        sz = dims_vec[d]
+                        if passed_cnt >= 8 and rng.random() < 0.75:
+                            es = []
+                            orig_v = cand[d]
+                            for v in range(sz):
+                                cand[d] = v
+                                es.append(_surrogate_energy(cand))
+                            cand[d] = orig_v
+                            emin = min(es)
+                            eff_t = max(temp, 0.03)
+                            ws = [math.exp(max(-40.0, -(ev_i - emin) / eff_t)) for ev_i in es]
+                            tot_w = sum(ws)
+                            r_u = rng.random() * tot_w
+                            acc_w = 0.0
+                            chosen = sz - 1
+                            for v, w in enumerate(ws):
+                                acc_w += w
+                                if acc_w >= r_u:
+                                    chosen = v
+                                    break
+                            cand[d] = chosen
+                        else:
+                            cand[d] = rng.randrange(sz)
+                    return cand
+
+                def _make_batch_emc(n_take: int) -> List[Tuple[List[int], str]]:
+                    nonlocal next_pair_id
+                    pool_cands: List[Tuple[float, List[int], str, Tuple[str, int, int, int]]] = []
+                    pure_cands: List[Tuple[List[int], str, Tuple[str, int, int, int]]] = []
+                    local_seen = set(evo_seen)
+                    n_pure_target = max(1, n_take // 4)
+                    n_screen_target = max(n_take * 3, n_take + 32)
+
+                    if passed_cnt < 8:
+                        for ri in range(n_rep):
+                            t_q = tuple(rep_q[ri])
+                            if t_q not in local_seen:
+                                local_seen.add(t_q)
+                                pure_cands.append((list(rep_q[ri]), "emc_init", ("mut", ri, -1, -1)))
+
+                    attempts = 0
+                    max_attempts = max(n_screen_target * 6, 400)
+                    elites_sorted = sorted(top_elites, key=lambda x: x.cand_ms) if top_elites else []
+                    niche_list = sorted(niches.values(), key=lambda x: x.cand_ms) if niches else []
+
+                    while (len(pool_cands) < n_screen_target or len(pure_cands) < n_pure_target) and attempts < max_attempts:
+                        attempts += 1
+                        mv = rng.random()
+                        ri = rng.randrange(n_rep)
+                        T_i = emc_temps[ri]
+
+                        if mv < 0.40:
+                            if niche_list and rng.random() < 0.35:
+                                parent_b = list(niche_list[rng.randrange(len(niche_list))].q_vec)
+                                rj = -1
+                            elif elites_sorted and rng.random() < 0.35:
+                                parent_b = list(elites_sorted[rng.randrange(min(len(elites_sorted), 8))].q_vec)
+                                rj = -1
+                            else:
+                                rj = (ri + 1 + rng.randrange(n_rep - 1)) % n_rep
+                                parent_b = rep_q[rj]
+                            c1, c2 = _emc_crossover_pair(rep_q[ri], parent_b)
+                            pid = next_pair_id if rj >= 0 else -1
+                            if rj >= 0:
+                                next_pair_id += 1
+                            for child, tgt_r, oth_r in ((c1, ri, rj), (c2, rj if rj >= 0 else ri, ri)):
+                                tc = tuple(child)
+                                if tc not in local_seen:
+                                    local_seen.add(tc)
+                                    if len(pure_cands) < n_pure_target and tgt_r >= n_rep // 2:
+                                        pure_cands.append((child, "emc_xover", ("xover", tgt_r, oth_r, pid)))
+                                    else:
+                                        pool_cands.append((_surrogate_energy(child), child, "emc_xover", ("xover", tgt_r, oth_r, pid)))
+                        elif mv < 0.65:
+                            if elites_sorted and rng.random() < 0.50:
+                                anchor = list(elites_sorted[rng.randrange(min(len(elites_sorted), 6))].q_vec)
+                            else:
+                                rj = (ri + 1 + rng.randrange(n_rep - 1)) % n_rep
+                                anchor = rep_q[rj]
+                            child = _emc_snooker(rep_q[ri], anchor, T_i)
+                            tc = tuple(child)
+                            if tc not in local_seen:
+                                local_seen.add(tc)
+                                if len(pure_cands) < n_pure_target and ri >= n_rep // 2:
+                                    pure_cands.append((child, "emc_snooker", ("snooker", ri, -1, -1)))
+                                else:
+                                    pool_cands.append((_surrogate_energy(child), child, "emc_snooker", ("snooker", ri, -1, -1)))
+                        else:
+                            base_q = rep_q[ri]
+                            if niche_list and rng.random() < 0.25:
+                                base_q = list(niche_list[rng.randrange(len(niche_list))].q_vec)
+                            child = _emc_gibbs_mutate(base_q, T_i)
+                            tc = tuple(child)
+                            if tc not in local_seen:
+                                local_seen.add(tc)
+                                if len(pure_cands) < n_pure_target and ri >= n_rep // 2:
+                                    pure_cands.append((child, "emc_mut", ("mut", ri, -1, -1)))
+                                else:
+                                    pool_cands.append((_surrogate_energy(child), child, "emc_mut", ("mut", ri, -1, -1)))
+
+                    out_b: List[Tuple[List[int], str]] = []
+                    for cand, tag, meta in pure_cands[:n_pure_target]:
+                        if len(out_b) >= n_take:
+                            break
+                        tc = tuple(cand)
+                        evo_seen.add(tc)
+                        batch_meta_map[tc] = meta
+                        out_b.append((cand, tag))
+                    pool_cands.sort(key=lambda x: x[0])
+                    for _se, cand, tag, meta in pool_cands:
+                        if len(out_b) >= n_take:
+                            break
+                        tc = tuple(cand)
+                        if tc in evo_seen:
+                            continue
+                        evo_seen.add(tc)
+                        batch_meta_map[tc] = meta
+                        out_b.append((cand, tag))
+                    for _ in range(200):
+                        if len(out_b) >= n_take:
+                            break
+                        cand = [rng.randrange(sz) for sz in dims_vec]
+                        tc = tuple(cand)
+                        if tc not in evo_seen:
+                            evo_seen.add(tc)
+                            batch_meta_map[tc] = ("mut", n_rep - 1, -1, -1)
+                            out_b.append((cand, "explore"))
+                    return out_b
+
+                emc_round = 0
+
+                def _update_emc_after_batch(batch_res: List[Tuple[ScheduleEval, Optional[CompiledVariant], Optional[bytes], str]]) -> None:
+                    nonlocal emc_round
+                    emc_round += 1
+                    paired: Dict[int, List[Tuple[int, ScheduleEval, float]]] = {}
+                    singles: List[Tuple[int, ScheduleEval, float]] = []
+                    for ev, _, _, _ in batch_res:
+                        tc = tuple(ev.q_vec)
+                        mv, ri, rj, pid = batch_meta_map.pop(tc, ("mut", 0, -1, -1))
+                        cand_e = math.log(max(ev.cand_ms, 1e-6)) if ev.passed else 6.0
+                        if ev.passed and cand_e < rep_e[0]:
+                            rep_q[0] = list(ev.q_vec)
+                            rep_e[0] = cand_e
+                        if mv == "xover" and pid >= 0 and 0 <= ri < n_rep and 0 <= rj < n_rep:
+                            paired.setdefault(pid, []).append((ri, ev, cand_e))
+                        elif 0 <= ri < n_rep:
+                            singles.append((ri, ev, cand_e))
+
+                    # Exact joint Liang-Wong pair MH acceptance for symmetric AST-node-block exchange pairs
+                    for pid, items in paired.items():
+                        if len(items) == 2 and items[0][0] != items[1][0]:
+                            (r1, ev1, e1), (r2, ev2, e2) = items[0], items[1]
+                            la = -emc_betas[r1] * (e1 - rep_e[r1]) - emc_betas[r2] * (e2 - rep_e[r2])
+                            if la >= 0.0 or (ev1.passed and ev2.passed and math.log(max(rng.random(), 1e-12)) < la):
+                                rep_q[r1], rep_e[r1] = list(ev1.q_vec), e1
+                                rep_q[r2], rep_e[r2] = list(ev2.q_vec), e2
+                        else:
+                            singles.extend(items)
+
+                    # Exact single-replica MH updates (snooker, Gibbs mutation, elite crossover)
+                    for ri, ev, cand_e in singles:
+                        de = cand_e - rep_e[ri]
+                        if de <= 0.0 or (ev.passed and math.log(max(rng.random(), 1e-12)) < -emc_betas[ri] * de):
+                            rep_q[ri] = list(ev.q_vec)
+                            rep_e[ri] = cand_e
+
+                    # Exact Parallel Tempering replica exchange (2 even/odd sweeps on TRUE GPU energies)
+                    for sw in range(2):
+                        for ri in range((emc_round + sw) % 2, n_rep - 1, 2):
+                            la = (emc_betas[ri] - emc_betas[ri + 1]) * (rep_e[ri + 1] - rep_e[ri])
+                            if la >= 0.0 or math.log(max(rng.random(), 1e-12)) < la:
+                                rep_q[ri], rep_q[ri + 1] = rep_q[ri + 1], rep_q[ri]
+                                rep_e[ri], rep_e[ri + 1] = rep_e[ri + 1], rep_e[ri]
+
+                _make_batch = _make_batch_emc
+                _post_batch_hook = _update_emc_after_batch
+
+            else:
+                # --- Legacy PT-DHMC Sampler (retained for controlled A/B benchmarking against PT-EMC) ---
+                def _propose_pt_dhmc(cur_best_q: List[int]) -> Tuple[List[int], str]:
+                    temps = [0.02, 0.05, 0.12, 0.25, 0.5, 0.9, 1.5, 2.5]
+                    replicas = [list(cur_best_q) for _ in temps]
+                    for ri in range(1, len(replicas)):
+                        for _ in range(ri):
+                            d = rng.randrange(n_coords)
+                            replicas[ri][d] = rng.randrange(dims_vec[d])
+                    energies = [_surrogate_energy(q) for q in replicas]
+                    best_prop: Optional[List[int]] = None
+                    best_e = float("inf")
+                    for step in range(4):
+                        for ri, T in enumerate(temps):
+                            q = replicas[ri]
+                            e = energies[ri]
+                            order = list(range(n_coords))
+                            rng.shuffle(order)
+                            for d in order:
+                                if dims_vec[d] <= 1:
+                                    continue
+                                mom = -math.log(max(rng.random(), 1e-9))
+                                direction = 1 if rng.random() < 0.5 else -1
+                                ov = q[d]
+                                nv = ov + direction
+                                if nv < 0 or nv >= dims_vec[d]:
+                                    continue
+                                q[d] = nv
+                                pe = _surrogate_energy(q)
+                                du = (pe - e) / T
+                                if mom > du:
+                                    e = pe
+                                    if tuple(q) not in evo_seen and pe < best_e:
+                                        best_e = pe
+                                        best_prop = list(q)
+                                else:
+                                    q[d] = ov
+                            energies[ri] = e
+                        for ri in range(step % 2, len(temps) - 1, 2):
+                            la = (energies[ri] - energies[ri + 1]) * (1.0 / temps[ri] - 1.0 / temps[ri + 1])
+                            if la >= 0.0 or math.log(max(rng.random(), 1e-9)) < la:
+                                replicas[ri], replicas[ri + 1] = replicas[ri + 1], replicas[ri]
+                                energies[ri], energies[ri + 1] = energies[ri + 1], energies[ri]
+                    if best_prop is not None:
+                        return best_prop, "dhmc"
+                    if niches:
+                        elites = sorted(niches.values(), key=lambda x: x.cand_ms)
+                        base = list(elites[rng.randrange(min(len(elites), 3))].q_vec)
+                        for _ in range(100):
+                            cand = list(base)
+                            d = rng.randrange(n_coords)
+                            if dims_vec[d] > 1:
+                                cand[d] = (cand[d] + 1 + rng.randrange(dims_vec[d] - 1)) % dims_vec[d]
+                            if tuple(cand) not in evo_seen:
+                                return cand, "mut"
+                    for _ in range(200):
+                        cand = [rng.randrange(sz) for sz in dims_vec]
+                        if tuple(cand) not in evo_seen:
+                            return cand, "explore"
+                    return [], "exhausted"
+
+                step_i = 0
+
+                def _make_batch_dhmc(n_take: int) -> List[Tuple[List[int], str]]:
+                    nonlocal step_i
+                    out_b: List[Tuple[List[int], str]] = []
+                    for _ in range(n_take):
+                        step_i += 1
+                        if step_i % 4 == 3 and len(niches) >= 2:
+                            elites = sorted(niches.values(), key=lambda x: x.cand_ms)
+                            qa = elites[rng.randrange(min(len(elites), 4))].q_vec
+                            qb = elites[rng.randrange(len(elites))].q_vec
+                            cand = [qa[d] if rng.random() < 0.5 else qb[d] for d in range(n_coords)]
+                            if tuple(cand) in evo_seen:
+                                cand, tag = _propose_pt_dhmc(best_ev.q_vec)
+                            else:
+                                tag = "xover"
+                        else:
+                            cand, tag = _propose_pt_dhmc(best_ev.q_vec)
+                        if not cand or tuple(cand) in evo_seen:
+                            break
+                        evo_seen.add(tuple(cand))
+                        out_b.append((cand, tag))
+                    return out_b
+
+                _make_batch = _make_batch_dhmc
+                _post_batch_hook = None
 
             with ThreadPoolExecutor(max_workers=1) as bg_coord:
                 cur_batch = _make_batch(min(batch_size, remaining))
@@ -755,6 +1071,8 @@ def evolve_bean_kernel(
                         _record_evo(ev)
                         if ev.passed and (not best_ev.passed or ev.cand_ms < best_ev.cand_ms):
                             best_ev, best_cv, best_cubin, best_kname = ev, cv, cubin_b, kn_b
+                    if _post_batch_hook is not None:
+                        _post_batch_hook(batch_res)
                     cur_fut = next_fut
 
         # 3. Held-out Unseen Shape Confirmation on GPU (reuses ALREADY-COMPILED fat CUBIN — 0 ms recompile!)
@@ -789,7 +1107,7 @@ def evolve_bean_kernel(
         seed_ev=seed_ev, rand_best=rand_best, best_ev=best_ev, best_cv=best_cv,
         evo_evals=evo_evals, total_tier1_evals=total_tier1_evals,
         gpu_wall_s=gpu_wall_s, t_gpu_active=t_gpu_active, optimize=optimize,
-        verify_strict=verify_strict,
+        verify_strict=verify_strict, sampler=sampler,
     )
     if lean_pool is not None:
         return lean_pool.submit(_finalize_and_verify_strict, **fin_kwargs)
@@ -830,6 +1148,7 @@ def evolve_campaigns_multi_gpu(
                 continue
         return False
 
+    prefetch_done = threading.Event()
     def _prefetch_all() -> None:
         # Bounded sliding-window prefetch (max_inflight = n_gpus + 2): zero RAM blowup, zero NVRTC thread thrashing!
         max_inflight = n_gpus + 2
@@ -877,11 +1196,9 @@ def evolve_campaigns_multi_gpu(
             stop_ev.set()
             raise
         finally:
+            prefetch_done.set()
             for _ in range(n_gpus):
-                try:
-                    ready_q.put_nowait(None)
-                except queue.Full:
-                    pass
+                _put_q(None)
 
     def _gpu_worker(ctx: PersistentGpuContext) -> None:
         try:
@@ -889,6 +1206,8 @@ def evolve_campaigns_multi_gpu(
                 try:
                     item = ready_q.get(timeout=0.5)
                 except queue.Empty:
+                    if prefetch_done.is_set():
+                        return
                     continue
                 if item is None:
                     return

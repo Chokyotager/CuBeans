@@ -1,0 +1,25 @@
+// GRPO / RLOO Group-Relative Advantage Normalisation Forward:
+// mode == 0 (GRPO): Adv[g, i] = (R[g, i] - mean_g) * rsqrt(var_g + eps)
+// mode == 1 (RLOO): Adv[g, i] = R[g, i] - (sum_g - R[g, i]) / max(G - 1, 1)
+bean group_advantage_norm_fwd(
+    Rewards: f32[B, G],
+    eps: f32,
+    use_rloo: i32
+) -> (Adv: f32[B, G], Mean: f32[B]) {
+  par b in 0..B {
+    let s = tile_fold g in 0..G using Sum { Rewards[b, g] }
+    let mu = s / f32(G)
+    let sv = tile_fold g in 0..G using Sum {
+      (Rewards[b, g] - mu) * (Rewards[b, g] - mu)
+    }
+    let inv_std = rsqrt(sv / f32(G) + eps)
+    let denom_loo = max(f32(G) - 1.0, 1.0)
+    Mean[b] := mu
+    par g in 0..G {
+      let r = Rewards[b, g]
+      let grpo_adv = (r - mu) * inv_std
+      let rloo_adv = r - (s - r) / denom_loo
+      Adv[b, g] := mask(use_rloo == 0, grpo_adv, rloo_adv)
+    }
+  }
+}

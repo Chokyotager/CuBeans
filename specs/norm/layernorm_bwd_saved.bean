@@ -1,0 +1,27 @@
+// LayerNorm Backward with Saved Mean & Rstd (exact Liger / PyTorch training API):
+// Only 2 passes over X/dY (1 dual-sum fold + 1 row-blocked atomic epilogue).
+bean layernorm_bwd_saved(
+    X: f32[R, D],
+    W: f32[D],
+    dY: f32[R, D],
+    Mean: f32[R],
+    Rstd: f32[R]
+) -> (dX: f32[R, D], dW: f32[D], dB: f32[D]) {
+  par r in 0..R {
+    let mu = Mean[r]
+    let inv_std = Rstd[r]
+    let sum_dyw = tile_fold d in 0..D using Sum { dY[r, d] * W[d] }
+    let sum_dyw_xhat = tile_fold d in 0..D using Sum {
+      dY[r, d] * W[d] * (X[r, d] - mu) * inv_std
+    }
+    let mean_dyw = sum_dyw / f32(D)
+    let mean_dyw_xhat = sum_dyw_xhat / f32(D)
+    par d in 0..D {
+      let x_hat = (X[r, d] - mu) * inv_std
+      let dy = dY[r, d]
+      dX[r, d] := (dy * W[d] - mean_dyw - x_hat * mean_dyw_xhat) * inv_std
+      scatter_add dW[d] += dy * x_hat
+      scatter_add dB[d] += dy
+    }
+  }
+}

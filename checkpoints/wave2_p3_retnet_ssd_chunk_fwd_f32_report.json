@@ -1,0 +1,251 @@
+{
+  "out_prefix": "wave2_p3_retnet_ssd_chunk_fwd_f32",
+  "spec_path": "specs/ssm/retnet_ssd_chunk_fwd.bean",
+  "spec_hash": "609659e09372f239",
+  "dtype": "f32",
+  "mode_consts": {},
+  "schema_dim": 3,
+  "total_space": 9,
+  "budget": 8192,
+  "sampler": "exhaustive",
+  "exhaustive_global_opt": true,
+  "gpu_wall_s": 0.908,
+  "tier1_evals": 9,
+  "evals_per_sec": 9.92,
+  "gpu_duty_pct": 94.4,
+  "dims": {
+    "aligned": {
+      "BH": 8,
+      "M": 4,
+      "Cq": 16,
+      "Ck": 16,
+      "E": 32
+    },
+    "irregular": {
+      "BH": 7,
+      "M": 3,
+      "Cq": 19,
+      "Ck": 19,
+      "E": 37
+    },
+    "unseen": {
+      "BH": 8,
+      "M": 5,
+      "Cq": 32,
+      "Ck": 32,
+      "E": 64
+    },
+    "bench_shapes": [
+      {
+        "BH": 32,
+        "M": 16,
+        "Cq": 64,
+        "Ck": 64,
+        "E": 64
+      },
+      {
+        "BH": 64,
+        "M": 32,
+        "Cq": 64,
+        "Ck": 64,
+        "E": 64
+      },
+      {
+        "BH": 128,
+        "M": 32,
+        "Cq": 64,
+        "Ck": 64,
+        "E": 64
+      }
+    ]
+  },
+  "seed": {
+    "q_vec": [
+      1,
+      1,
+      0
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 1.9617048501968384,
+    "shape_ms": [
+      0.53555,
+      2.47808,
+      5.68832
+    ],
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 1.7881393432617188e-07,
+    "max_err_irregular": 2.384185791015625e-07,
+    "max_err_unseen": 7.152557373046875e-07,
+    "compile_ms": 0.7848480017855763,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 128,
+      "f0.tile_chunk": 32,
+      "f0.math_mode": "ieee"
+    }
+  },
+  "matched_random_best": {
+    "q_vec": [
+      1,
+      1,
+      0
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 1.9617048501968384,
+    "shape_ms": [
+      0.53555,
+      2.47808,
+      5.68832
+    ],
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 1.7881393432617188e-07,
+    "max_err_irregular": 2.384185791015625e-07,
+    "max_err_unseen": 7.152557373046875e-07,
+    "compile_ms": 0.7848480017855763,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 128,
+      "f0.tile_chunk": 32,
+      "f0.math_mode": "ieee"
+    }
+  },
+  "evolved_best": {
+    "q_vec": [
+      1,
+      1,
+      0
+    ],
+    "source": "seed",
+    "passed": true,
+    "cand_ms": 1.9617048501968384,
+    "shape_ms": [
+      0.53555,
+      2.47808,
+      5.68832
+    ],
+    "regs": 40,
+    "spill_bytes": 0,
+    "smem_bytes": 0,
+    "max_err_aligned": 1.7881393432617188e-07,
+    "max_err_irregular": 2.384185791015625e-07,
+    "max_err_unseen": 7.152557373046875e-07,
+    "compile_ms": 0.7848480017855763,
+    "strict_v1_ok": true,
+    "fail_reason": "",
+    "schedule_dict": {
+      "p0.block_size": 128,
+      "f0.tile_chunk": 32,
+      "f0.math_mode": "ieee"
+    }
+  },
+  "regime_champions": [
+    {
+      "shape": {
+        "BH": 32,
+        "M": 16,
+        "Cq": 64,
+        "Ck": 64,
+        "E": 64
+      },
+      "best_ms": 0.53555,
+      "q_vec": [
+        1,
+        1,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 128,
+        "f0.tile_chunk": 32,
+        "f0.math_mode": "ieee"
+      },
+      "geomean_ms": 1.9617
+    },
+    {
+      "shape": {
+        "BH": 64,
+        "M": 32,
+        "Cq": 64,
+        "Ck": 64,
+        "E": 64
+      },
+      "best_ms": 2.47808,
+      "q_vec": [
+        1,
+        1,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 128,
+        "f0.tile_chunk": 32,
+        "f0.math_mode": "ieee"
+      },
+      "geomean_ms": 1.9617
+    },
+    {
+      "shape": {
+        "BH": 128,
+        "M": 32,
+        "Cq": 64,
+        "Ck": 64,
+        "E": 64
+      },
+      "best_ms": 5.34426,
+      "q_vec": [
+        0,
+        2,
+        0
+      ],
+      "schedule_dict": {
+        "p0.block_size": 64,
+        "f0.tile_chunk": 64,
+        "f0.math_mode": "ieee"
+      },
+      "geomean_ms": 2.17776
+    }
+  ],
+  "speedup_vs_seed": 1.0,
+  "speedup_vs_matched_random": 1.0,
+  "pareto_front": [
+    {
+      "q_vec": [
+        1,
+        1,
+        0
+      ],
+      "source": "seed",
+      "passed": true,
+      "cand_ms": 1.9617048501968384,
+      "shape_ms": [
+        0.53555,
+        2.47808,
+        5.68832
+      ],
+      "regs": 40,
+      "spill_bytes": 0,
+      "smem_bytes": 0,
+      "max_err_aligned": 1.7881393432617188e-07,
+      "max_err_irregular": 2.384185791015625e-07,
+      "max_err_unseen": 7.152557373046875e-07,
+      "compile_ms": 0.7848480017855763,
+      "strict_v1_ok": true,
+      "fail_reason": "",
+      "schedule_dict": {
+        "p0.block_size": 128,
+        "f0.tile_chunk": 32,
+        "f0.math_mode": "ieee"
+      }
+    }
+  ],
+  "artifacts": {
+    "cu": "checkpoints/wave2_p3_retnet_ssd_chunk_fwd_f32_best.cu",
+    "gbean": "checkpoints/wave2_p3_retnet_ssd_chunk_fwd_f32_best.gbean"
+  }
+}
