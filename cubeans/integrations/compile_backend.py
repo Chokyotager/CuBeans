@@ -365,8 +365,8 @@ def compile(
     max_error: float = 0.05,
     max_vram_mb: Optional[float] = None,
     verify_strict: bool = False,
-    fallback: str = "pytorch",
-    use_torch_compile: bool = False,
+    fallback: str = "torch_compile",
+    use_torch_compile: bool = True,
     inductor: bool = True,
     example_inputs: Optional[Any] = None,
     patch_modules: bool = True,
@@ -387,8 +387,10 @@ def compile(
         max_vram_mb: Optional VRAM budget (MB); when set with `example_inputs`, runs `evolve_memory_policy` for
                      selective per-layer activation recomputation.
         verify_strict: Require Lean 4 `strict_v1` certificates before caching JIT kernels.
-        fallback: `"pytorch"` (4-tier graceful fallback) or `"raise"` (strict error on unsupported ops).
-        use_torch_compile: Wrap with `torch.compile(..., backend=cubeans.backend)` (composing CuBeans + Inductor!).
+        fallback: `"torch_compile"` (default — stacks CuBeans kernels with PyTorch Inductor fallback),
+                  `"pytorch"` (eager 4-tier fallback), or `"raise"` (strict error on unsupported ops).
+        use_torch_compile: Wrap with `torch.compile(..., backend=cubeans.backend)` (default `True`, composing
+                           CuBeans kernels + Inductor glue/fallback fusion).
         inductor: When `use_torch_compile=True`, hand remaining glue ops to Inductor (`True`, default)
                   or run instant eager FX (`False`, zero Inductor warmup).
         example_inputs: Optional sample inputs for `mode="autotune"` / `"max-autotune"` / `"min-memory"` or Pareto policy search.

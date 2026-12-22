@@ -26,9 +26,9 @@ pytestmark = pytest.mark.skipif(not CUDA_AVAILABLE, reason="CUDA GPU required")
 
 @pytest.fixture(autouse=True)
 def _reset_config():
-    cubeans.set_config(verify_strict=False, fallback="pytorch", require_zero_spill=True)
+    cubeans.set_config(verify_strict=False, fallback="torch_compile", require_zero_spill=True)
     yield
-    cubeans.set_config(verify_strict=False, fallback="pytorch", require_zero_spill=True)
+    cubeans.set_config(verify_strict=False, fallback="torch_compile", require_zero_spill=True)
 
 
 # ============================================================================
@@ -1451,3 +1451,22 @@ def test_frontier_13_default_kernels_parity():
         or3 = cubeans.ops.rope_3d_axial(qr3, ct, st_t, ch, sh_h, cw, sw_w, dt_end=5, dh_end=10)
         or3_r = cubeans.ops.rope_3d_axial(qr3.cpu(), ct.cpu(), st_t.cpu(), ch.cpu(), sh_h.cpu(), cw.cpu(), sw_w.cpu(), dt_end=5, dh_end=10)
         assert (or3.float().cpu() - or3_r.float()).abs().max().item() < 2e-2
+
+
+def test_default_torch_compile_fallback_and_stacking():
+    """Verify default `fallback='torch_compile'` and `cubeans.compile(model)` stacking with Inductor."""
+    assert cubeans.get_config()["fallback"] == "torch_compile"
+    # Standalone FP32 fallback on CUDA routes cleanly through cached `torch.compile()`
+    x = torch.randn(32, 64, device="cuda", dtype=torch.float32)
+    y = torch.randn(32, 64, device="cuda", dtype=torch.float32)
+    g = torch.randn(32, 64, device="cuda", dtype=torch.float32)
+    sc = torch.randn(32, 64, device="cuda", dtype=torch.float32)
+    sh = torch.randn(32, 64, device="cuda", dtype=torch.float32)
+    with torch.no_grad():
+        out, ny = cubeans.ops.adaln_gate_residual(x, y, g, sc, sh)
+        assert out.shape == (32, 64) and ny.shape == (32, 64)
+        # Model-level default `cubeans.compile(model)` stacks CuBeans + Inductor (`use_torch_compile=True`)
+        m = torch.nn.Sequential(cubeans.nn.RMSNorm(64), torch.nn.Linear(64, 64, bias=False)).cuda().bfloat16()
+        cm = cubeans.compile(m)
+        z = cm(x.bfloat16())
+        assert z.shape == (32, 64) and torch.isfinite(z).all()

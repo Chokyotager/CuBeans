@@ -4,20 +4,11 @@
 
 ---
 
-## Highlights (Verified on RTX 4080 SUPER `sm_89`)
+## Highlights — Speed & Memory Benchmarks (RTX 4080 SUPER `sm_89`)
 
-| Workload / Primitive | Precision | CuBeans | Baseline (`torch.compile()`) | Speedup / Memory Win |
-|---|---|---:|---:|---:|
-| **AF3 / OpenBind-0 `PairformerBlock`** (`N=600, C=128`) | BF16 | **59.88 ms** | 146.42 ms *(225.75 ms eager)* | **2.45×** (`3.77×` vs eager) |
-| **AF3 Block-Sparse `AtomBlockPairAttention`** (`S=5, 4096 atoms, 32×128`) | BF16 | **0.068 ms** | 6.72 ms *(10.65 ms eager)* | **99×** (`157×` vs eager) |
-| **DeepSeek `MLAAbsorbedDecode`** (`T=2048`) | BF16 / FP8 KV | **0.11 ms** | 2.38 ms (unabsorbed) | **21.6×** & **8.9–71×** less KV |
-| **Speculative Tree Attention** (`K=8..16` @ 75% accept) | BF16 (bit-exact) | **5.15–11.0×** | `K=1` decode | **5.15–11.0×** |
-| **Cascade Shared-Prefix Attention** (`2-way LSE merge`) | BF16 (bit-exact) | **2.94–5.79×** | full recompute | **2.94–5.79×** & **13–43×** less KV |
-| **Multi-LoRA Batched Linear** (`32 adapters`) | BF16 (bit-exact) | **0.476 ms** | 1.654 ms | **3.47×** |
-| **Varlen Packed FlashAttention** (Training Fwd+Bwd) | BF16 (bit-exact) | **2.71×** | padded `torch.compile()` | **2.71×** (`0.00000` diff) |
-| **Chunked SSD / Mamba-2 Parallel Scan** (`T=16K` Fwd+Bwd) | BF16 | **2.06×** vs FA2 | sequential scan | **492×** vs sequential |
-| **Chunked GRPO KL + Entropy Loss** (`V=128K, BT=4096`) | BF16 (bit-exact) | **895 MB** | 4,266 MB | **4.8×** less peak VRAM |
-| **MXFP4 / NVFP4 Decode GEMV** (`sm_89`) | FP4 weights | **0.104 ms** | 0.131 ms (cuBLAS BF16) | **1.26×** & **3.76×** smaller weights |
+CuBeans stacks with `torch.compile()` (PyTorch Inductor) **by default** (`use_torch_compile=True`, `fallback="torch_compile"`): matched ops dispatch to formally verified, `0 B`-spill Bean CUDA kernels while all surrounding glue and fallback ops are fused automatically by Inductor.
+
+![CuBeans Speed & Memory Benchmarks vs PyTorch & torch.compile()](https://raw.githubusercontent.com/Chokyotager/CuBeans/main/docs/cubeans_benchmarks.png)
 
 ---
 
@@ -59,15 +50,15 @@ make build/libcubean_evo_worker.so   # optional: CUDA/NVRTC evolution worker (su
 import torch
 import cubeans
 
-# 1. Drop-in model acceleration + Pareto mixed-precision / sparsity / memory search
+# 1. Drop-in model acceleration (stacks CuBeans kernels + torch.compile/Inductor by default!)
 model = cubeans.compile(
     model,
-    mode="default",          # "default" | "autotune" | "max-autotune"
-    dtype="bf16",            # "auto" | "bf16" | "fp16" | "fp32"
-    precision="auto",        # "auto" | "fp8" | "pareto"
-    sparsity="none",         # "none" | "auto" | "pareto"
-    use_torch_compile=True,  # compose CuBeans kernels + Inductor glue fusion
-    fallback="pytorch",      # 4-tier graceful fallback
+    mode="default",            # "default" | "autotune" | "max-autotune" | "min-memory"
+    dtype="bf16",              # "auto" | "bf16" | "fp16" | "fp32"
+    precision="auto",          # "auto" | "fp8" | "pareto"
+    sparsity="none",           # "none" | "auto" | "pareto"
+    use_torch_compile=True,    # default True: stacks CuBeans kernels + Inductor glue/fallback fusion
+    fallback="torch_compile",  # default "torch_compile" | "pytorch" | "raise"
 )
 
 # 2. Bit-exact LLM inference/training & structural biology modules

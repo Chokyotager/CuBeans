@@ -21,10 +21,45 @@ _NATIVE = load_native_dispatcher()
 # Global runtime policy configurable via `cubeans.set_config(...)` or `cubeans.compile(...)`
 _CONFIG: Dict[str, Any] = {
     "verify_strict": False,
-    "fallback": "pytorch",      # "pytorch" | "raise"
+    "fallback": "torch_compile",  # "torch_compile" | "pytorch" | "raise"
     "require_zero_spill": True,
-    "memory_mode": "default",   # "default" | "min-memory"
+    "memory_mode": "default",     # "default" | "min-memory"
 }
+
+_COMPILED_FALLBACK_CACHE: Dict[str, Any] = {}
+
+
+def run_fallback(key: str, fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """Execute a PyTorch fallback op, automatically stacking with `torch.compile()` when enabled.
+
+    - Inside an outer `torch.compile()` trace (`torch.compiler.is_compiling()`), runs `fn`
+      directly so the outer Inductor fuses it with zero nested compilation.
+    - Outside an outer trace on CUDA when `fallback == "torch_compile"`, runs a cached
+      `torch.compile(fn)` (falling back gracefully to eager PyTorch if Inductor raises).
+    """
+    fb = _CONFIG["fallback"]
+    if fb == "raise":
+        raise RuntimeError(f"CuBeans kernel fallback rejected for {key!r} (fallback='raise')")
+    if fb == "torch_compile":
+        is_compiling = bool(hasattr(torch, "compiler") and torch.compiler.is_compiling())
+        has_cuda = any(isinstance(a, torch.Tensor) and a.is_cuda for a in args) or any(
+            isinstance(v, torch.Tensor) and v.is_cuda for v in kwargs.values()
+        )
+        if has_cuda and not is_compiling:
+            compiled = _COMPILED_FALLBACK_CACHE.get(key)
+            if compiled is None:
+                try:
+                    compiled = torch.compile(fn)
+                    _COMPILED_FALLBACK_CACHE[key] = compiled
+                except Exception:
+                    compiled = fn
+                    _COMPILED_FALLBACK_CACHE[key] = fn
+            try:
+                return compiled(*args, **kwargs)
+            except Exception:
+                _COMPILED_FALLBACK_CACHE[key] = fn
+                return fn(*args, **kwargs)
+    return fn(*args, **kwargs)
 
 
 def set_runtime_config(
@@ -37,8 +72,8 @@ def set_runtime_config(
     if verify_strict is not None:
         _CONFIG["verify_strict"] = bool(verify_strict)
     if fallback is not None:
-        if fallback not in ("pytorch", "raise"):
-            raise ValueError(f"fallback must be 'pytorch' or 'raise', got {fallback!r}")
+        if fallback not in ("torch_compile", "pytorch", "raise"):
+            raise ValueError(f"fallback must be 'torch_compile', 'pytorch', or 'raise', got {fallback!r}")
         _CONFIG["fallback"] = fallback
     if require_zero_spill is not None:
         _CONFIG["require_zero_spill"] = bool(require_zero_spill)

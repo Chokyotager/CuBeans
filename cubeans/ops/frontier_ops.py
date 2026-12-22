@@ -19,7 +19,7 @@ from typing import Optional, Tuple
 import torch
 import torch.nn.functional as F
 
-from cubeans.ops.torch_ops import _try_get_kernel, fp8_quant_rowwise
+from cubeans.ops.torch_ops import _try_get_kernel, fp8_quant_rowwise, run_fallback
 
 
 def moe_grouped_gemm_fp8(
@@ -175,8 +175,10 @@ def nsa_block_sparse_attn(
             out = torch.empty_like(qc)
             kern.launch({"Q": qc, "K_sel": kc, "V_sel": vc, "scale": eff_scale, "O": out}, dims)
             return out
-    s = torch.matmul(qc.float(), kc.float().transpose(-1, -2)) * eff_scale
-    return torch.matmul(torch.softmax(s, dim=-1), vc.float()).to(qc.dtype)
+    def _fb(q_, k_, v_, s_):
+        sc = torch.matmul(q_.float(), k_.float().transpose(-1, -2)) * s_
+        return torch.matmul(torch.softmax(sc, dim=-1), v_.float()).to(q_.dtype)
+    return run_fallback("attention/nsa_block_sparse_attn", _fb, qc, kc, vc, eff_scale)
 
 
 def block_sparse_3d_video_attn(
@@ -252,10 +254,13 @@ def adaln_gate_residual(
             ny = torch.empty((R, D), dtype=torch.bfloat16, device=xc.device)
             kern.launch({"X": xc, "SubOut": sc, "Gate": gc, "Scale": scc, "Shift": shc, "eps": float(eps), "Out": out, "NormY": ny}, {"R": R, "D": D})
             return out.view(orig_shape), ny.view(orig_shape)
-    o = xc.float() + gc.float() * sc.float()
-    xn = F.layer_norm(o, (D,), eps=float(eps))
-    ny = xn * (1.0 + scc.float()) + shc.float()
-    return o.to(x.dtype).view(orig_shape), ny.to(x.dtype).view(orig_shape)
+    def _fb(x_, s_, g_, sc_, sh_, e_):
+        o = x_.float() + g_.float() * s_.float()
+        xn = F.layer_norm(o, (o.shape[-1],), eps=e_)
+        ny = xn * (1.0 + sc_.float()) + sh_.float()
+        return o.to(x_.dtype), ny.to(x_.dtype)
+    o, ny = run_fallback("norm/adaln_gate_residual", _fb, xc, sc, gc, scc, shc, float(eps))
+    return o.view(orig_shape), ny.view(orig_shape)
 
 
 def rope_3d_axial(

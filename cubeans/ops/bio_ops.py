@@ -16,7 +16,7 @@ from typing import Optional, Tuple
 
 import torch
 
-from cubeans.ops.torch_ops import _try_get_kernel, fp8_quant_rowwise, softmax as _bean_softmax
+from cubeans.ops.torch_ops import _try_get_kernel, fp8_quant_rowwise, run_fallback, softmax as _bean_softmax
 
 
 _TRI_ATTN_D32_OV = {
@@ -102,9 +102,10 @@ def triangle_attention(
                 {"B": B, "H": H, "N": N, "D": D},
             )
             return out
-    s = torch.matmul(qc.float(), kc.float().transpose(-1, -2)) * eff_scale + pb.float().unsqueeze(0)
-    o = torch.matmul(torch.softmax(s, dim=-1), vc.float()) * torch.sigmoid(gc.float())
-    return o.to(qc.dtype)
+    def _fb(q_, k_, v_, pb_, g_, s_):
+        sc = torch.matmul(q_.float(), k_.float().transpose(-1, -2)) * s_ + pb_.float().unsqueeze(0)
+        return (torch.matmul(torch.softmax(sc, dim=-1), v_.float()) * torch.sigmoid(g_.float())).to(q_.dtype)
+    return run_fallback("bio/triangle_attention", _fb, qc, kc, vc, pb, gc, eff_scale)
 
 
 def tri_in_gate_coalesced(
@@ -134,10 +135,10 @@ def tri_in_gate_coalesced(
                 {"N": N, "C": C},
             )
             return a_out, b_out
-    m3 = mc.unsqueeze(-1).float()
-    a = (ap.float() * torch.sigmoid(ag.float()) * m3).to(ap.dtype)
-    b = (bp.float() * torch.sigmoid(bg.float()) * m3).to(bp.dtype)
-    return a, b
+    def _fb(ap_, ag_, bp_, bg_, mc_):
+        m3 = mc_.unsqueeze(-1).float()
+        return (ap_.float() * torch.sigmoid(ag_.float()) * m3).to(ap_.dtype), (bp_.float() * torch.sigmoid(bg_.float()) * m3).to(bp_.dtype)
+    return run_fallback("bio/tri_in_gate_coalesced", _fb, ap, ag, bp, bg, mc)
 
 
 def tri_in_gate_transpose(
@@ -297,9 +298,10 @@ def atom_block_pair_attn(
                 {"S": S, "H": H, "B": B, "QB": QB, "KB": KB, "D": D},
             )
             return out
-    s = torch.matmul(qc.float(), kc.float().transpose(-1, -2)) * eff_scale + pb.float().unsqueeze(2)
-    o = torch.matmul(torch.softmax(s, dim=-1), vc.float()) * torch.sigmoid(gc.float())
-    return o.to(qc.dtype)
+    def _fb(q_, k_, v_, pb_, g_, s_):
+        sc = torch.matmul(q_.float(), k_.float().transpose(-1, -2)) * s_ + pb_.float().unsqueeze(2)
+        return (torch.matmul(torch.softmax(sc, dim=-1), v_.float()) * torch.sigmoid(g_.float())).to(q_.dtype)
+    return run_fallback("bio/atom_block_pair_attn", _fb, qc, kc, vc, pb, gc, eff_scale)
 
 
 def atom_window_pair_attn(
