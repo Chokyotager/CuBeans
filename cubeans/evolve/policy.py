@@ -28,7 +28,11 @@ from cubeans.nn.sparse import (
     AdaptiveLinear,
     AdaptiveMLP,
     AdaptiveSparseAttention,
+    BLOCK_MODES,
     MLP_MODES,
+    MoDBlock,
+    ShortlistLMHead,
+    calibrate_model_salience,
     supports_lowrank,
     supports_mxfp4,
     supports_sparse_24,
@@ -195,18 +199,70 @@ def prepare_adaptive_model_full(
     return linears, attns, mlps
 
 
-def _infer_group_key(mod_name: str, group_by: str) -> str:
-    """Group module names into clean, interpretable policy knobs (`module`, `layer`, or `role`)."""
+def _is_transformer_decoder_block(mod: nn.Module) -> bool:
+    if isinstance(mod, MoDBlock):
+        return True
+    has_attn = hasattr(mod, "self_attn") or hasattr(mod, "attn")
+    has_mlp = hasattr(mod, "mlp") or hasattr(mod, "feed_forward")
+    return has_attn and has_mlp
+
+
+def prepare_adaptive_blocks(model: nn.Module) -> Dict[str, MoDBlock]:
+    """Wrap eligible Transformer decoder layers inside `nn.ModuleList` with zero-copy `MoDBlock`."""
+    blocks: Dict[str, MoDBlock] = {}
+    for parent_name, parent_mod in list(model.named_modules()):
+        if isinstance(parent_mod, nn.ModuleList) and len(parent_mod) >= 4:
+            for idx in range(len(parent_mod)):
+                child = parent_mod[idx]
+                qname = f"{parent_name}.{idx}" if parent_name else str(idx)
+                if isinstance(child, MoDBlock):
+                    blocks[qname] = child
+                elif _is_transformer_decoder_block(child):
+                    wrapped = MoDBlock(child, mode="dense")
+                    parent_mod[idx] = wrapped
+                    blocks[qname] = wrapped
+    return blocks
+
+
+def _extract_layer_index(mod_name: str) -> Optional[int]:
+    m = re.search(r"(?:^|\.)(?:layers|blocks|h)\.(\d+)(?:\.|$)", mod_name)
+    return int(m.group(1)) if m else None
+
+
+def _band_for_layer(layer_idx: int, num_layers: int) -> str:
+    """Group layers into 3 high-leverage depth bands (`bookend`, `early_mid`, `deep_mid`)."""
+    if num_layers <= 4:
+        return f"L{layer_idx}"
+    edge = 2 if num_layers >= 8 else 1
+    if layer_idx < edge or layer_idx >= num_layers - edge:
+        return "band_bookend"
+    mid_lo = edge
+    mid_hi = num_layers - edge
+    mid_split = mid_lo + (mid_hi - mid_lo) // 2
+    return "band_early_mid" if layer_idx < mid_split else "band_deep_mid"
+
+
+def _infer_group_key(mod_name: str, group_by: str, num_layers: int = 0) -> str:
+    """Group module names into clean, interpretable policy knobs (`module`, `layer`, `role`, or `band`)."""
     if group_by == "module":
         return mod_name
     low = mod_name.lower()
     if any(k in low for k in ("lm_head", "head", "classifier", "embed")):
         return mod_name
-    # Extract transformer block prefix e.g. `layers.0`, `blocks.3`, `h.2`
-    m = re.match(r"^((?:[a-zA-Z0-9_]+\.)*(?:layers|blocks|h)\.\d+)(?:\.(.*))?$", mod_name)
+    # Strip `.layer.` introduced by `MoDBlock` wrapper so group keys stay clean & stable
+    clean_name = mod_name.replace(".layer.", ".")
+    m = re.match(r"^((?:[a-zA-Z0-9_]+\.)*(?:layers|blocks|h)\.\d+)(?:\.(.*))?$", clean_name)
     if m:
         layer_prefix = m.group(1)
         tail = (m.group(2) or "").lower()
+        if group_by == "band" and num_layers > 0:
+            lidx = _extract_layer_index(layer_prefix)
+            btag = _band_for_layer(lidx, num_layers) if lidx is not None else layer_prefix
+            if any(k in tail for k in ("k_proj", "v_proj", "q_proj", "qkv", "o_proj", "out_proj", "c_proj")):
+                return f"{btag}.attn"
+            if "mlp" in tail or any(k in tail for k in ("gate_proj", "up_proj", "down_proj", "w1", "w2", "w3")):
+                return f"{btag}.mlp"
+            return btag
         if group_by == "layer":
             return layer_prefix
         # group_by == "role": separate Q vs KV vs O vs MLP gate/up vs MLP down per layer
@@ -221,7 +277,7 @@ def _infer_group_key(mod_name: str, group_by: str) -> str:
         if any(k in tail for k in ("down_proj", "w2", "fc2")):
             return f"{layer_prefix}.mlp_down"
         return f"{layer_prefix}.{tail}" if tail else layer_prefix
-    return mod_name
+    return clean_name
 
 
 def _build_policy_schema(
@@ -232,22 +288,30 @@ def _build_policy_schema(
     attn_modes: Sequence[str],
     mlps: Optional[Dict[str, AdaptiveMLP]] = None,
     mlp_modes: Sequence[str] = (),
+    blocks: Optional[Dict[str, MoDBlock]] = None,
+    block_modes: Sequence[str] = (),
     group_by: str = "role",
 ) -> Tuple[
     _PolicySchema,
     Dict[str, List[AdaptiveLinear]],
     Dict[str, List[AdaptiveSparseAttention]],
     Dict[str, List[AdaptiveMLP]],
+    Dict[str, List[MoDBlock]],
 ]:
+    all_names = list(linears) + list(attns) + list(mlps or ()) + list(blocks or ())
+    l_indices = [idx for n in all_names if (idx := _extract_layer_index(n)) is not None]
+    num_layers = (max(l_indices) + 1) if l_indices else 0
+
     lin_groups: Dict[str, List[Tuple[str, AdaptiveLinear]]] = {}
     for name, mod in linears.items():
-        gk = _infer_group_key(name, group_by)
+        gk = _infer_group_key(name, group_by, num_layers=num_layers)
         lin_groups.setdefault(gk, []).append((name, mod))
 
     knobs: List[_PolicyKnob] = []
     lin_map: Dict[str, List[AdaptiveLinear]] = {}
     attn_map: Dict[str, List[AdaptiveSparseAttention]] = {}
     mlp_map: Dict[str, List[AdaptiveMLP]] = {}
+    block_map: Dict[str, List[MoDBlock]] = {}
 
     for gk, items in lin_groups.items():
         mods = [m for _, m in items]
@@ -277,13 +341,33 @@ def _build_policy_schema(
             lin_map[gk] = mods
 
     if mlps and len(mlp_modes) >= 2:
+        mlp_groups: Dict[str, List[Tuple[str, AdaptiveMLP]]] = {}
         for name, mod in mlps.items():
-            choices = tuple(m for m in mlp_modes if m in MLP_MODES)
-            if "dense" not in choices:
-                choices = ("dense",) + choices
-            if len(choices) >= 2:
-                knobs.append(_PolicyKnob(name=name, choices=choices, group_kind="mlp", module_names=(name,)))
-                mlp_map[name] = [mod]
+            gk = _infer_group_key(name, group_by, num_layers=num_layers) if group_by == "band" else name
+            mlp_groups.setdefault(gk, []).append((name, mod))
+        choices = tuple(m for m in mlp_modes if m in MLP_MODES)
+        if "dense" not in choices:
+            choices = ("dense",) + choices
+        if len(choices) >= 2:
+            for gk, items in mlp_groups.items():
+                knobs.append(_PolicyKnob(name=gk, choices=choices, group_kind="mlp", module_names=tuple(n for n, _ in items)))
+                mlp_map[gk] = [m for _, m in items]
+
+    if blocks and len(block_modes) >= 2:
+        blk_groups: Dict[str, List[Tuple[str, MoDBlock]]] = {}
+        for name, mod in blocks.items():
+            gk = f"{_infer_group_key(name, group_by, num_layers=num_layers)}.block" if group_by == "band" else f"{name}.block"
+            blk_groups.setdefault(gk, []).append((name, mod))
+        choices = tuple(m for m in block_modes if m in BLOCK_MODES)
+        if "dense" not in choices:
+            choices = ("dense",) + choices
+        if len(choices) >= 2:
+            for gk, items in blk_groups.items():
+                # Never allow full "skip" on bookend band (L0..1 / last 2 layers) by default
+                eff_choices = tuple(c for c in choices if not ("bookend" in gk and c == "skip"))
+                if len(eff_choices) >= 2:
+                    knobs.append(_PolicyKnob(name=gk, choices=eff_choices, group_kind="block", module_names=tuple(n for n, _ in items)))
+                    block_map[gk] = [m for _, m in items]
 
     if len(attn_modes) >= 2:
         for name, mod in attns.items():
@@ -294,7 +378,7 @@ def _build_policy_schema(
                 knobs.append(_PolicyKnob(name=name, choices=choices, group_kind="attention", module_names=(name,)))
                 attn_map[name] = [mod]
 
-    return _PolicySchema(knobs=knobs), lin_map, attn_map, mlp_map
+    return _PolicySchema(knobs=knobs), lin_map, attn_map, mlp_map, block_map
 
 
 def apply_model_policy(
@@ -303,19 +387,32 @@ def apply_model_policy(
     *,
     group_by: str = "role",
     include_mlp: bool = False,
+    include_blocks: bool = False,
 ) -> Dict[str, int]:
-    """Apply a named precision/sparsity policy dictionary onto `model` (wrapping `nn.Linear`/MLPs if needed)."""
+    """Apply a named precision/sparsity policy dictionary onto `model` (wrapping linears/MLPs/blocks if needed)."""
+    wants_blocks = include_blocks or any(k.endswith(".block") or v in ("mod_75", "mod_50", "mod_25") for k, v in policy.items())
     wants_mlp = include_mlp or any(v in MLP_MODES for v in policy.values())
+    blocks = prepare_adaptive_blocks(model) if wants_blocks else {}
     linears, attns, mlps = prepare_adaptive_model_full(model, include_mlp=wants_mlp)
+    all_names = list(linears) + list(attns) + list(mlps) + list(blocks)
+    l_indices = [idx for n in all_names if (idx := _extract_layer_index(n)) is not None]
+    num_layers = (max(l_indices) + 1) if l_indices else 0
     counts: Dict[str, int] = {}
     for name, mod in linears.items():
-        gk = _infer_group_key(name, group_by)
+        gk = _infer_group_key(name, group_by, num_layers=num_layers)
         mode = policy.get(name, policy.get(gk))
         if mode is not None:
             mod.set_mode(mode)
             counts[mode] = counts.get(mode, 0) + 1
     for name, mod in mlps.items():
-        mode = policy.get(name)
+        gk = _infer_group_key(name, group_by, num_layers=num_layers)
+        mode = policy.get(name, policy.get(gk))
+        if mode is not None:
+            mod.set_mode(mode)
+            counts[mode] = counts.get(mode, 0) + 1
+    for name, mod in blocks.items():
+        gk = f"{_infer_group_key(name, group_by, num_layers=num_layers)}.block"
+        mode = policy.get(f"{name}.block", policy.get(name, policy.get(gk)))
         if mode is not None:
             mod.set_mode(mode)
             counts[mode] = counts.get(mode, 0) + 1
@@ -395,13 +492,15 @@ def evolve_model_policy(
     linear_modes: Optional[Sequence[str]] = None,
     attn_modes: Optional[Sequence[str]] = None,
     mlp_modes: Optional[Sequence[str]] = None,
+    block_modes: Optional[Sequence[str]] = None,
     allow_lossy: bool = False,
+    calibrate: Optional[bool] = None,
     training: bool = False,
     loss_fn: Optional[Callable[[Any], torch.Tensor]] = None,
     error_fn: Optional[Callable[[Any, Any], float]] = None,
     max_error: float = 0.08,
     max_candidates: int = 24,
-    group_by: str = "role",
+    group_by: str = "auto",
     warmup: int = 2,
     iters: int = 8,
     seed: int = 42,
@@ -413,16 +512,16 @@ def evolve_model_policy(
     Minimizes `(latency_ms, quality_error)` directly on the host GPU, returning the full
     non-dominated Pareto frontier and applying the fastest policy satisfying `quality_error <= max_error`.
 
-    Aggressive lossy modes (`mxfp4`, `lowrank_50/25`, `AdaptiveMLP` neuron pruning/`skip`,
-    `sink4_win64/32`, dynamic `nsa_top*`, and attention `skip`) are **strictly opt-in** via
-    `allow_lossy=True` (default `False`).
+    Aggressive lossy modes (`mxfp4`, `lowrank_50/25`, activation-calibrated `AdaptiveMLP` neuron
+    pruning/`mod50_*`/`skip`, full-block `MoDBlock` token-routing/`skip`, `sink4_win64/32`, and
+    dynamic `nsa_top*`) are **strictly opt-in** via `allow_lossy=True` (default `False`).
     """
     t0 = time.perf_counter()
     if linear_modes is None:
         if training:
             linear_modes = ("bf16", "fp8_fwd", "fp8_all")
         elif allow_lossy:
-            linear_modes = ("bf16", "fp8_cached", "mxfp4", "lowrank_50_fp8", "lowrank_25_fp8", "sparse_24")
+            linear_modes = ("bf16", "sparse_24", "fp8_cached", "mxfp4", "lowrank_75", "lowrank_50", "lowrank_50_fp8", "lowrank_25_fp8")
         else:
             linear_modes = ("bf16", "fp8_cached", "sparse_24")
     if attn_modes is None:
@@ -434,22 +533,43 @@ def evolve_model_policy(
             attn_modes = ("dense", "window_512", "sink4_win256", "sink4_win128")
     if mlp_modes is None:
         if (not training) and allow_lossy:
-            mlp_modes = ("dense", "fp8", "keep_50", "keep_25", "fp8_keep_50", "fp8_keep_25", "skip")
+            mlp_modes = (
+                "dense", "sparse_24", "fp8",
+                "keep_75", "keep_50", "keep_37", "keep_25", "keep_18",
+                "sparse24_keep75", "sparse24_keep50", "sparse24_keep37", "sparse24_keep25",
+                "mod50_sparse24_keep50",
+                "fp8_keep_75", "fp8_keep_50", "fp8_keep_37", "fp8_keep_25",
+                "mod50_keep50", "mod50_keep25", "skip",
+            )
         else:
             mlp_modes = ()
+    if block_modes is None:
+        if (not training) and allow_lossy:
+            block_modes = ("dense", "mod_75", "mod_50", "mod_25", "skip")
+        else:
+            block_modes = ()
 
+    use_blocks = len(block_modes) >= 2
     use_mlp = len(mlp_modes) >= 2
+    blocks = prepare_adaptive_blocks(model) if use_blocks else {}
     linears, attns, mlps = prepare_adaptive_model_full(
         model,
         include_linear=len(linear_modes) >= 1,
         include_attention=len(attn_modes) >= 1,
         include_mlp=use_mlp,
     )
-    schema, lin_map, attn_map, mlp_map = _build_policy_schema(
+    eff_group_by = group_by
+    if eff_group_by == "auto":
+        all_n = list(linears) + list(mlps) + list(blocks)
+        l_idx = [i for n in all_n if (i := _extract_layer_index(n)) is not None]
+        eff_group_by = "band" if (allow_lossy and len(set(l_idx)) >= 6) else "role"
+
+    schema, lin_map, attn_map, mlp_map, block_map = _build_policy_schema(
         linears, attns,
         linear_modes=linear_modes, attn_modes=attn_modes,
         mlps=mlps, mlp_modes=mlp_modes,
-        group_by=group_by,
+        blocks=blocks, block_modes=block_modes,
+        group_by=eff_group_by,
     )
 
     def _apply_q(q: Sequence[int]) -> Dict[str, str]:
@@ -462,6 +582,9 @@ def evolve_model_policy(
                     m.set_mode(choice)
             elif knob.group_kind == "mlp":
                 for m in mlp_map[knob.name]:
+                    m.set_mode(choice)
+            elif knob.group_kind == "block":
+                for m in block_map[knob.name]:
                     m.set_mode(choice)
             else:
                 for m in attn_map[knob.name]:
@@ -526,9 +649,17 @@ def evolve_model_policy(
                 mem_mb = 0.0
         return out, float(ms), float(mem_mb)
 
-    # 1. Exact BF16 dense baseline
+    # 1. Exact BF16/FP16 dense baseline (+ activation calibration for Wanda-2:4, ASVD, AdaptiveMLP & MoDBlock!)
     default_q = schema.default_vector()
     base_policy = _apply_q(default_q)
+    wants_calib = (not training) and (
+        bool(allow_lossy)
+        or ("sparse_24" in linear_modes)
+        or any("sparse" in m for m in mlp_modes)
+    )
+    do_calib = wants_calib if calibrate is None else bool(calibrate)
+    if do_calib:
+        calibrate_model_salience(model, sample_inputs)
     ref_out, baseline_ms, baseline_mem_mb = _measure_step()
     ref_tensor = _extract_primary_tensor(ref_out).detach().clone()
 
@@ -542,17 +673,52 @@ def evolve_model_policy(
             mode_counts={}, applied=apply_best,
         )
 
-    # 2. Construct high-signal warm-start anchor policies
+    # 2. Construct high-signal warm-start anchor policies (covering precision, MLP sparsity, MoD, & hybrid bands!)
     warm_starts: List[List[int]] = [list(default_q)]
 
-    def _uniform_q(target_lin: Optional[str] = None, target_attn: Optional[str] = None, keep_head_bf16: bool = False) -> List[int]:
+    def _uniform_q(
+        target_lin: Optional[str] = None,
+        target_attn: Optional[str] = None,
+        target_mlp: Optional[str] = None,
+        target_block: Optional[str] = None,
+        keep_head_bf16: bool = False,
+        keep_bookend_dense: bool = False,
+        bookend_mlp: Optional[str] = None,
+        early_mid_mlp: Optional[str] = None,
+        deep_mid_mlp: Optional[str] = None,
+        deep_mid_block: Optional[str] = None,
+    ) -> List[int]:
         q = list(default_q)
         for i, kb in enumerate(schema.knobs):
+            nm = kb.name.lower()
+            is_bookend = "bookend" in nm
+            is_early = "early_mid" in nm
+            is_deep = "deep_mid" in nm
             if kb.group_kind == "linear" and target_lin is not None:
-                if keep_head_bf16 and any(h in kb.name.lower() for h in ("lm_head", "head", "classifier")):
+                if keep_head_bf16 and any(h in nm for h in ("lm_head", "head", "classifier")):
+                    q[i] = 0
+                elif keep_bookend_dense and is_bookend:
                     q[i] = 0
                 elif target_lin in kb.choices:
                     q[i] = kb.choices.index(target_lin)
+            elif kb.group_kind == "mlp":
+                c = None
+                if is_bookend and bookend_mlp is not None:
+                    c = bookend_mlp
+                elif is_early and early_mid_mlp is not None:
+                    c = early_mid_mlp
+                elif is_deep and deep_mid_mlp is not None:
+                    c = deep_mid_mlp
+                elif not (keep_bookend_dense and is_bookend):
+                    c = target_mlp
+                if c is not None and c in kb.choices:
+                    q[i] = kb.choices.index(c)
+            elif kb.group_kind == "block":
+                c = deep_mid_block if (is_deep and deep_mid_block is not None) else (
+                    None if (keep_bookend_dense and is_bookend) else target_block
+                )
+                if c is not None and c in kb.choices:
+                    q[i] = kb.choices.index(c)
             elif kb.group_kind == "attention" and target_attn is not None:
                 if target_attn in kb.choices:
                     q[i] = kb.choices.index(target_attn)
@@ -560,8 +726,25 @@ def evolve_model_policy(
 
     for lm in linear_modes:
         if lm != "bf16":
-            warm_starts.append(_uniform_q(target_lin=lm, keep_head_bf16=False))
             warm_starts.append(_uniform_q(target_lin=lm, keep_head_bf16=True))
+    if use_mlp:
+        # High-value calibrated MLP + BF16/FP16 Wanda-2:4 + MoD + Band Pareto anchors (from 1.1x to 5x+!)
+        for m_mid in ("sparse_24", "keep_75", "keep_50", "keep_37", "keep_25", "sparse24_keep75", "sparse24_keep50", "sparse24_keep37", "sparse24_keep25", "fp8_keep_50", "fp8_keep_25"):
+            warm_starts.append(_uniform_q(target_mlp=m_mid, keep_bookend_dense=True))
+        warm_starts.append(_uniform_q(target_lin="sparse_24", target_mlp="sparse_24", keep_head_bf16=True))
+        warm_starts.append(_uniform_q(target_lin="sparse_24", bookend_mlp="sparse24_keep75", early_mid_mlp="sparse24_keep50", deep_mid_mlp="sparse24_keep37", keep_head_bf16=True))
+        warm_starts.append(_uniform_q(target_lin="sparse_24", bookend_mlp="sparse24_keep50", early_mid_mlp="sparse24_keep37", deep_mid_mlp="sparse24_keep25", keep_head_bf16=True))
+        warm_starts.append(_uniform_q(bookend_mlp="keep_75", early_mid_mlp="keep_50", deep_mid_mlp="keep_37"))
+        warm_starts.append(_uniform_q(bookend_mlp="keep_50", early_mid_mlp="keep_37", deep_mid_mlp="keep_25"))
+        warm_starts.append(_uniform_q(target_mlp="mod50_sparse24_keep50", keep_bookend_dense=True))
+        warm_starts.append(_uniform_q(target_mlp="mod50_keep50", keep_bookend_dense=True))
+        warm_starts.append(_uniform_q(target_mlp="mod50_keep25", bookend_mlp="keep_50"))
+    if use_blocks:
+        warm_starts.append(_uniform_q(target_mlp="keep_50", deep_mid_block="mod_75", keep_bookend_dense=True))
+        warm_starts.append(_uniform_q(target_mlp="keep_50", deep_mid_block="mod_50", keep_bookend_dense=True))
+        warm_starts.append(_uniform_q(bookend_mlp="keep_50", early_mid_mlp="keep_37", deep_mid_mlp="keep_25", target_block="mod_50", keep_bookend_dense=True))
+        warm_starts.append(_uniform_q(bookend_mlp="keep_50", early_mid_mlp="keep_25", deep_mid_mlp="keep_25", target_block="mod_50", deep_mid_block="mod_25", keep_bookend_dense=True))
+        warm_starts.append(_uniform_q(bookend_mlp="keep_50", early_mid_mlp="keep_25", deep_mid_mlp="keep_25", target_block="mod_25", deep_mid_block="skip", keep_bookend_dense=True))
     for am in attn_modes:
         if am != "dense":
             warm_starts.append(_uniform_q(target_attn=am))
@@ -569,7 +752,6 @@ def evolve_model_policy(
                 warm_starts.append(_uniform_q(target_lin="fp8_cached", target_attn=am, keep_head_bf16=True))
             elif "fp8_fwd" in linear_modes:
                 warm_starts.append(_uniform_q(target_lin="fp8_fwd", target_attn=am, keep_head_bf16=True))
-    # Also try keeping first & last attention dense while sparsifying middle layers (classic StreamingLLM/hybrid pattern!)
     attn_indices = [i for i, kb in enumerate(schema.knobs) if kb.group_kind == "attention"]
     if len(attn_indices) >= 3:
         for am in ("sink4_win256", "window_512"):
@@ -618,6 +800,8 @@ def evolve_model_policy(
                 ok = math.isfinite(ms) and ms > 0.0 and math.isfinite(err)
             except Exception:
                 ms, mem_mb, err, ok = float("inf"), 0.0, float("inf"), False
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
             if proposer is not None:
                 # Scale error by 1000 so log1p(err*1000) resolves 0.001..1.0 cleanly in 2D EHVI!
                 proposer.tell(
@@ -767,13 +951,17 @@ def evolve_sparsity(
 ) -> PolicySearchResult:
     """Automated Sparsity Pareto Search (Bean `IntervalSkip` + 2:4 `mma.sp`, plus opt-in aggressive lossy modes)."""
     if allow_lossy:
-        l_modes: Tuple[str, ...] = ("bf16", "lowrank_50", "lowrank_25", "sparse_24") if include_sparse_24 else ("bf16", "lowrank_50", "lowrank_25")
+        l_modes: Tuple[str, ...] = ("bf16", "sparse_24", "lowrank_75", "lowrank_50", "lowrank_25") if include_sparse_24 else ("bf16", "lowrank_75", "lowrank_50", "lowrank_25")
         eff_attn = attn_modes if attn_modes is not None else ("dense", "window_512", "sink4_win128", "sink4_win64", "sink4_win32", "nsa_top4", "skip")
-        eff_mlp = mlp_modes if mlp_modes is not None else ("dense", "keep_50", "keep_25", "skip")
+        eff_mlp = mlp_modes if mlp_modes is not None else (
+            "dense", "sparse_24", "keep_75", "keep_50", "keep_37", "keep_25",
+            "sparse24_keep75", "sparse24_keep50", "sparse24_keep37", "sparse24_keep25",
+            "mod50_sparse24_keep50", "skip",
+        )
     else:
         l_modes = ("bf16", "sparse_24") if include_sparse_24 else ("bf16",)
         eff_attn = attn_modes if attn_modes is not None else ("dense", "window_512", "sink4_win256", "sink4_win128")
-        eff_mlp = mlp_modes if mlp_modes is not None else ()
+        eff_mlp = mlp_modes if mlp_modes is not None else (("dense", "sparse_24") if include_sparse_24 else ())
     return evolve_model_policy(
         model,
         sample_inputs,
@@ -794,13 +982,88 @@ def evolve_sparsity(
     )
 
 
+def materialize_sparse_model(model: nn.Module) -> Dict[str, int]:
+    """Permanently materialize `AdaptiveMLP` sliced weights & `MoDBlock` skips into trainable `nn.Linear`s for recovery distillation."""
+    stats = {"pruned_mlps": 0, "skipped_blocks": 0}
+    for name, mod in list(model.named_modules()):
+        if isinstance(mod, AdaptiveMLP) and mod.mode not in ("dense", "fp8", "sparse_24", "skip"):
+            keep_frac = 0.1875 if "18" in mod.mode else (0.25 if "25" in mod.mode else (0.375 if "37" in mod.mode else (0.50 if "50" in mod.mode else (0.75 if "75" in mod.mode else 1.0))))
+            if keep_frac < 1.0:
+                wg_s, wu_s, wd_s, bg_s, bu_s, bd, *_ = mod._get_sliced_weights(keep_frac, False)
+                ik = int(wg_s.shape[0])
+                g = nn.Linear(mod.hidden_size, ik, bias=bg_s is not None, device=wg_s.device, dtype=wg_s.dtype)
+                u = nn.Linear(mod.hidden_size, ik, bias=bu_s is not None, device=wu_s.device, dtype=wu_s.dtype)
+                d = nn.Linear(ik, mod.hidden_size, bias=bd is not None, device=wd_s.device, dtype=wd_s.dtype)
+                with torch.no_grad():
+                    g.weight.copy_(wg_s); u.weight.copy_(wu_s); d.weight.copy_(wd_s)
+                    if bg_s is not None: g.bias.copy_(bg_s)
+                    if bu_s is not None: u.bias.copy_(bu_s)
+                    if bd is not None: d.bias.copy_(bd)
+                mod.gate_proj, mod.up_proj, mod.down_proj = g, u, d
+                mod.intermediate_size = ik
+                mod._calib_salience = None
+                mod._slice_cache.clear()
+                mod.set_mode("dense")
+                stats["pruned_mlps"] += 1
+    for parent_name, parent_mod in list(model.named_modules()):
+        if isinstance(parent_mod, nn.ModuleList):
+            kept = []
+            for child in parent_mod:
+                if isinstance(child, MoDBlock) and child.mode == "skip":
+                    stats["skipped_blocks"] += 1
+                    continue
+                kept.append(child)
+            if len(kept) < len(parent_mod):
+                parent_mod[:] = kept
+    return stats
+
+
+def distill_sparse_recovery(
+    student: nn.Module,
+    teacher_logits: torch.Tensor,
+    sample_inputs: Any,
+    *,
+    steps: int = 30,
+    lr: float = 2e-4,
+    temperature: float = 2.0,
+    ce_weight: float = 0.2,
+    targets: Optional[torch.Tensor] = None,
+) -> Dict[str, Any]:
+    """Fast KL-divergence recovery distillation healing a pruned/sparse student toward the BF16 teacher."""
+    student.train()
+    params = [p for p in student.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.01, fused=next(iter(params)).is_cuda)
+    t_log_probs = F.log_softmax(teacher_logits.detach().float() / temperature, dim=-1)
+    t_probs = t_log_probs.exp()
+    losses: List[float] = []
+    for _ in range(max(1, int(steps))):
+        opt.zero_grad(set_to_none=True)
+        out = _call_model(student, sample_inputs)
+        s_logits = _extract_primary_tensor(out).float()
+        s_log_probs = F.log_softmax(s_logits / temperature, dim=-1)
+        kl = (t_probs * (t_log_probs - s_log_probs)).sum(dim=-1).mean() * (temperature * temperature)
+        loss = kl
+        if targets is not None and ce_weight > 0.0:
+            ce = F.cross_entropy(s_logits[:, :-1].reshape(-1, s_logits.size(-1)), targets[:, 1:].reshape(-1))
+            loss = (1.0 - ce_weight) * kl + ce_weight * ce
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        opt.step()
+        losses.append(float(loss.item()))
+    student.eval()
+    return {"initial_loss": losses[0], "final_loss": losses[-1], "steps": len(losses)}
+
+
 __all__ = [
     "PolicyParetoEntry",
     "PolicySearchResult",
     "apply_model_policy",
+    "distill_sparse_recovery",
     "evolve_model_policy",
     "evolve_precision",
     "evolve_sparsity",
     "kl_divergence_error",
+    "materialize_sparse_model",
+    "prepare_adaptive_blocks",
     "prepare_adaptive_model",
 ]

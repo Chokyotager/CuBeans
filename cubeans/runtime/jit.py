@@ -34,21 +34,44 @@ from cubeans.runtime.dispatch import (
 )
 
 
-def ensure_bean_on_path() -> Path:
+def _prefer_submodule_bean() -> bool:
+    return os.environ.get("CUBEANS_USE_SUBMODULE_BEAN", "").strip().lower() in ("1", "true", "yes")
+
+
+def ensure_bean_on_path() -> Optional[Path]:
+    """Ensure Bean compiler modules are importable (prefers PyPI `bean-lang`, falls back to `external/Bean/src`)."""
+    import importlib.util
+
     bean_src = REPO_ROOT / "external" / "Bean" / "src"
+    if _prefer_submodule_bean():
+        if bean_src.exists() and str(bean_src) not in sys.path:
+            sys.path.insert(0, str(bean_src))
+        return bean_src if bean_src.exists() else None
+    if importlib.util.find_spec("bean_ast") is not None:
+        return None
     if bean_src.exists() and str(bean_src) not in sys.path:
         sys.path.insert(0, str(bean_src))
-    return bean_src
+    return bean_src if bean_src.exists() else None
 
 
 _BEAN_VERSION_CACHE: Optional[str] = None
 
 
 def get_bean_version() -> str:
-    """Return upstream Bean git short hash (or package version) for cache isolation."""
+    """Return installed `bean-lang` PyPI version (or submodule git hash) for cache isolation."""
     global _BEAN_VERSION_CACHE
     if _BEAN_VERSION_CACHE is not None:
         return _BEAN_VERSION_CACHE
+    if not _prefer_submodule_bean():
+        try:
+            import importlib.metadata
+
+            pkg_ver = importlib.metadata.version("bean-lang")
+            if pkg_ver:
+                _BEAN_VERSION_CACHE = f"bean_lang_{pkg_ver}"
+                return _BEAN_VERSION_CACHE
+        except Exception:
+            pass
     bean_root = REPO_ROOT / "external" / "Bean"
     if bean_root.exists():
         try:
@@ -61,7 +84,7 @@ def get_bean_version() -> str:
                 return _BEAN_VERSION_CACHE
         except Exception:
             pass
-    _BEAN_VERSION_CACHE = "bean_v03"
+    _BEAN_VERSION_CACHE = "bean_v04"
     return _BEAN_VERSION_CACHE
 
 

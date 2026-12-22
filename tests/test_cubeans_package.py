@@ -1854,6 +1854,80 @@ def test_cuda_graph_mode_capture_multishape_and_parity():
     assert math.isfinite(l1) and math.isfinite(l3) and l3 < l1
 
 
+def test_calibrated_sparse_modblock_band_pareto_and_distill():
+    """Verify activation-calibrated AdaptiveMLP, causal MoDBlock, ShortlistLMHead, band Pareto search, and KL recovery."""
+    from cubeans.nn import AdaptiveMLP, MoDBlock, ShortlistLMHead, calibrate_model_salience
+
+    class _SwiGLUMlp(nn.Module):
+        def __init__(self, d=128, inter=384):
+            super().__init__()
+            self.gate_proj = nn.Linear(d, inter, bias=False, dtype=torch.bfloat16)
+            self.up_proj = nn.Linear(d, inter, bias=False, dtype=torch.bfloat16)
+            self.down_proj = nn.Linear(inter, d, bias=False, dtype=torch.bfloat16)
+        def forward(self, x):
+            return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+
+    class _DecoderLayer(nn.Module):
+        def __init__(self, d=128, inter=384):
+            super().__init__()
+            self.self_attn = nn.Linear(d, d, bias=False, dtype=torch.bfloat16)
+            self.mlp = _SwiGLUMlp(d, inter)
+        def forward(self, hidden_states, position_embeddings=None):
+            h = hidden_states + self.self_attn(hidden_states)
+            return h + self.mlp(h)
+
+    class _MiniLM(nn.Module):
+        def __init__(self, n_layers=6, d=128, inter=384, v=256):
+            super().__init__()
+            self.layers = nn.ModuleList([_DecoderLayer(d, inter) for _ in range(n_layers)])
+            self.lm_head = nn.Linear(d, v, bias=False, dtype=torch.bfloat16)
+        def forward(self, x):
+            for l in self.layers:
+                x = l(x)
+            return self.lm_head(x)
+
+    torch.manual_seed(77)
+    m = _MiniLM().cuda().eval()
+    x = torch.randn(2, 64, 128, device="cuda", dtype=torch.bfloat16) * 0.8
+    with torch.no_grad():
+        ref = m(x).clone()
+
+    # 1. Band-grouped Pareto search with automatic activation calibration + MoDBlock
+    res = cubeans.evolve_model_policy(
+        m, x, allow_lossy=True, max_error=2.0, max_candidates=12, warmup=1, iters=2, seed=7
+    )
+    assert res.evaluated >= 6 and len(res.pareto_front) >= 2
+    assert any(isinstance(mod, MoDBlock) for mod in m.modules())
+    assert any(isinstance(mod, AdaptiveMLP) and mod._calib_salience is not None for mod in m.modules())
+
+    # 2. MoDBlock modes (mod_75, mod_50, mod_25, skip) & ShortlistLMHead modes
+    blk0 = next(mod for mod in m.modules() if isinstance(mod, MoDBlock))
+    for bm in ("dense", "mod_75", "mod_50", "mod_25", "skip"):
+        blk0.set_mode(bm)
+        with torch.no_grad():
+            yb = blk0(x)
+        assert yb.shape == x.shape and torch.isfinite(yb).all()
+
+    sh = ShortlistLMHead(m.lm_head, mode="last_token")
+    with torch.no_grad():
+        y_last = sh(x)
+        assert y_last.shape == (2, 1, 256)
+        sh.set_mode("full")
+        assert sh(x).shape == (2, 64, 256)
+
+    # 3. Materialize + KL distillation recovery decreases loss cleanly
+    for mod in m.modules():
+        if isinstance(mod, MoDBlock):
+            mod.set_mode("dense")
+        if isinstance(mod, AdaptiveMLP):
+            mod.set_mode("keep_50")
+    stats = cubeans.materialize_sparse_model(m)
+    assert stats["pruned_mlps"] == 6
+    dres = cubeans.distill_sparse_recovery(m, ref, x, steps=15, lr=5e-4, temperature=1.0)
+    assert math.isfinite(dres["final_loss"]) and dres["final_loss"] < dres["initial_loss"]
+
+
+
 
 
 

@@ -74,7 +74,13 @@ def find_nvcc() -> Optional[str]:
 
 
 def _ensure_bean_path() -> None:
+    import importlib.util
+    import os
     from pathlib import Path
+
+    prefer_sub = os.environ.get("CUBEANS_USE_SUBMODULE_BEAN", "").strip().lower() in ("1", "true", "yes")
+    if not prefer_sub and importlib.util.find_spec("bean_ast") is not None:
+        return
     bean_src = Path(__file__).resolve().parent.parent.parent / "external" / "Bean" / "src"
     if bean_src.exists() and str(bean_src) not in sys.path:
         sys.path.insert(0, str(bean_src))

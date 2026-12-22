@@ -21,10 +21,15 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import importlib.util
+import os
+
 from cubean import BEAN_ROOT, BEAN_SRC, REPO_ROOT
 
-if str(BEAN_SRC) not in sys.path:
-    sys.path.insert(0, str(BEAN_SRC))
+_PREFER_SUBMODULE_BEAN = os.environ.get("CUBEANS_USE_SUBMODULE_BEAN", "").strip().lower() in ("1", "true", "yes")
+if _PREFER_SUBMODULE_BEAN or importlib.util.find_spec("bean_ast") is None:
+    if BEAN_SRC.exists() and str(BEAN_SRC) not in sys.path:
+        sys.path.insert(0, str(BEAN_SRC))
 
 from bean_ast import BeanCompileError, BeanProgram, parse_bean_source  # noqa: E402
 from bean_typecheck import TypedProgram, typecheck_program  # noqa: E402

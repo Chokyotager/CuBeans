@@ -201,7 +201,8 @@ def _try_get_kernel(
     vs = bool(_CONFIG["verify_strict"])
     zs = bool(_CONFIG["require_zero_spill"])
     eff_regime = "min_memory" if (_CONFIG.get("memory_mode") == "min-memory" and regime == "default") else regime
-    fast_key = (spec_id, dtype, eff_regime, vs, zs, fp_contract)
+    ov_key = tuple(sorted(schedule_overrides.items())) if schedule_overrides else None
+    fast_key = (spec_id, dtype, eff_regime, vs, zs, fp_contract, ov_key)
     kern = _FAST_KERNEL_CACHE.get(fast_key)
     if kern is not None:
         return kern
@@ -2294,21 +2295,42 @@ def nvfp4_gemv(
     raise RuntimeError("nvfp4_gemv requires CUDA and Bean nvfp4_gemv_fwd")
 
 
+_ZERO_BIAS_CACHE: Dict[Tuple[int, torch.device], torch.Tensor] = {}
+
+
+def _get_zero_bias_f32(n: int, device: torch.device) -> torch.Tensor:
+    key = (int(n), device)
+    t = _ZERO_BIAS_CACHE.get(key)
+    if t is None:
+        t = torch.zeros((int(n),), dtype=torch.float32, device=device)
+        _ZERO_BIAS_CACHE[key] = t
+    return t
+
+
+_MXFP4_GEMV_OV = {"p0.block_size": 64, "f0.unroll": 4}
+
+
 def mxfp4_gemv(
     x: torch.Tensor,
     w_packed: torch.Tensor,
     ws_e8m0: torch.Tensor,
     bias: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    """Evolved Bean OCP MXFP4 decode GEMV (`quant/mxfp4_gemv_fwd`, 1.91x vs BF16 GEMV & 3.76x smaller weights!)."""
+    """Evolved Bean OCP MXFP4 decode GEMV (`quant/mxfp4_gemv_fwd`, 3.76x smaller weights, zero per-call bias alloc!)."""
     orig = x.shape
     K = int(orig[-1])
     N = int(w_packed.shape[0])
     x2 = x.contiguous().float().reshape(-1, K)
     M = int(x2.shape[0])
     Kp, Kb = int(w_packed.shape[1]), int(ws_e8m0.shape[1])
-    b_t = bias.contiguous().float() if bias is not None else torch.zeros((N,), dtype=torch.float32, device=x.device)
-    kern = _try_get_kernel("quant/mxfp4_gemv_fwd", dtype="native", dims={"M": M, "K": K, "N": N, "Kp": Kp, "Kb": Kb})
+    b_t = bias.contiguous().float() if bias is not None else _get_zero_bias_f32(N, x.device)
+    kern = _try_get_kernel(
+        "quant/mxfp4_gemv_fwd",
+        dtype="native",
+        dims={"M": M, "K": K, "N": N, "Kp": Kp, "Kb": Kb},
+        schedule_overrides=_MXFP4_GEMV_OV,
+        fp_contract="fast_math",
+    )
     if kern is not None and x2.is_cuda:
         y = torch.empty((M, N), dtype=torch.float32, device=x2.device)
         kern.launch(
@@ -2326,7 +2348,7 @@ def bf16_decode_gemv(x: torch.Tensor, weight: torch.Tensor, bias: Optional[torch
     N = int(weight.shape[0])
     x2 = x.contiguous().reshape(-1, K)
     M = int(x2.shape[0])
-    b_t = bias.contiguous().float() if bias is not None else torch.zeros((N,), dtype=torch.float32, device=x.device)
+    b_t = bias.contiguous().float() if bias is not None else _get_zero_bias_f32(N, x.device)
     kern = _try_get_kernel("quant/bf16_decode_gemv_fwd", dtype="native", dims={"M": M, "K": K, "N": N})
     if kern is not None and x2.is_cuda and x2.dtype == torch.bfloat16:
         y = torch.empty((M, N), dtype=torch.bfloat16, device=x2.device)

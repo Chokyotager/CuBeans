@@ -454,9 +454,18 @@ def _finalize_and_verify_strict(
     gbean_out = CHECKPOINTS_DIR / f"{out_prefix}_best.gbean"
     json_out = CHECKPOINTS_DIR / f"{out_prefix}_report.json"
 
+    gbean_written = False
     if best_cv is not None:
         cu_out.write_text(best_cv.cuda_src, encoding="utf-8")
-        gbean_out.write_text(encode_to_gbean_v2(best_cv.orig_prog, schedules={"cuda": best_ev.q_vec}), encoding="utf-8")
+        try:
+            gbean_out.write_text(
+                encode_to_gbean_v2(best_cv.orig_prog, schedules={"cuda": best_ev.q_vec}),
+                encoding="utf-8",
+            )
+            gbean_written = True
+        except Exception:
+            # Some newer Bean v0.4 ops (e.g., unpack_f4_lo in FP4 GEMV) are not yet in bean_gbean_v2 opcode tables.
+            gbean_written = False
 
     speedup_vs_seed = (seed_ev.cand_ms / best_ev.cand_ms) if (seed_ev.passed and best_ev.passed and best_ev.cand_ms > 0) else 0.0
     speedup_vs_rand = (rand_best.cand_ms / best_ev.cand_ms) if (rand_best.passed and best_ev.passed and best_ev.cand_ms > 0) else 0.0
@@ -491,7 +500,7 @@ def _finalize_and_verify_strict(
         "pareto_front": [asdict(p) for p in pareto[:10]],
         "artifacts": {
             "cu": str(cu_out.relative_to(REPO_ROOT)),
-            "gbean": str(gbean_out.relative_to(REPO_ROOT)),
+            "gbean": str(gbean_out.relative_to(REPO_ROOT)) if gbean_written else None,
         },
     }
     json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -531,6 +540,7 @@ def evolve_bean_kernel(
     prepared: Optional[_PreparedCampaign] = None,
     lean_pool: Optional[ThreadPoolExecutor] = None,
     compile_pool: Optional[Any] = None,
+    warm_start_schedules: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Any:
     """Run fat-CUBIN multi-shape geomean PT-EMC (or PT-DHMC) + MAP-Elites evolution on ANY `.bean`/`.gbean` spec."""
     if load_worker_lib() is None:
@@ -760,10 +770,30 @@ def evolve_bean_kernel(
                 rep_q: List[List[int]] = [list(anchor_q) for _ in range(n_rep)]
                 init_e = math.log(max(init_anchor.cand_ms, 1e-6)) if init_anchor.passed else 6.0
                 rep_e: List[float] = [init_e] * n_rep
+
+                warm_qs: List[List[int]] = []
+                if warm_start_schedules:
+                    for ov in warm_start_schedules:
+                        q_w = list(default_q)
+                        for ci, kn in enumerate(knobs):
+                            k_full = f"{kn.node_id}.{kn.field}"
+                            val = ov.get(k_full, ov.get(kn.field))
+                            if val is not None and val in kn.values:
+                                q_w[ci] = kn.values.index(val)
+                        if q_w != anchor_q and q_w not in warm_qs:
+                            warm_qs.append(q_w)
+
+                # Seed cold/mid replicas from warm-starts + local kicks, and upper replicas uniformly across the whole space
+                # so PT-EMC escapes local seed basins on large (>10k) schedule spaces (e.g., TC GEMM)!
                 for ri in range(1, n_rep):
-                    n_kick = max(1, min(len(active_coords), 1 + ri // 2))
-                    for d in (rng.sample(active_coords, n_kick) if active_coords else []):
-                        rep_q[ri][d] = rng.randrange(dims_vec[d])
+                    if ri - 1 < len(warm_qs):
+                        rep_q[ri] = list(warm_qs[ri - 1])
+                    elif prep.total_space > 5000 and ri >= n_rep // 2:
+                        rep_q[ri] = [rng.randrange(sz) for sz in dims_vec]
+                    else:
+                        n_kick = max(1, min(len(active_coords), 1 + ri // 2))
+                        for d in (rng.sample(active_coords, n_kick) if active_coords else []):
+                            rep_q[ri][d] = rng.randrange(dims_vec[d])
                     rep_e[ri] = 6.0
 
                 batch_meta_map: Dict[Tuple[int, ...], Tuple[str, int, int, int]] = {}
@@ -847,11 +877,26 @@ def evolve_bean_kernel(
                     n_screen_target = max(n_take * 3, n_take + 32)
 
                     if passed_cnt < 8:
+                        for q_w in warm_qs:
+                            t_w = tuple(q_w)
+                            if t_w not in local_seen:
+                                local_seen.add(t_w)
+                                pure_cands.append((list(q_w), "emc_warm", ("mut", rng.randrange(n_rep), -1, -1)))
                         for ri in range(n_rep):
                             t_q = tuple(rep_q[ri])
                             if t_q not in local_seen:
                                 local_seen.add(t_q)
                                 pure_cands.append((list(rep_q[ri]), "emc_init", ("mut", ri, -1, -1)))
+                        # On huge schedule spaces, inject stratified global explorers upfront so PT-EMC discovers global basins!
+                        if prep.total_space > 5000 and len(evo_evals) <= 2:
+                            n_glob = min(max(12, n_take // 2), max(1, n_take - len(pure_cands)))
+                            for gi in range(n_glob):
+                                q_g = [rng.randrange(sz) for sz in dims_vec]
+                                t_g = tuple(q_g)
+                                if t_g not in local_seen:
+                                    local_seen.add(t_g)
+                                    pure_cands.append((q_g, "emc_global", ("mut", n_rep // 2 + (gi % max(1, n_rep // 2)), -1, -1)))
+                            n_pure_target = max(n_pure_target, len(pure_cands))
 
                     attempts = 0
                     max_attempts = max(n_screen_target * 6, 400)

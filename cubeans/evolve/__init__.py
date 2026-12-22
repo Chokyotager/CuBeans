@@ -18,10 +18,13 @@ from cubeans.evolve.policy import (
     PolicyParetoEntry,
     PolicySearchResult,
     apply_model_policy,
+    distill_sparse_recovery,
     evolve_model_policy,
     evolve_precision,
     evolve_sparsity,
     kl_divergence_error,
+    materialize_sparse_model,
+    prepare_adaptive_blocks,
     prepare_adaptive_model,
 )
 from cubeans.evolve.surrogate import HAS_SKLEARN, SurrogateMAPElites
@@ -43,6 +46,7 @@ __all__ = [
     "apply_model_policy",
     "autotune",
     "derive_mega_genome_schema",
+    "distill_sparse_recovery",
     "evolve",
     "evolve_megakernel",
     "evolve_memory_policy",
@@ -50,5 +54,7 @@ __all__ = [
     "evolve_precision",
     "evolve_sparsity",
     "kl_divergence_error",
+    "materialize_sparse_model",
+    "prepare_adaptive_blocks",
     "prepare_adaptive_model",
 ]
