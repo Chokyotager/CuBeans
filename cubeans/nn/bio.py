@@ -103,6 +103,24 @@ class TriangleMultiplication(nn.Module):
         return self.out_proj(t) * torch.sigmoid(self.g_out_proj(h).float()).to(z.dtype)
 
 
+class AtomBlockPairAttention(nn.Module):
+    """Drop-in AF3/OpenBind-0 exact block-sparse `32 Q x 128 K` diffusion atom attention."""
+
+    def __init__(self, scale: Optional[float] = None) -> None:
+        super().__init__()
+        self.scale = scale
+
+    def forward(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        pair_bias: torch.Tensor,
+        gate: torch.Tensor,
+    ) -> torch.Tensor:
+        return ops.atom_block_pair_attn(q, k, v, pair_bias, gate, scale=self.scale)
+
+
 class AtomWindowPairAttention(nn.Module):
     """Drop-in AF3/OpenBind-0 Diffusion Local-Windowed Pair-Biased Atom Attention (Bean `IntervalSkip`)."""
 
@@ -123,6 +141,7 @@ class AtomWindowPairAttention(nn.Module):
 
 
 __all__ = [
+    "AtomBlockPairAttention",
     "AtomWindowPairAttention",
     "TriangleAttention",
     "TriangleMultiplication",

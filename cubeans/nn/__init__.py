@@ -20,7 +20,7 @@ from cubeans.nn.sparse import (
     prune_24_magnitude,
     supports_sparse_24,
 )
-from cubeans.nn.bio import AtomWindowPairAttention, TriangleAttention, TriangleMultiplication
+from cubeans.nn.bio import AtomBlockPairAttention, AtomWindowPairAttention, TriangleAttention, TriangleMultiplication
 from cubeans.nn.exact import (
     CascadePrefixAttention,
     ChunkedGRPOLoss,
@@ -328,6 +328,7 @@ __all__ = [
     "ATTN_SPARSITY_MODES",
     "AdaptiveLinear",
     "AdaptiveSparseAttention",
+    "AtomBlockPairAttention",
     "AtomWindowPairAttention",
     "CascadePrefixAttention",
     "ChunkedGRPOLoss",

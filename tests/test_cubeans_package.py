@@ -1290,7 +1290,7 @@ def test_bio_alphafold3_openbind_primitives_parity():
         assert ((t_bf.float() - t_ref).norm() / (t_ref.norm() + 1e-6)).item() < 0.01
         assert ((t_f8.float() - t_ref).norm() / (t_ref.norm() + 1e-6)).item() < 0.08
 
-    # 3. MSA Pair-Weighted Averaging (`bio/msa_pair_weighted_avg_fwd`)
+    # 3. MSA Pair-Weighted Averaging (2-stage: Bean softmax + bmm + Bean sigmoid_gate_mul, both shnd & hnsd)
     S = 16
     vm = torch.randn(S, H, N, D, device="cuda", dtype=torch.bfloat16) * 0.2
     gm = torch.randn(S, H, N, D, device="cuda", dtype=torch.bfloat16) * 0.5
@@ -1298,8 +1298,12 @@ def test_bio_alphafold3_openbind_primitives_parity():
         om = cubeans.ops.msa_pair_weighted_avg(vm, pb, gm)
         om_r = torch.einsum("hqk,shkd->shqd", torch.softmax(pb.float(), dim=-1), vm.float()) * torch.sigmoid(gm.float())
         assert (om.float() - om_r).abs().max().item() < 5e-3
+        om_h = cubeans.ops.msa_pair_weighted_avg(
+            vm.permute(1, 2, 0, 3).contiguous(), pb, gm.permute(1, 2, 0, 3).contiguous(), layout="hnsd"
+        )
+        assert (om_h.permute(2, 0, 1, 3).float() - om_r).abs().max().item() < 5e-3
 
-    # 4. Diffusion Atom Windowed Pair-Biased Attention (`bio/atom_window_pair_attn_fwd` via IntervalSkip!)
+    # 4. Diffusion Atom Windowed (`IntervalSkip`) & AF3 Block-Sparse 32x128 (`atom_block_pair_attn_fwd`)
     Na, hw = 256, 32
     W = 2 * hw + 1
     qa = torch.randn(2, H, Na, D, device="cuda", dtype=torch.bfloat16) * 0.2
@@ -1318,6 +1322,19 @@ def test_bio_alphafold3_openbind_primitives_parity():
         sa = sa.masked_fill(~valid[None, None, :, :], float("-inf"))
         oa_r = torch.matmul(torch.softmax(sa, dim=-1), va.float()) * torch.sigmoid(ga.float())
         assert (oa.float() - oa_r).abs().max().item() < 5e-3
+
+        # AF3 exact block-sparse 32 Q x 128 K with shared PairBias across samples
+        Sb, Bb, QB, KB = 8, 5, 32, 128
+        qb_t = torch.randn(Sb, H, Bb, QB, D, device="cuda", dtype=torch.bfloat16) * 0.2
+        kb_t = torch.randn(Sb, H, Bb, KB, D, device="cuda", dtype=torch.bfloat16) * 0.2
+        vb_t = torch.randn(Sb, H, Bb, KB, D, device="cuda", dtype=torch.bfloat16) * 0.2
+        pbb = torch.randn(Sb, H, QB, KB, device="cuda", dtype=torch.bfloat16) * 0.2
+        gb_t = torch.randn(Sb, H, Bb, QB, D, device="cuda", dtype=torch.bfloat16) * 0.5
+        ob_mod = cubeans.nn.AtomBlockPairAttention()
+        ob = ob_mod(qb_t, kb_t, vb_t, pbb, gb_t)
+        sb_r = torch.matmul(qb_t.float(), kb_t.float().transpose(-1, -2)) * (D ** -0.5) + pbb.float().unsqueeze(2)
+        ob_r = torch.matmul(torch.softmax(sb_r, dim=-1), vb_t.float()) * torch.sigmoid(gb_t.float())
+        assert (ob.float() - ob_r).abs().max().item() < 5e-3
 
     # 5. Drop-in Pairformer modules smoke check
     z = torch.randn(N, N, 128, device="cuda", dtype=torch.bfloat16) * 0.2

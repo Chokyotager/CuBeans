@@ -9,8 +9,8 @@ bean triangle_attention_fwd(
     Gate: bf16[B, H, N, D],
     scale: f32
 ) -> (O: bf16[B, H, N, D]) {
-  par b in 0..B {
-    par h in 0..H {
+  par h in 0..H {
+    par b in 0..B {
       par q in 0..N {
         let (m, l, O_vec) = tile_fold kv in 0..N using OnlineSoftmax(D) {
           let s = contract(Q[b, h, q, :], K[b, h, kv, :]^T) * scale + PairBias[h, q, kv]

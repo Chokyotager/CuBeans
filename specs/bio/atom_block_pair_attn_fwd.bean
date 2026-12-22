@@ -1,0 +1,29 @@
+// AlphaFold3 / OpenBind-0 / Boltz-2 Block-Sparse Local Atom Attention Forward (32 Q x 128 K blocks)
+// Matches AF3's exact block-sparse diffusion atom attention (`S = N_atoms / 32` subsets, `QB = 32`, `KB = 128`),
+// sharing `PairBias[S, H, QB, KB]` across all `B` diffusion samples (e.g. `B = 5`) for 5x L2 bias reuse!
+bean atom_block_pair_attn_fwd(
+    Q: bf16[S, H, B, QB, D],
+    K: bf16[S, H, B, KB, D],
+    V: bf16[S, H, B, KB, D],
+    PairBias: bf16[S, H, QB, KB],
+    Gate: bf16[S, H, B, QB, D],
+    scale: f32
+) -> (O: bf16[S, H, B, QB, D]) {
+  par s in 0..S {
+    par h in 0..H {
+      par b in 0..B {
+        par q in 0..QB {
+          let (m, l, O_vec) = tile_fold kv in 0..KB using OnlineSoftmax(D) {
+            let sc = contract(Q[s, h, b, q, :], K[s, h, b, kv, :]^T) * scale + PairBias[s, h, q, kv]
+            (lift_lse(sc), V[s, h, b, kv, :])
+          }
+          par d in 0..D {
+            let g = Gate[s, h, b, q, d]
+            let sig = 1.0 / (1.0 + exp(-g))
+            O[s, h, b, q, d] := bf16(mask(l > 0.0, (O_vec[d] / l) * sig, 0.0))
+          }
+        }
+      }
+    }
+  }
+}

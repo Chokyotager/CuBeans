@@ -1,0 +1,11 @@
+// Vectorized 1D Sigmoid-Gated Output Epilogue (`O[i] = Y[i] * sigmoid(Gate[i])`)
+// Used as the fused epilogue for 2-stage MSAPairWeightedAveraging and Pairformer gated projections.
+bean sigmoid_gate_mul_fwd(
+    Y: bf16[M],
+    Gate: bf16[M]
+) -> (O: bf16[M]) {
+  par i in 0..M {
+    let g = Gate[i]
+    O[i] := bf16(Y[i] / (1.0 + exp(-g)))
+  }
+}

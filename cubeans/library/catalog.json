@@ -13910,7 +13910,7 @@
       "category": "bio",
       "name": "triangle_attention_fwd",
       "rel_path": "specs/bio/triangle_attention_fwd.bean",
-      "spec_hash": "64f9b4bc424404fa",
+      "spec_hash": "1ecc977c803fdfcf",
       "schedules": {
         "sm_89:native": {
           "arch": "sm_89",
@@ -13918,15 +13918,15 @@
           "q_vec": [],
           "schedule_overrides": {
             "p0.tile_q": 128,
-            "f0.tile_chunk": 32,
+            "f0.tile_chunk": 64,
             "f0.head_dim_tile": 32,
             "f0.mma_mode": "tc_mma",
             "f0.smem_prec": "native",
             "f0.q_resident": "reg",
-            "f0.kv_buf_mode": "sync_2slab",
+            "f0.kv_buf_mode": "dbl_4slab",
             "f0.math_mode": "fast"
           },
-          "cand_ms": 3.369,
+          "cand_ms": 5.126,
           "regs": 128,
           "spill_bytes": 0
         }
@@ -13941,29 +13941,24 @@
         "sm_89:native": {
           "arch": "sm_89",
           "dtype": "native",
-          "q_vec": [
-            1,
-            1,
-            1,
-            1,
-            1,
-            2,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            2,
-            0,
-            0
-          ],
-          "cand_ms": 2.2677,
-          "default_ms": 12.3254,
-          "speedup_vs_default": 5.435,
-          "regs": 35,
-          "spill_bytes": 0,
-          "smem_bytes": 2048
+          "q_vec": [],
+          "schedule_overrides": {
+            "p1.tile_m": 128,
+            "p2.tile_n": 128,
+            "c0.mma_mode": "tc_mma",
+            "c0.smem_prec": "native",
+            "c0.tile_k": 32,
+            "c0.swz_B": 3,
+            "c0.unroll": 2,
+            "p1.warps_m": 4,
+            "p2.warps_n": 2,
+            "c0.pipe_stages": 3,
+            "c0.frag_reuse": "mn",
+            "p1.cta_order": "swizzle8"
+          },
+          "cand_ms": 0.973,
+          "regs": 95,
+          "spill_bytes": 0
         }
       }
     },
@@ -13976,26 +13971,24 @@
         "sm_89:native": {
           "arch": "sm_89",
           "dtype": "native",
-          "q_vec": [
-            3,
-            3,
-            1,
-            2,
-            4,
-            2,
-            1,
-            0,
-            0,
-            1,
-            2,
-            0
-          ],
-          "cand_ms": 0.4977,
-          "default_ms": 0.8341,
-          "speedup_vs_default": 1.676,
-          "regs": 80,
-          "spill_bytes": 0,
-          "smem_bytes": 16384
+          "q_vec": [],
+          "schedule_overrides": {
+            "p1.tile_m": 128,
+            "p2.tile_n": 128,
+            "c0.mma_mode": "tc_mma",
+            "c0.tile_k": 64,
+            "c0.swz_B": 4,
+            "c0.unroll": 2,
+            "p1.warps_m": 2,
+            "p2.warps_n": 4,
+            "c0.pipe_stages": 3,
+            "c0.frag_reuse": "mn",
+            "p1.cta_order": "swizzle4",
+            "c0.skinny_gemv": 0
+          },
+          "cand_ms": 0.544,
+          "regs": 96,
+          "spill_bytes": 0
         }
       }
     },
@@ -14078,6 +14071,75 @@
           "regs": 124,
           "spill_bytes": 0,
           "smem_bytes": 24576
+        }
+      }
+    },
+    "bio/atom_block_pair_attn_fwd": {
+      "category": "bio",
+      "name": "atom_block_pair_attn_fwd",
+      "rel_path": "specs/bio/atom_block_pair_attn_fwd.bean",
+      "spec_hash": "18417e2577a8ed3b",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [],
+          "schedule_overrides": {
+            "p0.tile_q": 32,
+            "f0.tile_chunk": 32,
+            "f0.head_dim_tile": 32,
+            "f0.mma_mode": "tc_mma",
+            "f0.smem_prec": "native",
+            "f0.q_resident": "reg",
+            "f0.kv_buf_mode": "sync_2slab",
+            "f0.math_mode": "fast"
+          },
+          "cand_ms": 0.0572,
+          "regs": 124,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "bio/sigmoid_gate_mul_fwd": {
+      "category": "bio",
+      "name": "sigmoid_gate_mul_fwd",
+      "rel_path": "specs/bio/sigmoid_gate_mul_fwd.bean",
+      "spec_hash": "28b0d8b3dc32f83b",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            2,
+            0,
+            3,
+            0,
+            0,
+            0
+          ],
+          "cand_ms": 0.3973,
+          "regs": 30,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "bio/tri_in_gate_coalesced_fwd": {
+      "category": "bio",
+      "name": "tri_in_gate_coalesced_fwd",
+      "rel_path": "specs/bio/tri_in_gate_coalesced_fwd.bean",
+      "spec_hash": "9f5f5df99390e559",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            0,
+            0
+          ],
+          "cand_ms": 0.9861,
+          "regs": 40,
+          "spill_bytes": 0
         }
       }
     }

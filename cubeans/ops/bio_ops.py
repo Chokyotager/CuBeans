@@ -2,10 +2,12 @@
 
 Backed by evolved, zero-spill Bean CUDA kernels in `specs/bio/`:
   - `triangle_attention`: 2D pair-biased gated Triangle Attention (zero `[N, H, N, N]` matrix!)
-  - `tri_in_gate_transpose`: fused sigmoid gating + mask + channel-major transpose (`triInK`)
-  - `triangle_mult_contract`: `O(N^3 * C)` BF16 & FP8 batched triangle contraction (`tricontract` / `fp8pair`)
-  - `msa_pair_weighted_avg`: zero-`[S, H, N, N]` gated MSA pair-weighted averaging
-  - `atom_window_pair_attn`: `IntervalSkip` local-windowed pair-biased diffusion atom attention
+  - `tri_in_gate_coalesced`: 100% coalesced fused `A_proj * sig(A_gate) * Mask` & `B_proj * sig(B_gate) * Mask`
+  - `tri_in_gate_transpose`: fused gating + mask + channel-major `[C, N, N]` layout (`triInK`)
+  - `triangle_mult_contract`: `O(N^3 * C)` BF16 & FP8 TC-MMA batched triangle contraction (`tricontract` / `fp8pair`)
+  - `msa_pair_weighted_avg`: 2-stage `softmax(PairBias)` once + cuBLAS GEMM + fused Bean 1D sigmoid gate
+  - `atom_block_pair_attn`: AF3 exact block-sparse `32 Q x 128 K` diffusion atom attention (shared `PairBias` across samples!)
+  - `atom_window_pair_attn`: `IntervalSkip` sliding-window pair-biased diffusion atom attention
 """
 
 from __future__ import annotations
@@ -13,9 +15,61 @@ from __future__ import annotations
 from typing import Optional, Tuple
 
 import torch
-import torch.nn.functional as F
 
-from cubeans.ops.torch_ops import _try_get_kernel, fp8_quant_rowwise
+from cubeans.ops.torch_ops import _try_get_kernel, fp8_quant_rowwise, softmax as _bean_softmax
+
+
+_TRI_ATTN_D32_OV = {
+    "p0.tile_q": 128,
+    "f0.tile_chunk": 64,
+    "f0.head_dim_tile": 32,
+    "f0.mma_mode": "tc_mma",
+    "f0.smem_prec": "native",
+    "f0.q_resident": "reg",
+    "f0.kv_buf_mode": "dbl_4slab",
+    "f0.math_mode": "fast",
+}
+
+_ATOM_BLK_D32_OV = {
+    "p0.tile_q": 32,
+    "f0.tile_chunk": 32,
+    "f0.head_dim_tile": 32,
+    "f0.mma_mode": "tc_mma",
+    "f0.smem_prec": "native",
+    "f0.q_resident": "reg",
+    "f0.kv_buf_mode": "sync_2slab",
+    "f0.math_mode": "fast",
+}
+
+_TRI_MULT_BF16_OV = {
+    "p1.tile_m": 128,
+    "p2.tile_n": 128,
+    "c0.mma_mode": "tc_mma",
+    "c0.smem_prec": "native",
+    "c0.tile_k": 32,
+    "c0.swz_B": 3,
+    "c0.unroll": 2,
+    "p1.warps_m": 4,
+    "p2.warps_n": 2,
+    "c0.pipe_stages": 3,
+    "c0.frag_reuse": "mn",
+    "p1.cta_order": "swizzle8",
+}
+
+_TRI_MULT_FP8_OV = {
+    "p1.tile_m": 128,
+    "p2.tile_n": 128,
+    "c0.mma_mode": "tc_mma",
+    "c0.tile_k": 64,
+    "c0.swz_B": 4,
+    "c0.unroll": 2,
+    "p1.warps_m": 2,
+    "p2.warps_n": 4,
+    "c0.pipe_stages": 3,
+    "c0.frag_reuse": "mn",
+    "p1.cta_order": "swizzle4",
+    "c0.skinny_gemv": 0,
+}
 
 
 def triangle_attention(
@@ -33,13 +87,7 @@ def triangle_attention(
     qc, kc, vc = q.contiguous(), k.contiguous(), v.contiguous()
     pb, gc = pair_bias.contiguous(), gate.contiguous()
     if qc.is_cuda and qc.dtype == torch.bfloat16:
-        ov = None
-        if D == 32:
-            ov = {
-                "p0.tile_q": 128, "f0.tile_chunk": 32, "f0.head_dim_tile": 32,
-                "f0.mma_mode": "tc_mma", "f0.smem_prec": "native", "f0.q_resident": "reg",
-                "f0.kv_buf_mode": "sync_2slab", "f0.math_mode": "fast",
-            }
+        ov = _TRI_ATTN_D32_OV if D == 32 else None
         kern = _try_get_kernel(
             "bio/triangle_attention_fwd",
             dtype="native",
@@ -59,6 +107,39 @@ def triangle_attention(
     return o.to(qc.dtype)
 
 
+def tri_in_gate_coalesced(
+    a_proj: torch.Tensor,
+    a_gate: torch.Tensor,
+    b_proj: torch.Tensor,
+    b_gate: torch.Tensor,
+    mask: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """100% coalesced fused `A = a_proj * sig(a_gate) * mask`, `B = b_proj * sig(b_gate) * mask` in `[N, N, C]`."""
+    N, _, C = [int(x) for x in a_proj.shape]
+    ap, ag = a_proj.contiguous(), a_gate.contiguous()
+    bp, bg = b_proj.contiguous(), b_gate.contiguous()
+    mc = mask.contiguous()
+    if ap.is_cuda and ap.dtype == torch.bfloat16:
+        kern = _try_get_kernel(
+            "bio/tri_in_gate_coalesced_fwd",
+            dtype="native",
+            dims={"N": N, "C": C},
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            a_out = torch.empty((N, N, C), dtype=torch.bfloat16, device=ap.device)
+            b_out = torch.empty((N, N, C), dtype=torch.bfloat16, device=ap.device)
+            kern.launch(
+                {"A_proj": ap, "A_gate": ag, "B_proj": bp, "B_gate": bg, "Mask": mc, "A_out": a_out, "B_out": b_out},
+                {"N": N, "C": C},
+            )
+            return a_out, b_out
+    m3 = mc.unsqueeze(-1).float()
+    a = (ap.float() * torch.sigmoid(ag.float()) * m3).to(ap.dtype)
+    b = (bp.float() * torch.sigmoid(bg.float()) * m3).to(bp.dtype)
+    return a, b
+
+
 def tri_in_gate_transpose(
     a_proj: torch.Tensor,
     a_gate: torch.Tensor,
@@ -67,29 +148,8 @@ def tri_in_gate_transpose(
     mask: torch.Tensor,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Fused `A = a_proj * sig(a_gate) * mask`, `B = b_proj * sig(b_gate) * mask` -> channel-major `[C, N, N]`."""
-    N, _, C = [int(x) for x in a_proj.shape]
-    ap, ag = a_proj.contiguous(), a_gate.contiguous()
-    bp, bg = b_proj.contiguous(), b_gate.contiguous()
-    mc = mask.contiguous()
-    if ap.is_cuda and ap.dtype == torch.bfloat16:
-        kern = _try_get_kernel(
-            "bio/tri_in_gate_transpose_fwd",
-            dtype="native",
-            dims={"N": N, "C": C},
-            fp_contract="fast_math",
-        )
-        if kern is not None:
-            a_ch = torch.empty((C, N, N), dtype=torch.bfloat16, device=ap.device)
-            b_ch = torch.empty((C, N, N), dtype=torch.bfloat16, device=ap.device)
-            kern.launch(
-                {"A_proj": ap, "A_gate": ag, "B_proj": bp, "B_gate": bg, "Mask": mc, "A_ch": a_ch, "B_ch": b_ch},
-                {"N": N, "C": C},
-            )
-            return a_ch, b_ch
-    m3 = mc.unsqueeze(-1)
-    a = (ap.float() * torch.sigmoid(ag.float()) * m3.float()).to(ap.dtype).permute(2, 0, 1).contiguous()
-    b = (bp.float() * torch.sigmoid(bg.float()) * m3.float()).to(bp.dtype).permute(2, 0, 1).contiguous()
-    return a, b
+    a_out, b_out = tri_in_gate_coalesced(a_proj, a_gate, b_proj, b_gate, mask)
+    return a_out.permute(2, 0, 1).contiguous(), b_out.permute(2, 0, 1).contiguous()
 
 
 def triangle_mult_contract(
@@ -98,36 +158,36 @@ def triangle_mult_contract(
     *,
     fp8: bool = False,
 ) -> torch.Tensor:
-    """`O(N^3 * C)` Triangle Contraction `T[c, i, j] = sum_k A[c, i, k] * B[c, j, k]` (BF16 or FP8 E4M3)."""
+    """`O(N^3 * C)` Triangle Contraction `T[c, i, j] = sum_k A[c, i, k] * B[c, j, k]` (BF16 or FP8 E4M3 TC-MMA)."""
     C, N, _ = [int(x) for x in a_ch.shape]
     ac, bc = a_ch.contiguous(), b_ch.contiguous()
-    if fp8 and ac.is_cuda and ac.dtype == torch.bfloat16:
-        aq, sa = fp8_quant_rowwise(ac.reshape(C * N, N))
-        bq, sb = fp8_quant_rowwise(bc.reshape(C * N, N))
+    if fp8 and ac.is_cuda and ac.dtype in (torch.bfloat16, torch.float8_e4m3fn):
+        if ac.dtype == torch.float8_e4m3fn:
+            aq, bq = ac, bc
+            sa = torch.ones((C, N), dtype=torch.float32, device=ac.device)
+            sb = torch.ones((C, N), dtype=torch.float32, device=ac.device)
+        else:
+            aq, sa = fp8_quant_rowwise(ac.reshape(C * N, N))
+            bq, sb = fp8_quant_rowwise(bc.reshape(C * N, N))
+            aq, bq = aq.reshape(C, N, N), bq.reshape(C, N, N)
+            sa, sb = sa.reshape(C, N).contiguous(), sb.reshape(C, N).contiguous()
         kern = _try_get_kernel(
             "bio/triangle_mult_contract_fp8_fwd",
             dtype="native",
             dims={"C": C, "N": N},
+            schedule_overrides=_TRI_MULT_FP8_OV,
             fp_contract="fast_math",
         )
         if kern is not None:
             out = torch.empty((C, N, N), dtype=torch.bfloat16, device=ac.device)
-            kern.launch(
-                {
-                    "A": aq.reshape(C, N, N),
-                    "B": bq.reshape(C, N, N),
-                    "ScaleA": sa.reshape(C, N).contiguous(),
-                    "ScaleB": sb.reshape(C, N).contiguous(),
-                    "T": out,
-                },
-                {"C": C, "N": N},
-            )
+            kern.launch({"A": aq, "B": bq, "ScaleA": sa, "ScaleB": sb, "T": out}, {"C": C, "N": N})
             return out
     if ac.is_cuda and ac.dtype == torch.bfloat16:
         kern = _try_get_kernel(
             "bio/triangle_mult_contract_fwd",
             dtype="native",
             dims={"C": C, "N": N},
+            schedule_overrides=_TRI_MULT_BF16_OV,
             fp_contract="fast_math",
         )
         if kern is not None:
@@ -137,28 +197,97 @@ def triangle_mult_contract(
     return torch.bmm(ac, bc.transpose(1, 2))
 
 
+def sigmoid_gate_mul(y: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
+    """Vectorized 1D fused `y * sigmoid(gate)` (`bio/sigmoid_gate_mul_fwd`)."""
+    yc, gc = y.contiguous(), gate.contiguous()
+    if yc.is_cuda and yc.dtype == torch.bfloat16 and yc.numel() > 0:
+        M = int(yc.numel())
+        kern = _try_get_kernel(
+            "bio/sigmoid_gate_mul_fwd",
+            dtype="native",
+            dims={"M": M},
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            out = torch.empty_like(yc)
+            kern.launch({"Y": yc.view(-1), "Gate": gc.view(-1), "O": out.view(-1)}, {"M": M})
+            return out
+    return (yc.float() * torch.sigmoid(gc.float())).to(yc.dtype)
+
+
 def msa_pair_weighted_avg(
     v: torch.Tensor,
     pair_bias: torch.Tensor,
     gate: torch.Tensor,
+    *,
+    layout: str = "shnd",
 ) -> torch.Tensor:
-    """Zero-`[S, H, N, N]` MSA Pair-Weighted Averaging (`bio/msa_pair_weighted_avg_fwd`)."""
-    S, H, N, D = [int(x) for x in v.shape]
-    vc, pb, gc = v.contiguous(), pair_bias.contiguous(), gate.contiguous()
-    if vc.is_cuda and vc.dtype == torch.bfloat16:
+    """Fast 2-stage MSA Pair-Weighted Averaging: Bean `softmax(PairBias)` once + batched GEMM + Bean `sigmoid_gate_mul`.
+
+    Args:
+        v: `[S, H, N, D]` when `layout="shnd"` (default) or `[H, N, S, D]` when `layout="hnsd"`.
+        pair_bias: `[H, N, N]` pair logits (shared across all `S` MSA rows).
+        gate: Same shape as `v`.
+    """
+    pb = pair_bias.contiguous()
+    H, N, _ = [int(x) for x in pb.shape]
+    if pb.is_cuda and pb.dtype == torch.bfloat16:
+        w = _bean_softmax(pb.reshape(H * N, N)).view(H, N, N)
+    else:
+        w = torch.softmax(pb.float(), dim=-1).to(v.dtype)
+
+    if layout == "hnsd":
+        _, _, S, D = [int(x) for x in v.shape]
+        vh = v.contiguous().view(H, N, S * D)
+        y = torch.bmm(w, vh).view(H, N, S, D)
+        return sigmoid_gate_mul(y, gate)
+
+    S, _, _, D = [int(x) for x in v.shape]
+    vh = v.permute(1, 2, 0, 3).contiguous().view(H, N, S * D)
+    y = torch.bmm(w, vh).view(H, N, S, D).permute(2, 0, 1, 3).contiguous()
+    return sigmoid_gate_mul(y, gate)
+
+
+def atom_block_pair_attn(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    pair_bias: torch.Tensor,
+    gate: torch.Tensor,
+    *,
+    scale: Optional[float] = None,
+) -> torch.Tensor:
+    """AF3/OpenBind-0 exact block-sparse `32 Q x 128 K` diffusion atom attention (`bio/atom_block_pair_attn_fwd`).
+
+    Shapes:
+        q, gate, out: `[S, H, B, QB, D]` (e.g. `S = N_atoms // 32`, `H = 4`, `B = 5`, `QB = 32`, `D = 32`)
+        k, v: `[S, H, B, KB, D]` (`KB = 128`)
+        pair_bias: `[S, H, QB, KB]` (shared across all `B` diffusion samples for 5x L2 reuse!)
+    """
+    S, H, B, QB, D = [int(x) for x in q.shape]
+    KB = int(k.shape[3])
+    eff_scale = (D ** -0.5) if scale is None else float(scale)
+    qc, kc, vc = q.contiguous(), k.contiguous(), v.contiguous()
+    pb, gc = pair_bias.contiguous(), gate.contiguous()
+    if qc.is_cuda and qc.dtype == torch.bfloat16:
+        ov = _ATOM_BLK_D32_OV if D == 32 else None
         kern = _try_get_kernel(
-            "bio/msa_pair_weighted_avg_fwd",
+            "bio/atom_block_pair_attn_fwd",
             dtype="native",
-            dims={"S": S, "H": H, "N": N, "D": D},
+            dims={"S": S, "H": H, "B": B, "QB": QB, "KB": KB, "D": D},
+            schedule_overrides=ov,
             fp_contract="fast_math",
         )
         if kern is not None:
-            out = torch.empty((S, H, N, D), dtype=torch.bfloat16, device=vc.device)
-            kern.launch({"V": vc, "PairBias": pb, "Gate": gc, "O": out}, {"S": S, "H": H, "N": N, "D": D})
+            out = torch.empty((S, H, B, QB, D), dtype=torch.bfloat16, device=qc.device)
+            kern.launch(
+                {"Q": qc, "K": kc, "V": vc, "PairBias": pb, "Gate": gc, "scale": eff_scale, "O": out},
+                {"S": S, "H": H, "B": B, "QB": QB, "KB": KB, "D": D},
+            )
             return out
-    w = torch.softmax(pb.float(), dim=-1)  # [H, N, N]
-    o = torch.einsum("hqk,shkd->shqd", w, vc.float()) * torch.sigmoid(gc.float())
-    return o.to(vc.dtype)
+    s = torch.matmul(qc.float(), kc.float().transpose(-1, -2)) * eff_scale + pb.float().unsqueeze(2)
+    o = torch.matmul(torch.softmax(s, dim=-1), vc.float()) * torch.sigmoid(gc.float())
+    return o.to(qc.dtype)
 
 
 def atom_window_pair_attn(
@@ -171,7 +300,7 @@ def atom_window_pair_attn(
     half_win: int = 64,
     scale: Optional[float] = None,
 ) -> torch.Tensor:
-    """Diffusion local-windowed pair-biased atom attention via Bean `IntervalSkip` (`bio/atom_window_pair_attn_fwd`)."""
+    """Diffusion sliding-window pair-biased atom attention via Bean `IntervalSkip` (`bio/atom_window_pair_attn_fwd`)."""
     B, H, N, D = [int(x) for x in q.shape]
     W = int(atom_bias.shape[-1])
     eff_scale = (D ** -0.5) if scale is None else float(scale)
@@ -195,7 +324,7 @@ def atom_window_pair_attn(
             )
             return out
     idx = torch.arange(N, device=qc.device)
-    diff = idx[None, :] - idx[:, None]  # kv - q
+    diff = idx[None, :] - idx[:, None]
     valid = (diff >= -half_win) & (diff <= half_win)
     w_idx = (diff + half_win).clamp(0, W - 1)
     bias_full = ab.gather(-1, w_idx[None, None, :, :].expand(B, H, N, N))
@@ -206,8 +335,11 @@ def atom_window_pair_attn(
 
 
 __all__ = [
+    "atom_block_pair_attn",
     "atom_window_pair_attn",
     "msa_pair_weighted_avg",
+    "sigmoid_gate_mul",
+    "tri_in_gate_coalesced",
     "tri_in_gate_transpose",
     "triangle_attention",
     "triangle_mult_contract",

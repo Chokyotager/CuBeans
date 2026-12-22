@@ -1,0 +1,24 @@
+// Coalesced AlphaFold3 / Boltz-2 Triangle Multiplication Input Gating + Mask (`A = A_proj * sig(A_gate) * Mask`, `B = B_proj * sig(B_gate) * Mask`)
+// 100% coalesced `[N, N, C]` reads and writes with zero integer division and 0 B register spill.
+bean tri_in_gate_coalesced_fwd(
+    A_proj: bf16[N, N, C],
+    A_gate: bf16[N, N, C],
+    B_proj: bf16[N, N, C],
+    B_gate: bf16[N, N, C],
+    Mask: bf16[N, N]
+) -> (
+    A_out: bf16[N, N, C],
+    B_out: bf16[N, N, C]
+) {
+  par i in 0..N {
+    par j in 0..N {
+      let m = Mask[i, j]
+      par c in 0..C {
+        let sa = 1.0 / (1.0 + exp(-A_gate[i, j, c]))
+        let sb = 1.0 / (1.0 + exp(-B_gate[i, j, c]))
+        A_out[i, j, c] := bf16(A_proj[i, j, c] * sa * m)
+        B_out[i, j, c] := bf16(B_proj[i, j, c] * sb * m)
+      }
+    }
+  }
+}
