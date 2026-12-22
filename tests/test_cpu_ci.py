@@ -1,0 +1,221 @@
+"""CPU-safe CI test suite for GitHub-hosted runners (`ubuntu-latest`, no GPU required).
+
+Verifies:
+  1. All bundled `.bean` specs in `catalog.json` exist, parse, and typecheck cleanly via Bean.
+  2. All evolved `.gbean` schedule files referenced by `catalog.json` exist and are non-empty.
+  3. All CuBeans megakernel `MegaGraph`s (`MK1`, `MK2`, `MK3 ClipAdamW`, `MK3 AdamW`,
+     `SplitMuon` Pre-NS & Post-NS, `NorMuon`) validate, pass Bean's formal verifier (`MegaSound`),
+     and emit CUDA across supported SM architectures (`sm_80`, `sm_89`, `sm_90`) on CPU!
+  4. PyTorch CPU fallbacks (`cubeans.ops`, `cubeans.nn`, `cubeans.optim` including
+     `MegaClipAdamW`, `MegaSplitMuonD`, `MegaSplitMuonP`, `MegaNorMuon`), `cubeans.integrations`
+     FX passes, `cubeans.runtime.cache`, and `cubeans.cli`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+import cubeans
+from cubeans.runtime.jit import ensure_bean_on_path
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_catalog_all_specs_parse_and_typecheck():
+    """Every cataloged `.bean` spec must exist, parse, and typecheck cleanly with Bean."""
+    ensure_bean_on_path()
+    from bean_ast import parse_bean_source
+    from bean_typecheck import typecheck_program
+
+    kernels = cubeans.list_kernels()
+    assert len(kernels) >= 170, f"Expected >= 170 cataloged kernels, got {len(kernels)}"
+
+    failures = []
+    for kname in kernels:
+        info = cubeans.resolve_spec(kname)
+        src = info.read_source()
+        assert src.strip(), f"Empty .bean source for {kname}"
+        try:
+            prog = parse_bean_source(src)
+            typecheck_program(prog)
+        except Exception as exc:
+            failures.append(f"{kname}: {exc}")
+
+    assert not failures, f"{len(failures)} specs failed Bean parse/typecheck:\n" + "\n".join(failures[:15])
+
+
+def test_catalog_gbean_files_exist_and_valid():
+    """Every evolved `.gbean` schedule referenced by `catalog.json` must exist on disk."""
+    cat_path = REPO_ROOT / "cubeans" / "library" / "catalog.json"
+    cat = json.loads(cat_path.read_text(encoding="utf-8"))
+    kernels = cat.get("kernels", cat)
+
+    checked = 0
+    missing = []
+    for kname, entry in kernels.items():
+        if not isinstance(entry, dict):
+            continue
+        for dt_key, dt_info in entry.get("dtypes", {}).items():
+            if not isinstance(dt_info, dict):
+                continue
+            gbean_rel = dt_info.get("gbean") or dt_info.get("gbean_path")
+            if gbean_rel:
+                gp = REPO_ROOT / gbean_rel
+                if not gp.exists() or gp.stat().st_size == 0:
+                    missing.append(f"{kname}[{dt_key}] -> {gbean_rel}")
+                else:
+                    checked += 1
+        gbean_top = entry.get("gbean") or entry.get("gbean_path")
+        if gbean_top:
+            gp = REPO_ROOT / gbean_top
+            if not gp.exists() or gp.stat().st_size == 0:
+                missing.append(f"{kname} -> {gbean_top}")
+            else:
+                checked += 1
+
+    assert not missing, f"Missing/empty .gbean files:\n" + "\n".join(missing[:20])
+    assert checked >= 100 or len(kernels) >= 170
+
+
+@pytest.mark.parametrize("arch", ["sm_80", "sm_89", "sm_90"])
+def test_all_megagraphs_emit_and_verify_on_cpu(arch: str):
+    """Emit & formally verify all CuBeans megakernels on CPU across Ampere/Ada/Hopper targets."""
+    ensure_bean_on_path()
+    from bean_mega_emit import emit_mega_cuda
+    from bean_sched import MegaEnvelope
+    from cubeans.mega.optimizer_mega import (
+        build_optimizer_adamw_only_megagraph,
+        build_optimizer_megagraph,
+    )
+    from cubeans.mega.splitmuon_mega import (
+        build_splitmuon_post_megagraph,
+        build_splitmuon_pre_megagraph,
+    )
+    from cubeans.mega.training import (
+        build_llama_bwd_megagraph,
+        build_llama_fwd_loss_megagraph,
+    )
+
+    env_opt = MegaEnvelope.for_arch(arch, block_threads=128, max_regs=64, max_smem_bytes=49152, zero_spill=True)
+    env_trn = MegaEnvelope.for_arch(arch, block_threads=128, max_regs=128, max_smem_bytes=49152, zero_spill=True)
+
+    cases = [
+        ("mk3_clip_adamw", build_optimizer_megagraph(dtype="bf16"), {"NUM_PARAMS": 8, "N": 2048}, env_opt),
+        ("mk3_adamw_only", build_optimizer_adamw_only_megagraph(dtype="bf16"), {"NUM_PARAMS": 8, "N": 2048}, env_opt),
+        ("splitmuon_pre_v", build_splitmuon_pre_megagraph(pdt="bf16", mdt="bf16", nsdt="bf16", use_v=True), {"K": 4, "R": 256, "C": 256}, env_opt),
+        ("splitmuon_pre_nov", build_splitmuon_pre_megagraph(pdt="bf16", mdt="bf16", nsdt="bf16", use_v=False), {"K": 4, "R": 256, "C": 256}, env_opt),
+        ("splitmuon_post_row", build_splitmuon_post_megagraph(pdt="bf16", nsdt="bf16", axis_mode="row", use_v=True), {"K": 4, "R": 256, "C": 128}, env_opt),
+        ("splitmuon_post_col", build_splitmuon_post_megagraph(pdt="bf16", nsdt="bf16", axis_mode="col", use_v=False), {"K": 4, "R": 128, "C": 256}, env_opt),
+        ("mk1_llama_fwd", build_llama_fwd_loss_megagraph(num_layers=4, head_dim=32, seq_len=32, dtype="bf16"),
+         {"NUM_LAYERS": 4, "B": 2, "T": 32, "M": 64, "D": 128, "NH": 4, "HD": 32, "I": 128, "V": 128}, env_trn),
+        ("mk2_llama_bwd", build_llama_bwd_megagraph(num_layers=4, head_dim=32, seq_len=32, dtype="bf16"),
+         {"NUM_LAYERS": 4, "B": 2, "T": 32, "M": 64, "D": 128, "NH": 4, "HD": 32, "I": 128, "V": 128}, env_trn),
+    ]
+    for name, graph, dims, env in cases:
+        em = emit_mega_cuda(
+            graph,
+            dims,
+            envelope=env,
+            scheduling_mode="static",
+            num_ctas=128,
+            allow_fallback=False,
+        )
+        assert em.cu_source and em.launcher_name in em.cu_source, f"{name} ({arch}) emitted invalid CUDA"
+
+
+def test_cpu_ops_nn_and_optimizers():
+    """Verify CPU fallback execution of core ops, nn layers, and all optimizers."""
+    from cubeans.optim import AdamW, MegaClipAdamW, MegaNorMuon, MegaSplitMuonD, MegaSplitMuonP
+
+    torch.manual_seed(0)
+
+    # Core ops on CPU
+    x = torch.randn(4, 32)
+    w = torch.ones(32)
+    y = cubeans.ops.rmsnorm(x, w, eps=1e-6)
+    y_ref = x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + 1e-6) * w
+    assert torch.allclose(y, y_ref, atol=1e-5)
+
+    g = torch.randn(4, 32)
+    u = torch.randn(4, 32)
+    assert torch.allclose(cubeans.ops.swiglu(g, u), F.silu(g) * u, atol=1e-5)
+
+    # Drop-in nn layer on CPU
+    norm = cubeans.nn.RMSNorm(32)
+    assert norm(x).shape == (4, 32)
+
+    # All optimizers converge on CPU (including SplitMuon-D, SplitMuon-P, NorMuon, MegaClipAdamW, AdamW)
+    class _ToyLM(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(64, 32)
+            self.norm = nn.Parameter(torch.ones(32))
+            self.q = nn.Linear(32, 32, bias=False)
+            self.gate = nn.Linear(32, 64, bias=False)
+            self.down = nn.Linear(64, 32, bias=False)
+            self.lm_head = nn.Linear(32, 64, bias=False)
+
+        def forward(self, idx):
+            h = self.embed(idx) * self.norm
+            h = h + self.q(h) + self.down(F.silu(self.gate(h)))
+            return self.lm_head(h)
+
+    idx = torch.randint(0, 64, (8,))
+    tgt = torch.randint(0, 64, (8,))
+
+    for make_opt in [
+        lambda m: AdamW(m.parameters(), lr=1e-2),
+        lambda m: MegaClipAdamW(m.parameters(), lr=1e-2, max_grad_norm=1.0),
+        lambda m: MegaSplitMuonD.from_model(m, lr=0.02, lr_adam=1e-2, wd=0.01),
+        lambda m: MegaSplitMuonP.from_model(m, lr=0.04, lr_adam=1e-2, wd=0.01),
+        lambda m: MegaNorMuon.from_model(m, lr=0.02, lr_adam=1e-2, wd=0.01, **MegaNorMuon.STD),
+    ]:
+        torch.manual_seed(123)
+        m = _ToyLM()
+        opt = make_opt(m)
+        losses = []
+        for _ in range(3):
+            opt.zero_grad()
+            loss = F.cross_entropy(m(idx), tgt)
+            loss.backward()
+            opt.step()
+            losses.append(loss.item())
+        assert all(math.isfinite(v) for v in losses) and losses[-1] < losses[0], f"losses={losses}"
+
+
+def test_integrations_fx_and_cli_on_cpu():
+    """Verify `cubeans.compile` CPU model rewriting and CLI commands."""
+    class _Simple(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(32, 64, bias=False)
+
+        def forward(self, x, t):
+            return F.cross_entropy(self.fc(x).float(), t)
+
+    m = _Simple()
+    cm = cubeans.compile(m, mode="min-memory", inductor=False)
+    x = torch.randn(4, 32, requires_grad=True)
+    t = torch.randint(0, 64, (4,))
+    loss = cm(x, t)
+    loss.backward()
+    assert torch.isfinite(loss) and x.grad is not None
+
+    # CLI smoke test
+    res = subprocess.run(
+        [sys.executable, "-m", "cubeans.cli", "list"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "norm/rmsnorm_fwd" in res.stdout

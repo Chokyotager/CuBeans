@@ -1,16 +1,19 @@
 """3-Megakernel Split for End-to-End Transformer Training (`cubeans.mega.training`).
 
-Implements the clean 3-megakernel architecture on top of Bean v0.4 (`MegaGraph` + `MegaLayerLoop`):
+Implements the clean, O(1)-code-size 3-megakernel architecture on top of Bean v0.4-alpha.2
+(`MegaGraph` + `MegaLayerLoop` + P0-5 BSHD FlashAttention + P1-8 Fused FA2 Backward + P2-12 `MegaParamTableLoop`):
+
   - **Megakernel 1 (`build_llama_fwd_loss_megagraph`)**:
-      All N Transformer layers (native `MegaLayerLoop`, zero code duplication across layers)
-      + final RMSNorm + `lm_head` + CrossEntropy loss in ONE persistent CUDA launch.
+      All `NUM_LAYERS` Transformer layers inside ONE native `MegaLayerLoop` (zero code duplication
+      across layers — `L=2, 16, 32, 80` compile in ~3s!) + final RMSNorm + `lm_head` + CrossEntropy
+      in ONE persistent CUDA launch.
   - **Megakernel 2 (`build_llama_bwd_megagraph`)**:
-      CrossEntropy backward + `lm_head` `dH`/`dW` + final RMSNorm backward + reverse-order
-      N-layer Transformer backward (native `MegaLayerLoop` over reversed per-layer pointer arrays)
-      writing `dW` straight into Megakernel 3's flat gradient buffer (zero copies!).
+      `lm_head` `dH`/`dW` + final RMSNorm backward + reverse-order `NUM_LAYERS` Transformer backward
+      inside ONE native `MegaLayerLoop` over reversed per-layer pointer arrays, writing every `dW*`
+      straight into each parameter's native `p.grad` (zero copies, zero flattening!).
   - **Megakernel 3 (`MegaClipAdamW` in `optimizer_mega.py`)**:
-      Dedicated high-occupancy (`<= 52 regs`) persistent `global L2 grad-norm -> clip -> AdamW`
-      megakernel in ONE launch (`~608 GB/s`, `2.19x` faster than PyTorch `clip_grad_norm_ + AdamW`).
+      Dedicated high-occupancy (`<= 64 regs`) persistent `MegaParamTableLoop` global L2 grad-norm
+      + clip + decoupled AdamW (`625 GB/s`, `1.53-1.92x` faster than PyTorch, zero flattening!).
 
 Every mathematical op is a pure `.bean` spec; all execution scheduling, memory planning,
 and Lean 4 `MegaSound` certification are delegated cleanly to upstream Bean v0.4.
@@ -20,13 +23,11 @@ from __future__ import annotations
 
 import ctypes as ct
 import hashlib
-from pathlib import Path
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from cubeans.mega.optimizer_mega import MegaClipAdamW
 from cubeans.runtime.cache import get_default_cache
@@ -101,12 +102,32 @@ bean trn_linear_add2_dx_{dt}(dA: {dt}[M, N], WaT: {dt}[K, N], dB: {dt}[M, N], Wb
 """
 
 
+def _copy_row_bean(dt: str) -> str:
+    """Row-parallel 2D copy (`grid = (M, 1, 1)`): O(1) symbolic disjointness at any shape."""
+    z = f"{_cast_in('X[m, clamp_idx(0, D)]', dt)} * 0.0"
+    val = _cast_out(f"{_cast_in('X[m, d]', dt)} + dummy", dt)
+    return f"""
+bean trn_copy_row_{dt}(X: {dt}[M, D]) -> (Y: {dt}[M, D]) {{
+  par m in 0..M {{
+    let dummy = {z}
+    par d in 0..D {{
+      Y[m, d] := {val}
+    }}
+  }}
+}}
+"""
+
+
 def _transpose2d_bean(dt: str) -> str:
+    """Row-parallel 2D transpose (`grid = (C, 1, 1)`): coalesced writes & O(1) symbolic disjointness."""
+    z = f"{_cast_in('A[clamp_idx(0, R), c]', dt)} * 0.0"
+    val = _cast_out(f"{_cast_in('A[r, c]', dt)} + dummy", dt)
     return f"""
 bean trn_transpose2d_{dt}(A: {dt}[R, C]) -> (AT: {dt}[C, R]) {{
   par c in 0..C {{
+    let dummy = {z}
     par r in 0..R {{
-      AT[c, r] := A[r, c]
+      AT[c, r] := {val}
     }}
   }}
 }}
@@ -114,13 +135,15 @@ bean trn_transpose2d_{dt}(A: {dt}[R, C]) -> (AT: {dt}[C, R]) {{
 
 
 def _swiglu_fwd_bean(dt: str) -> str:
+    z = f"{_cast_in('G[m, clamp_idx(0, I)]', dt)} * 0.0"
     return f"""
 bean trn_swiglu_fwd_{dt}(G: {dt}[M, I], U: {dt}[M, I]) -> (Y: {dt}[M, I]) {{
   par m in 0..M {{
+    let dummy = {z}
     par j in 0..I {{
       let g = {_cast_in("G[m, j]", dt)}
       let u = {_cast_in("U[m, j]", dt)}
-      Y[m, j] := {_cast_out("(g * sigmoid(g)) * u", dt)}
+      Y[m, j] := {_cast_out("(g * sigmoid(g)) * u + dummy", dt)}
     }}
   }}
 }}
@@ -128,72 +151,102 @@ bean trn_swiglu_fwd_{dt}(G: {dt}[M, I], U: {dt}[M, I]) -> (Y: {dt}[M, I]) {{
 
 
 def _swiglu_bwd_bean(dt: str) -> str:
+    z = f"{_cast_in('G[m, clamp_idx(0, I)]', dt)} * 0.0"
     return f"""
 bean trn_swiglu_bwd_{dt}(G: {dt}[M, I], U: {dt}[M, I], dY: {dt}[M, I]) -> (dG: {dt}[M, I], dU: {dt}[M, I]) {{
   par m in 0..M {{
+    let dummy = {z}
     par j in 0..I {{
       let g = {_cast_in("G[m, j]", dt)}
       let u = {_cast_in("U[m, j]", dt)}
       let dy = {_cast_in("dY[m, j]", dt)}
       let s = sigmoid(g)
       let silu = g * s
-      dU[m, j] := {_cast_out("dy * silu", dt)}
-      dG[m, j] := {_cast_out("dy * u * (s + silu * (1.0 - s))", dt)}
+      dU[m, j] := {_cast_out("dy * silu + dummy", dt)}
+      dG[m, j] := {_cast_out("dy * u * (s + silu * (1.0 - s)) + dummy", dt)}
     }}
   }}
 }}
 """
 
 
+def _elem2d_sched() -> Dict[str, Any]:
+    """Row-parallel 128-thread schedule (`p0.block_size=128`, `p1.unroll=4`) with coalesced writes."""
+    return {"p0.block_size": 128, "p1.unroll": 4}
+
+
+def _gemm_sched(dt: str) -> Dict[str, Any]:
+    """Bean v0.4-alpha.2 TC-MMA schedule for 128-thread megakernels."""
+    if dt in ("bf16", "f16"):
+        return {
+            "p0.tile_m": 64,
+            "p1.tile_n": 64,
+            "c0.mma_mode": "tc_mma",
+            "c0.tile_k": 32,
+            "c0.smem_prec": "native",
+            "c0.pipe_stages": 2,
+            "p0.warps_m": 2,
+            "p1.warps_n": 2,
+            "p1.epilogue_mode": "direct",
+            "p0.cta_order": "row",
+        }
+    return {}
+
+
+def _attn_fwd_sched(dt: str, head_dim: int = 64, seq_len: int = 64) -> Dict[str, Any]:
+    """Bean v0.4-alpha.2 P0-5 BSHD TC-MMA FlashAttention forward schedule (fits 128 threads / 48 KB SMEM)."""
+    hd_tile = 32 if head_dim <= 32 else (64 if head_dim <= 64 else 128)
+    tc = 64 if (seq_len == 64 and head_dim <= 64) else 32
+    tq = 64 if (seq_len == 64 and head_dim <= 64) else 32
+    if dt in ("bf16", "f16"):
+        return {
+            "p0.tile_q": tq,
+            "f0.tile_chunk": tc,
+            "f0.mma_mode": "tc_mma",
+            "f0.smem_prec": "native",
+            "f0.q_resident": "reg",
+            "f0.math_mode": "fast",
+            "f0.head_dim_tile": hd_tile,
+            "p0.cta_order": "row",
+        }
+    return {"p0.tile_q": tq, "f0.tile_chunk": tc, "f0.math_mode": "fast", "f0.head_dim_tile": hd_tile}
+
+
+def _attn_bwd_sched(dt: str, head_dim: int = 64, seq_len: int = 64) -> Dict[str, Any]:
+    """Bean v0.4-alpha.2 P1-8 BSHD TC-MMA FlashAttention backward schedule (`dQ` and fused `dK+dV`)."""
+    hd_tile = 32 if head_dim <= 32 else (64 if head_dim <= 64 else 128)
+    tc = 64 if (seq_len == 64 and head_dim <= 64) else 32
+    tq = 64 if (seq_len == 64 and head_dim <= 64) else 32
+    if dt in ("bf16", "f16"):
+        return {
+            "p0.tile_q": tq,
+            "f0.tile_chunk": tc,
+            "f0.mma_mode": "tc_mma",
+            "f0.smem_prec": "native",
+            "f0.q_resident": "reg",
+            "f0.math_mode": "fast",
+            "f0.head_dim_tile": hd_tile,
+            "p0.cta_order": "row",
+        }
+    return {"p0.tile_q": tq, "f0.tile_chunk": tc, "f0.math_mode": "fast", "f0.head_dim_tile": hd_tile}
+
+
 def _causal_attn_fwd_bean(dt: str) -> str:
-    """Causal MHA/GQA FlashAttention forward (`Q/O: [B, T, H, D]` packed as `[B, H, T, D]` or flat `[M, D]`)."""
-    # Using [B, H, T, D] layout for exact Pattern-4 OnlineSoftmax(D) TC-MMA lowering!
+    """Bean v0.4-alpha.2 P0-5 native BSHD `[B, T, H, HD]` Causal FlashAttention forward (zero 4D transposes!)."""
     return f"""
 bean trn_causal_attn_fwd_{dt}(
-    Q: {dt}[B, H, T, HD], K: {dt}[B, H, T, HD], V: {dt}[B, H, T, HD], inv_sqrt_hd: f32
-) -> (O: {dt}[B, H, T, HD], LSE: f32[B, H, T]) {{
+    Q: {dt}[B, T, H, HD], K: {dt}[B, T, H, HD], V: {dt}[B, T, H, HD], inv_sqrt_hd: f32
+) -> (O: {dt}[B, T, H, HD], LSE: f32[B, H, T]) {{
   par b in 0..B {{
     par h in 0..H {{
       par q in 0..T {{
         let (m, l, o_vec) = tile_fold kv in 0..T using OnlineSoftmax(HD) {{
-          let s = contract(Q[b, h, q, :], K[b, h, kv, :]^T) * inv_sqrt_hd
-          mask(kv <= q, (lift_lse(s), V[b, h, kv, :]), absent)
+          let s = contract(Q[b, q, h, :], K[b, kv, h, :]^T) * inv_sqrt_hd
+          mask(kv <= q, (lift_lse(s), V[b, kv, h, :]), absent)
         }}
         LSE[b, h, q] := mask(l > 0.0, m + log(l), -1e30)
         par d in 0..HD {{
-          O[b, h, q, d] := {_cast_out("mask(l > 0.0, o_vec[d] / l, 0.0)", dt)}
-        }}
-      }}
-    }}
-  }}
-}}
-"""
-
-
-def _bthd_to_bhtd_bean(dt: str) -> str:
-    return f"""
-bean trn_bthd_to_bhtd_{dt}(X: {dt}[B, T, H, HD]) -> (Y: {dt}[B, H, T, HD]) {{
-  par b in 0..B {{
-    par h in 0..H {{
-      par t in 0..T {{
-        par d in 0..HD {{
-          Y[b, h, t, d] := X[b, t, h, d]
-        }}
-      }}
-    }}
-  }}
-}}
-"""
-
-
-def _bhtd_to_bthd_bean(dt: str) -> str:
-    return f"""
-bean trn_bhtd_to_bthd_{dt}(X: {dt}[B, H, T, HD]) -> (Y: {dt}[B, T, H, HD]) {{
-  par b in 0..B {{
-    par t in 0..T {{
-      par h in 0..H {{
-        par d in 0..HD {{
-          Y[b, t, h, d] := X[b, h, t, d]
+          O[b, q, h, d] := {_cast_out("mask(l > 0.0, o_vec[d] / l, 0.0)", dt)}
         }}
       }}
     }}
@@ -204,12 +257,12 @@ bean trn_bhtd_to_bthd_{dt}(X: {dt}[B, H, T, HD]) -> (Y: {dt}[B, T, H, HD]) {{
 
 def _attn_bwd_pre_bean(dt: str) -> str:
     return f"""
-bean trn_attn_bwd_pre_{dt}(O: {dt}[B, H, T, HD], dO: {dt}[B, H, T, HD]) -> (Delta: f32[B, H, T]) {{
+bean trn_attn_bwd_pre_{dt}(O: {dt}[B, T, H, HD], dO: {dt}[B, T, H, HD]) -> (Delta: f32[B, H, T]) {{
   par b in 0..B {{
     par h in 0..H {{
       par q in 0..T {{
         let acc = tile_fold d in 0..HD using Sum {{
-          {_cast_in("O[b, h, q, d]", dt)} * {_cast_in("dO[b, h, q, d]", dt)}
+          {_cast_in("O[b, q, h, d]", dt)} * {_cast_in("dO[b, q, h, d]", dt)}
         }}
         Delta[b, h, q] := acc
       }}
@@ -220,23 +273,24 @@ bean trn_attn_bwd_pre_{dt}(O: {dt}[B, H, T, HD], dO: {dt}[B, H, T, HD]) -> (Delt
 
 
 def _attn_bwd_dq_bean(dt: str) -> str:
+    """Bean v0.4-alpha.2 P1-8 BSHD TC-MMA FlashAttention backward `dQ` with causal IntervalSkip."""
     return f"""
 bean trn_attn_bwd_dq_{dt}(
-    Q: {dt}[B, H, T, HD], K: {dt}[B, H, T, HD], V: {dt}[B, H, T, HD],
-    dO: {dt}[B, H, T, HD], LSE: f32[B, H, T], Delta: f32[B, H, T], inv_sqrt_hd: f32
-) -> (dQ: {dt}[B, H, T, HD]) {{
+    Q: {dt}[B, T, H, HD], K: {dt}[B, T, H, HD], V: {dt}[B, T, H, HD],
+    dO: {dt}[B, T, H, HD], LSE: f32[B, H, T], Delta: f32[B, H, T], inv_sqrt_hd: f32
+) -> (dQ: {dt}[B, T, H, HD]) {{
   par b in 0..B {{
     par h in 0..H {{
       par q in 0..T {{
         let dq_vec = tile_fold kv in 0..T using SumVec(HD) {{
-          let s = contract(Q[b, h, q, :], K[b, h, kv, :]^T) * inv_sqrt_hd
-          let p = mask(kv <= q, exp(s - LSE[b, h, q]), 0.0)
-          let dp = contract(dO[b, h, q, :], V[b, h, kv, :]^T)
+          let s = contract(Q[b, q, h, :], K[b, kv, h, :]^T) * inv_sqrt_hd
+          let dp = contract(dO[b, q, h, :], V[b, kv, h, :]^T)
+          let p = exp(s - LSE[b, h, q])
           let ds = p * (dp - Delta[b, h, q]) * inv_sqrt_hd
-          ds * K[b, h, kv, :]
+          mask(kv <= q, ds * K[b, kv, h, :], absent)
         }}
         par d in 0..HD {{
-          dQ[b, h, q, d] := {_cast_out("dq_vec[d]", dt)}
+          dQ[b, q, h, d] := {_cast_out("dq_vec[d]", dt)}
         }}
       }}
     }}
@@ -245,48 +299,26 @@ bean trn_attn_bwd_dq_{dt}(
 """
 
 
-def _attn_bwd_dk_bean(dt: str) -> str:
+def _attn_bwd_dkv_bean(dt: str) -> str:
+    """Bean v0.4-alpha.2 P1-8 Fused BSHD TC-MMA FlashAttention backward `dK + dV` (`Product(SumVec, SumVec)`)."""
     return f"""
-bean trn_attn_bwd_dk_{dt}(
-    Q: {dt}[B, H, T, HD], K: {dt}[B, H, T, HD], V: {dt}[B, H, T, HD],
-    dO: {dt}[B, H, T, HD], LSE: f32[B, H, T], Delta: f32[B, H, T], inv_sqrt_hd: f32
-) -> (dK: {dt}[B, H, T, HD]) {{
+bean trn_attn_bwd_dkv_{dt}(
+    Q: {dt}[B, T, H, HD], K: {dt}[B, T, H, HD], V: {dt}[B, T, H, HD],
+    dO: {dt}[B, T, H, HD], LSE: f32[B, H, T], Delta: f32[B, H, T], inv_sqrt_hd: f32
+) -> (dK: {dt}[B, T, H, HD], dV: {dt}[B, T, H, HD]) {{
   par b in 0..B {{
     par h in 0..H {{
       par kv in 0..T {{
-        let dk_vec = tile_fold q in 0..T using SumVec(HD) {{
-          let s = contract(Q[b, h, q, :], K[b, h, kv, :]^T) * inv_sqrt_hd
-          let p = mask(kv <= q, exp(s - LSE[b, h, q]), 0.0)
-          let dp = contract(dO[b, h, q, :], V[b, h, kv, :]^T)
+        let (dk_vec, dv_vec) = tile_fold q in 0..T using Product(SumVec(HD), SumVec(HD)) {{
+          let s = contract(K[b, kv, h, :], Q[b, q, h, :]^T) * inv_sqrt_hd
+          let dp = contract(V[b, kv, h, :], dO[b, q, h, :]^T)
+          let p = exp(s - LSE[b, h, q])
           let ds = p * (dp - Delta[b, h, q]) * inv_sqrt_hd
-          ds * Q[b, h, q, :]
+          mask(q >= kv, (ds * Q[b, q, h, :], p * dO[b, q, h, :]), absent)
         }}
         par d in 0..HD {{
-          dK[b, h, kv, d] := {_cast_out("dk_vec[d]", dt)}
-        }}
-      }}
-    }}
-  }}
-}}
-"""
-
-
-def _attn_bwd_dv_bean(dt: str) -> str:
-    return f"""
-bean trn_attn_bwd_dv_{dt}(
-    Q: {dt}[B, H, T, HD], K: {dt}[B, H, T, HD],
-    dO: {dt}[B, H, T, HD], LSE: f32[B, H, T], inv_sqrt_hd: f32
-) -> (dV: {dt}[B, H, T, HD]) {{
-  par b in 0..B {{
-    par h in 0..H {{
-      par kv in 0..T {{
-        let dv_vec = tile_fold q in 0..T using SumVec(HD) {{
-          let s = contract(Q[b, h, q, :], K[b, h, kv, :]^T) * inv_sqrt_hd
-          let p = mask(kv <= q, exp(s - LSE[b, h, q]), 0.0)
-          p * dO[b, h, q, :]
-        }}
-        par d in 0..HD {{
-          dV[b, h, kv, d] := {_cast_out("dv_vec[d]", dt)}
+          dK[b, kv, h, d] := {_cast_out("dk_vec[d]", dt)}
+          dV[b, kv, h, d] := {_cast_out("dv_vec[d]", dt)}
         }}
       }}
     }}
@@ -352,22 +384,33 @@ bean trn_rmsnorm_bwd_dw_{dt}(X: {dt}[M, D], dY: {dt}[M, D], Rstd: f32[M]) -> (dW
 """
 
 
-def _ce_fwd_bwd_bean(dt: str) -> str:
-    """Fused CrossEntropy Forward + immediate `dLogits` (`mean` reduction) in ONE pass!"""
+def _ce_lse_loss_bean(dt: str) -> str:
+    """CrossEntropy forward row LSE + loss (`grid=(M, 1, 1)`)."""
     return f"""
-bean trn_ce_fwd_bwd_{dt}(Z: {dt}[M, V], Targets: i32[M]) -> (LossRow: f32[M], dZ: {dt}[M, V]) {{
+bean trn_ce_lse_loss_{dt}(Z: {dt}[M, V], Targets: i32[M]) -> (LossRow: f32[M], CeLse: f32[M]) {{
   par m in 0..M {{
     let tgt = Targets[m]
     let (mx, l) = tile_fold v in 0..V using OnlineLSE {{
       lift_lse({_cast_in("Z[m, v]", dt)})
     }}
     let lse = mx + log(l)
-    let inv_m = 1.0 / f32(M)
+    CeLse[m] := lse
     LossRow[m] := lse - {_cast_in("Z[m, clamp_idx(tgt, V)]", dt)}
+  }}
+}}
+"""
+
+
+def _ce_dz_2d_bean(dt: str) -> str:
+    """2D-tiled CrossEntropy `dLogits` (`mean` reduction): universal disjointness at any `M x V`."""
+    return f"""
+bean trn_ce_dz_{dt}(Z: {dt}[M, V], CeLse: f32[M], Targets: i32[M]) -> (dZ: {dt}[M, V]) {{
+  par m in 0..M {{
     par v in 0..V {{
-      let p = exp({_cast_in("Z[m, v]", dt)} - lse)
+      let tgt = Targets[m]
+      let p = exp({_cast_in("Z[m, v]", dt)} - CeLse[m])
       let ind = mask(v == tgt, 1.0, 0.0)
-      dZ[m, v] := {_cast_out("(p - ind) * inv_m", dt)}
+      dZ[m, v] := {_cast_out("(p - ind) / f32(M)", dt)}
     }}
   }}
 }}
@@ -391,215 +434,228 @@ bean trn_linear_add3_dx_{dt}(
 """
 
 
-def _copy2d_bean(dt: str) -> str:
-    return f"""
-bean trn_copy2d_{dt}(X: {dt}[M, D]) -> (Y: {dt}[M, D]) {{
-  par m in 0..M {{
-    par d in 0..D {{
-      Y[m, d] := X[m, d]
-    }}
-  }}
-}}
-"""
+_LAYER_W_NAMES = ("norm1", "q", "k", "v", "o", "norm2", "gate", "up", "down")
+_LAYER_S_SPECS = (
+    ("h1", "dt", ("M", "D")),
+    ("rstd1", "f32", ("M",)),
+    ("xn1", "dt", ("M", "D")),
+    ("q", "dt", ("M", "D")),
+    ("k", "dt", ("M", "D")),
+    ("v", "dt", ("M", "D")),
+    ("o", "dt", ("M", "D")),
+    ("lse", "f32", ("B", "NH", "T")),
+    ("h2", "dt", ("M", "D")),
+    ("rstd2", "f32", ("M",)),
+    ("xn2", "dt", ("M", "D")),
+    ("gate", "dt", ("M", "I")),
+    ("up", "dt", ("M", "I")),
+    ("sw", "dt", ("M", "I")),
+)
 
 
 # ============================================================================
-# Megakernel 1: Forward + Fused Loss (`MegaGraph`, 1 persistent launch!)
+# Megakernel 1: Native `MegaLayerLoop` Forward + Fused Loss (O(1) code size!)
 # ============================================================================
 
 def build_llama_fwd_loss_megagraph(
     *,
     num_layers: int = 2,
     dtype: str = "bf16",
+    head_dim: int = 64,
+    seq_len: int = 64,
     name: Optional[str] = None,
 ) -> Any:
-    """Build **Megakernel 1**: N-layer Transformer Forward + Final RMSNorm + LM Head + CrossEntropy (1 launch!).
+    """Build **Megakernel 1**: O(1)-code-size `MegaLayerLoop` Forward + Final RMSNorm + LM Head + CE Loss.
 
-    Shares the exact same 9 unique CUDA device tiles across all layers (zero tile code duplication!)
-    with explicit DAG dependencies from layer 0 -> ... -> layer L-1 -> Final Norm -> LM Head -> CE Loss.
+    12 layer-loop nodes + 4 post-loop nodes regardless of `NUM_LAYERS` (`L = 1..80` compile in ~3s!).
     """
     ensure_bean_on_path()
-    from bean_mega_ir import BufferBinding, MegaBuffer, MegaEdge, MegaGraph, MegaNode
+    from bean_mega_ir import BufferBinding, MegaBuffer, MegaEdge, MegaGraph, MegaLayerLoop, MegaNode
 
-    gname = name or f"llama_mk1_fwd_loss_{num_layers}l_{dtype}"
+    gname = name or f"llama_mk1_loop_{dtype}"
+    gemm_ov = _gemm_sched(dtype)
+    attn_ov = _attn_fwd_sched(dtype, head_dim=head_dim, seq_len=seq_len)
+    e2d_ov = _elem2d_sched()
+
     buffers: List[Any] = [
-        MegaBuffer("H_in", dtype, ("M", "D"), kind="input", owner="caller"),
+        MegaBuffer("H", dtype, ("M", "D"), kind="activation", owner="caller"),
         MegaBuffer("Targets", "i32", ("M",), kind="input", owner="caller"),
         MegaBuffer("LossRow", "f32", ("M",), kind="output", owner="caller"),
         MegaBuffer("dLogits", dtype, ("M", "V"), kind="output", owner="caller"),
-        MegaBuffer("H_final_in", dtype, ("M", "D"), kind="output", owner="caller"),
         MegaBuffer("H_final", dtype, ("M", "D"), kind="output", owner="caller"),
         MegaBuffer("Rstd_final", "f32", ("M",), kind="output", owner="caller"),
         MegaBuffer("W_final", dtype, ("D",), kind="weight", owner="caller"),
         MegaBuffer("W_lm", dtype, ("V", "D"), kind="weight", owner="caller"),
         MegaBuffer("Logits", dtype, ("M", "V"), kind="scratch", owner="megakernel"),
+        MegaBuffer("CeLse", "f32", ("M",), kind="scratch", owner="megakernel"),
+        # Per-layer weight pointer arrays (`const T* const*`)
+        MegaBuffer("W_norm1", dtype, ("D",), kind="weight", owner="layer_array", is_layer_array=True),
+        MegaBuffer("W_q", dtype, ("D", "D"), kind="weight", owner="layer_array", is_layer_array=True),
+        MegaBuffer("W_k", dtype, ("D", "D"), kind="weight", owner="layer_array", is_layer_array=True),
+        MegaBuffer("W_v", dtype, ("D", "D"), kind="weight", owner="layer_array", is_layer_array=True),
+        MegaBuffer("W_o", dtype, ("D", "D"), kind="weight", owner="layer_array", is_layer_array=True),
+        MegaBuffer("W_norm2", dtype, ("D",), kind="weight", owner="layer_array", is_layer_array=True),
+        MegaBuffer("W_gate", dtype, ("I", "D"), kind="weight", owner="layer_array", is_layer_array=True),
+        MegaBuffer("W_up", dtype, ("I", "D"), kind="weight", owner="layer_array", is_layer_array=True),
+        MegaBuffer("W_down", dtype, ("D", "I"), kind="weight", owner="layer_array", is_layer_array=True),
+    ]
+    for sname, sdt_tag, shp in _LAYER_S_SPECS:
+        sdt = dtype if sdt_tag == "dt" else sdt_tag
+        buffers.append(MegaBuffer(f"S_{sname}", sdt, shp, kind="kv_cache", owner="layer_array", is_layer_array=True))
+
+    loop_nodes = [
+        MegaNode("l_sh1", f"trn_copy_row_{dtype}", _copy_row_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"X": BufferBinding("H", 0)}, output_bindings={"Y": BufferBinding("S_h1", 1)},
+                 dim_bindings={"M": "M", "D": "D"}, stage=0, layer_scoped=True),
+        MegaNode("l_n1", f"trn_rmsnorm_fwd_{dtype}", _rmsnorm_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 input_bindings={"X": BufferBinding("H", 0), "W": BufferBinding("W_norm1", 0)},
+                 output_bindings={"Y": BufferBinding("S_xn1", 1), "Rstd": BufferBinding("S_rstd1", 1)},
+                 dim_bindings={"M": "M", "D": "D"}, stage=0, layer_scoped=True),
+        MegaNode("l_q", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("S_xn1", 1), "W": BufferBinding("W_q", 0)},
+                 output_bindings={"Y": BufferBinding("S_q", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"},
+                 stage=1, layer_scoped=True),
+        MegaNode("l_k", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("S_xn1", 1), "W": BufferBinding("W_k", 0)},
+                 output_bindings={"Y": BufferBinding("S_k", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"},
+                 stage=1, layer_scoped=True),
+        MegaNode("l_v", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("S_xn1", 1), "W": BufferBinding("W_v", 0)},
+                 output_bindings={"Y": BufferBinding("S_v", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"},
+                 stage=1, layer_scoped=True),
+        MegaNode("l_att", f"trn_causal_attn_fwd_{dtype}", _causal_attn_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(attn_ov),
+                 input_bindings={"Q": BufferBinding("S_q", 1), "K": BufferBinding("S_k", 1), "V": BufferBinding("S_v", 1)},
+                 output_bindings={"O": BufferBinding("S_o", 1), "LSE": BufferBinding("S_lse", 1)},
+                 scalar_bindings={"inv_sqrt_hd": "1.0f / sqrtf((float)HD)"},
+                 dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=2, layer_scoped=True),
+        MegaNode("l_o", f"trn_linear_resid_fwd_{dtype}", _linear_resid_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("S_o", 1), "W": BufferBinding("W_o", 0), "R": BufferBinding("S_h1", 1)},
+                 output_bindings={"Y": BufferBinding("S_h2", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"},
+                 stage=3, layer_scoped=True),
+        MegaNode("l_n2", f"trn_rmsnorm_fwd_{dtype}", _rmsnorm_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 input_bindings={"X": BufferBinding("S_h2", 1), "W": BufferBinding("W_norm2", 0)},
+                 output_bindings={"Y": BufferBinding("S_xn2", 1), "Rstd": BufferBinding("S_rstd2", 1)},
+                 dim_bindings={"M": "M", "D": "D"}, stage=4, layer_scoped=True),
+        MegaNode("l_g", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("S_xn2", 1), "W": BufferBinding("W_gate", 0)},
+                 output_bindings={"Y": BufferBinding("S_gate", 1)}, dim_bindings={"M": "M", "K": "D", "N": "I"},
+                 stage=5, layer_scoped=True),
+        MegaNode("l_u", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("S_xn2", 1), "W": BufferBinding("W_up", 0)},
+                 output_bindings={"Y": BufferBinding("S_up", 1)}, dim_bindings={"M": "M", "K": "D", "N": "I"},
+                 stage=5, layer_scoped=True),
+        MegaNode("l_sw", f"trn_swiglu_fwd_{dtype}", _swiglu_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"G": BufferBinding("S_gate", 1), "U": BufferBinding("S_up", 1)},
+                 output_bindings={"Y": BufferBinding("S_sw", 1)}, dim_bindings={"M": "M", "I": "I"},
+                 stage=6, layer_scoped=True),
+        MegaNode("l_dn", f"trn_linear_resid_fwd_{dtype}", _linear_resid_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("S_sw", 1), "W": BufferBinding("W_down", 0), "R": BufferBinding("S_h2", 1)},
+                 output_bindings={"Y": BufferBinding("H", 2)}, dim_bindings={"M": "M", "K": "I", "N": "D"},
+                 stage=7, layer_scoped=True),
     ]
 
-    nodes: List[Any] = []
-    edges: List[Any] = []
-    cur_h_buf = "H_in"
-    cur_h_ver = 0
-    cur_h_src: Optional[str] = None
-
-    for l in range(num_layers):
-        s_base = l * 10
-        # Caller-owned weights & saved activations for layer l
-        for wname, shp in (
-            (f"W{l}_norm1", ("D",)), (f"W{l}_q", ("D", "D")), (f"W{l}_k", ("D", "D")),
-            (f"W{l}_v", ("D", "D")), (f"W{l}_o", ("D", "D")), (f"W{l}_norm2", ("D",)),
-            (f"W{l}_gate", ("I", "D")), (f"W{l}_up", ("I", "D")), (f"W{l}_down", ("D", "I")),
-        ):
-            buffers.append(MegaBuffer(wname, dtype, shp, kind="weight", owner="caller"))
-        for sname, sdt, shp in (
-            (f"S{l}_h1", dtype, ("M", "D")), (f"S{l}_rstd1", "f32", ("M",)), (f"S{l}_xn1", dtype, ("M", "D")),
-            (f"S{l}_q", dtype, ("B", "NH", "T", "HD")), (f"S{l}_k", dtype, ("B", "NH", "T", "HD")),
-            (f"S{l}_v", dtype, ("B", "NH", "T", "HD")), (f"S{l}_o", dtype, ("B", "NH", "T", "HD")),
-            (f"S{l}_lse", "f32", ("B", "NH", "T")), (f"S{l}_h2", dtype, ("M", "D")),
-            (f"S{l}_rstd2", "f32", ("M",)), (f"S{l}_xn2", dtype, ("M", "D")),
-            (f"S{l}_gate", dtype, ("M", "I")), (f"S{l}_up", dtype, ("M", "I")), (f"S{l}_sw", dtype, ("M", "I")),
-        ):
-            buffers.append(MegaBuffer(sname, sdt, shp, kind="output", owner="caller"))
-        # Scratch buffers (packed into shared scratch arena by plan_megakernel_memory!)
-        for scname in (f"Q{l}_fl", f"K{l}_fl", f"V{l}_fl", f"A{l}_fl", f"H{l}_out"):
-            buffers.append(MegaBuffer(scname, dtype, ("M", "D"), kind="scratch", owner="megakernel"))
-
-        nodes.extend([
-            MegaNode(f"l{l}_sh1", f"trn_copy2d_{dtype}", _copy2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(cur_h_buf, cur_h_ver)},
-                     output_bindings={"Y": BufferBinding(f"S{l}_h1", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=s_base),
-            MegaNode(f"l{l}_n1", f"trn_rmsnorm_fwd_{dtype}", _rmsnorm_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(cur_h_buf, cur_h_ver), "W": BufferBinding(f"W{l}_norm1", 0)},
-                     output_bindings={"Y": BufferBinding(f"S{l}_xn1", 1), "Rstd": BufferBinding(f"S{l}_rstd1", 1)},
-                     dim_bindings={"M": "M", "D": "D"}, stage=s_base),
-            MegaNode(f"l{l}_q", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_xn1", 1), "W": BufferBinding(f"W{l}_q", 0)},
-                     output_bindings={"Y": BufferBinding(f"Q{l}_fl", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"}, stage=s_base + 1),
-            MegaNode(f"l{l}_k", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_xn1", 1), "W": BufferBinding(f"W{l}_k", 0)},
-                     output_bindings={"Y": BufferBinding(f"K{l}_fl", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"}, stage=s_base + 1),
-            MegaNode(f"l{l}_v", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_xn1", 1), "W": BufferBinding(f"W{l}_v", 0)},
-                     output_bindings={"Y": BufferBinding(f"V{l}_fl", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"}, stage=s_base + 1),
-            MegaNode(f"l{l}_qt", f"trn_bthd_to_bhtd_{dtype}", _bthd_to_bhtd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"Q{l}_fl", 1)}, output_bindings={"Y": BufferBinding(f"S{l}_q", 1)},
-                     dim_bindings={"B": "B", "T": "T", "H": "NH", "HD": "HD"}, stage=s_base + 2),
-            MegaNode(f"l{l}_kt", f"trn_bthd_to_bhtd_{dtype}", _bthd_to_bhtd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"K{l}_fl", 1)}, output_bindings={"Y": BufferBinding(f"S{l}_k", 1)},
-                     dim_bindings={"B": "B", "T": "T", "H": "NH", "HD": "HD"}, stage=s_base + 2),
-            MegaNode(f"l{l}_vt", f"trn_bthd_to_bhtd_{dtype}", _bthd_to_bhtd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"V{l}_fl", 1)}, output_bindings={"Y": BufferBinding(f"S{l}_v", 1)},
-                     dim_bindings={"B": "B", "T": "T", "H": "NH", "HD": "HD"}, stage=s_base + 2),
-            MegaNode(f"l{l}_att", f"trn_causal_attn_fwd_{dtype}", _causal_attn_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"Q": BufferBinding(f"S{l}_q", 1), "K": BufferBinding(f"S{l}_k", 1), "V": BufferBinding(f"S{l}_v", 1)},
-                     output_bindings={"O": BufferBinding(f"S{l}_o", 1), "LSE": BufferBinding(f"S{l}_lse", 1)},
-                     scalar_bindings={"inv_sqrt_hd": "1.0f / sqrtf((float)HD)"},
-                     dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=s_base + 3),
-            MegaNode(f"l{l}_ot", f"trn_bhtd_to_bthd_{dtype}", _bhtd_to_bthd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_o", 1)}, output_bindings={"Y": BufferBinding(f"A{l}_fl", 1)},
-                     dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=s_base + 4),
-            MegaNode(f"l{l}_o", f"trn_linear_resid_fwd_{dtype}", _linear_resid_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"A{l}_fl", 1), "W": BufferBinding(f"W{l}_o", 0), "R": BufferBinding(f"S{l}_h1", 1)},
-                     output_bindings={"Y": BufferBinding(f"S{l}_h2", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"}, stage=s_base + 5),
-            MegaNode(f"l{l}_n2", f"trn_rmsnorm_fwd_{dtype}", _rmsnorm_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_h2", 1), "W": BufferBinding(f"W{l}_norm2", 0)},
-                     output_bindings={"Y": BufferBinding(f"S{l}_xn2", 1), "Rstd": BufferBinding(f"S{l}_rstd2", 1)},
-                     dim_bindings={"M": "M", "D": "D"}, stage=s_base + 6),
-            MegaNode(f"l{l}_g", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_xn2", 1), "W": BufferBinding(f"W{l}_gate", 0)},
-                     output_bindings={"Y": BufferBinding(f"S{l}_gate", 1)}, dim_bindings={"M": "M", "K": "D", "N": "I"}, stage=s_base + 7),
-            MegaNode(f"l{l}_u", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_xn2", 1), "W": BufferBinding(f"W{l}_up", 0)},
-                     output_bindings={"Y": BufferBinding(f"S{l}_up", 1)}, dim_bindings={"M": "M", "K": "D", "N": "I"}, stage=s_base + 7),
-            MegaNode(f"l{l}_sw", f"trn_swiglu_fwd_{dtype}", _swiglu_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"G": BufferBinding(f"S{l}_gate", 1), "U": BufferBinding(f"S{l}_up", 1)},
-                     output_bindings={"Y": BufferBinding(f"S{l}_sw", 1)}, dim_bindings={"M": "M", "I": "I"}, stage=s_base + 8),
-            MegaNode(f"l{l}_dn", f"trn_linear_resid_fwd_{dtype}", _linear_resid_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_sw", 1), "W": BufferBinding(f"W{l}_down", 0), "R": BufferBinding(f"S{l}_h2", 1)},
-                     output_bindings={"Y": BufferBinding(f"H{l}_out", 1)}, dim_bindings={"M": "M", "K": "I", "N": "D"}, stage=s_base + 9),
-        ])
-
-        if cur_h_src is not None:
-            edges.append(MegaEdge(f"e{l}_in_sh1", cur_h_src, f"l{l}_sh1", "tile_dep", cur_h_buf, cur_h_ver))
-            edges.append(MegaEdge(f"e{l}_in_n1", cur_h_src, f"l{l}_n1", "tile_dep", cur_h_buf, cur_h_ver))
-        edges.extend([
-            MegaEdge(f"e{l}_n1_q", f"l{l}_n1", f"l{l}_q", "tile_dep", f"S{l}_xn1", 1),
-            MegaEdge(f"e{l}_n1_k", f"l{l}_n1", f"l{l}_k", "tile_dep", f"S{l}_xn1", 1),
-            MegaEdge(f"e{l}_n1_v", f"l{l}_n1", f"l{l}_v", "tile_dep", f"S{l}_xn1", 1),
-            MegaEdge(f"e{l}_q_qt", f"l{l}_q", f"l{l}_qt", "tile_dep", f"Q{l}_fl", 1),
-            MegaEdge(f"e{l}_k_kt", f"l{l}_k", f"l{l}_kt", "tile_dep", f"K{l}_fl", 1),
-            MegaEdge(f"e{l}_v_vt", f"l{l}_v", f"l{l}_vt", "tile_dep", f"V{l}_fl", 1),
-            MegaEdge(f"e{l}_qt_a", f"l{l}_qt", f"l{l}_att", "tile_dep", f"S{l}_q", 1),
-            MegaEdge(f"e{l}_kt_a", f"l{l}_kt", f"l{l}_att", "tile_dep", f"S{l}_k", 1),
-            MegaEdge(f"e{l}_vt_a", f"l{l}_vt", f"l{l}_att", "tile_dep", f"S{l}_v", 1),
-            MegaEdge(f"e{l}_a_ot", f"l{l}_att", f"l{l}_ot", "tile_dep", f"S{l}_o", 1),
-            MegaEdge(f"e{l}_ot_o", f"l{l}_ot", f"l{l}_o", "tile_dep", f"A{l}_fl", 1),
-            MegaEdge(f"e{l}_sh_o", f"l{l}_sh1", f"l{l}_o", "tile_dep", f"S{l}_h1", 1),
-            MegaEdge(f"e{l}_o_n2", f"l{l}_o", f"l{l}_n2", "tile_dep", f"S{l}_h2", 1),
-            MegaEdge(f"e{l}_n2_g", f"l{l}_n2", f"l{l}_g", "tile_dep", f"S{l}_xn2", 1),
-            MegaEdge(f"e{l}_n2_u", f"l{l}_n2", f"l{l}_u", "tile_dep", f"S{l}_xn2", 1),
-            MegaEdge(f"e{l}_g_sw", f"l{l}_g", f"l{l}_sw", "tile_dep", f"S{l}_gate", 1),
-            MegaEdge(f"e{l}_u_sw", f"l{l}_u", f"l{l}_sw", "tile_dep", f"S{l}_up", 1),
-            MegaEdge(f"e{l}_sw_dn", f"l{l}_sw", f"l{l}_dn", "tile_dep", f"S{l}_sw", 1),
-            MegaEdge(f"e{l}_o_dn", f"l{l}_o", f"l{l}_dn", "tile_dep", f"S{l}_h2", 1),
-        ])
-        cur_h_buf, cur_h_ver, cur_h_src = f"H{l}_out", 1, f"l{l}_dn"
-
-    ps = num_layers * 10
-    nodes.extend([
-        MegaNode("n_save_hf", f"trn_copy2d_{dtype}", _copy2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                 input_bindings={"X": BufferBinding(cur_h_buf, cur_h_ver)},
-                 output_bindings={"Y": BufferBinding("H_final_in", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=ps),
+    post_nodes = [
         MegaNode("n_final_norm", f"trn_rmsnorm_fwd_{dtype}", _rmsnorm_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                 input_bindings={"X": BufferBinding(cur_h_buf, cur_h_ver), "W": BufferBinding("W_final", 0)},
+                 input_bindings={"X": BufferBinding("H", 2), "W": BufferBinding("W_final", 0)},
                  output_bindings={"Y": BufferBinding("H_final", 1), "Rstd": BufferBinding("Rstd_final", 1)},
-                 dim_bindings={"M": "M", "D": "D"}, stage=ps),
+                 dim_bindings={"M": "M", "D": "D"}, stage=8),
         MegaNode("n_lm_head", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
                  input_bindings={"X": BufferBinding("H_final", 1), "W": BufferBinding("W_lm", 0)},
-                 output_bindings={"Y": BufferBinding("Logits", 1)}, dim_bindings={"M": "M", "K": "D", "N": "V"}, stage=ps + 1),
-        MegaNode("n_ce_loss", f"trn_ce_fwd_bwd_{dtype}", _ce_fwd_bwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 output_bindings={"Y": BufferBinding("Logits", 1)}, dim_bindings={"M": "M", "K": "D", "N": "V"}, stage=9),
+        MegaNode("n_ce_loss", f"trn_ce_lse_loss_{dtype}", _ce_lse_loss_bean(dtype), grid_dims=("auto", "auto", "auto"),
                  input_bindings={"Z": BufferBinding("Logits", 1), "Targets": BufferBinding("Targets", 0)},
-                 output_bindings={"LossRow": BufferBinding("LossRow", 1), "dZ": BufferBinding("dLogits", 1)},
-                 dim_bindings={"M": "M", "V": "V"}, stage=ps + 2),
-    ])
-    if cur_h_src is not None:
-        edges.append(MegaEdge("e_dn_shf", cur_h_src, "n_save_hf", "tile_dep", cur_h_buf, cur_h_ver))
-        edges.append(MegaEdge("e_dn_fn", cur_h_src, "n_final_norm", "tile_dep", cur_h_buf, cur_h_ver))
-    edges.extend([
+                 output_bindings={"LossRow": BufferBinding("LossRow", 1), "CeLse": BufferBinding("CeLse", 1)},
+                 dim_bindings={"M": "M", "V": "V"}, stage=10),
+        MegaNode("n_ce_dz", f"trn_ce_dz_{dtype}", _ce_dz_2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides={"p0.tile_m": 8, "p1.tile_n": 16},
+                 input_bindings={"Z": BufferBinding("Logits", 1), "CeLse": BufferBinding("CeLse", 1), "Targets": BufferBinding("Targets", 0)},
+                 output_bindings={"dZ": BufferBinding("dLogits", 1)}, dim_bindings={"M": "M", "V": "V"}, stage=11),
+    ]
+
+    edges = [
+        MegaEdge("e_n1_q", "l_n1", "l_q", "tile_dep", "S_xn1", 1),
+        MegaEdge("e_n1_k", "l_n1", "l_k", "tile_dep", "S_xn1", 1),
+        MegaEdge("e_n1_v", "l_n1", "l_v", "tile_dep", "S_xn1", 1),
+        MegaEdge("e_q_a", "l_q", "l_att", "tile_dep", "S_q", 1),
+        MegaEdge("e_k_a", "l_k", "l_att", "tile_dep", "S_k", 1),
+        MegaEdge("e_v_a", "l_v", "l_att", "tile_dep", "S_v", 1),
+        MegaEdge("e_a_o", "l_att", "l_o", "tile_dep", "S_o", 1),
+        MegaEdge("e_sh1_o", "l_sh1", "l_o", "tile_dep", "S_h1", 1),
+        MegaEdge("e_o_n2", "l_o", "l_n2", "tile_dep", "S_h2", 1),
+        MegaEdge("e_n2_g", "l_n2", "l_g", "tile_dep", "S_xn2", 1),
+        MegaEdge("e_n2_u", "l_n2", "l_u", "tile_dep", "S_xn2", 1),
+        MegaEdge("e_g_sw", "l_g", "l_sw", "tile_dep", "S_gate", 1),
+        MegaEdge("e_u_sw", "l_u", "l_sw", "tile_dep", "S_up", 1),
+        MegaEdge("e_sw_dn", "l_sw", "l_dn", "tile_dep", "S_sw", 1),
+        MegaEdge("e_o_dn", "l_o", "l_dn", "tile_dep", "S_h2", 1),
+        MegaEdge("e_dn_fn", "l_dn", "n_final_norm", "tile_dep", "H", 2),
         MegaEdge("e_fn_lm", "n_final_norm", "n_lm_head", "tile_dep", "H_final", 1),
         MegaEdge("e_lm_ce", "n_lm_head", "n_ce_loss", "tile_dep", "Logits", 1),
-    ])
+        MegaEdge("e_lm_dz", "n_lm_head", "n_ce_dz", "tile_dep", "Logits", 1),
+        MegaEdge("e_ce_dz", "n_ce_loss", "n_ce_dz", "tile_dep", "CeLse", 1),
+    ]
+
+    ll = MegaLayerLoop(
+        loop_id="ll_fwd",
+        num_layers_dim="NUM_LAYERS",
+        body_node_ids=tuple(n.node_id for n in loop_nodes),
+        layer_var="layer",
+        layer_weight_buffers=tuple(f"W_{k}" for k in _LAYER_W_NAMES),
+        layer_state_buffers=tuple(f"S_{s[0]}" for s in _LAYER_S_SPECS),
+        carried_in_buffer="H",
+        carried_out_buffer="H",
+    )
 
     graph = MegaGraph(
         name=gname,
         buffers=buffers,
-        nodes=nodes,
+        nodes=loop_nodes + post_nodes,
         edges=edges,
-        dim_args=("B", "T", "M", "NH", "HD", "D", "I", "V"),
-        metadata={"architecture": "llama_mk1_fwd_loss_v04", "dtype": dtype, "num_layers": num_layers},
+        dim_args=("B", "T", "M", "NH", "HD", "D", "I", "V", "NUM_LAYERS"),
+        layer_loops=[ll],
+        metadata={"architecture": "llama_mk1_loop_v04a2", "dtype": dtype, "default_num_layers": num_layers},
     )
     graph.validate()
     return graph
 
 
 # ============================================================================
-# Megakernel 2: Reverse-Layer Backward (`MegaGraph`, 1 persistent launch!)
+# Megakernel 2: Native `MegaLayerLoop` Reverse-Layer Backward (O(1) code size!)
 # ============================================================================
 
 def build_llama_bwd_megagraph(
     *,
     num_layers: int = 2,
     dtype: str = "bf16",
+    head_dim: int = 64,
+    seq_len: int = 64,
     name: Optional[str] = None,
 ) -> Any:
-    """Build **Megakernel 2**: `lm_head` bwd + final RMSNorm bwd + reverse N-layer backward (1 launch!).
+    """Build **Megakernel 2**: `lm_head` + final RMSNorm bwd + O(1)-code-size `MegaLayerLoop` reverse backward.
 
-    Shares the exact same 14 unique CUDA device tiles across all layers and writes every `dW*`
-    directly into Megakernel 3's (`MegaClipAdamW`) flat gradient buffer with zero copies!
+    Receives reversed per-layer pointer arrays `(W[L-1..0], S[L-1..0], dW[L-1..0])` so 1 layer
+    and 80 layers compile to the exact same ~33-node CUDA device body!
     """
     ensure_bean_on_path()
-    from bean_mega_ir import BufferBinding, MegaBuffer, MegaEdge, MegaGraph, MegaNode
+    from bean_mega_ir import BufferBinding, MegaBuffer, MegaEdge, MegaGraph, MegaLayerLoop, MegaNode
 
-    gname = name or f"llama_mk2_bwd_{num_layers}l_{dtype}"
+    gname = name or f"llama_mk2_loop_{dtype}"
+    gemm_ov = _gemm_sched(dtype)
+    gemm_1stg_ov = {**gemm_ov, **({"c0.pipe_stages": 1} if gemm_ov else {})}
+    attn_bwd_ov = _attn_bwd_sched(dtype, head_dim=head_dim, seq_len=seq_len)
+    e2d_ov = _elem2d_sched()
+
     buffers: List[Any] = [
         MegaBuffer("dLogits", dtype, ("M", "V"), kind="input", owner="caller"),
         MegaBuffer("H_final_in", dtype, ("M", "D"), kind="input", owner="caller"),
@@ -609,252 +665,271 @@ def build_llama_bwd_megagraph(
         MegaBuffer("W_lm", dtype, ("V", "D"), kind="weight", owner="caller"),
         MegaBuffer("dW_lm", dtype, ("V", "D"), kind="output", owner="caller"),
         MegaBuffer("dW_final", dtype, ("D",), kind="output", owner="caller"),
-        MegaBuffer("dH_in", dtype, ("M", "D"), kind="output", owner="caller"),
+        # Carried backward activation gradient `dH`: pre-loop writes v1, loop reads v1 and writes v2!
+        MegaBuffer("dH", dtype, ("M", "D"), kind="activation", owner="caller"),
+        # Unaliased scratch buffers (each `phys_base=0` for universal disjointness!)
         MegaBuffer("dH_final", dtype, ("M", "D"), kind="scratch", owner="megakernel"),
         MegaBuffer("W_lm_T", dtype, ("D", "V"), kind="scratch", owner="megakernel"),
         MegaBuffer("dLogits_T", dtype, ("V", "M"), kind="scratch", owner="megakernel"),
         MegaBuffer("H_final_T", dtype, ("D", "M"), kind="scratch", owner="megakernel"),
-        MegaBuffer("dH_top", dtype, ("M", "D"), kind="scratch", owner="megakernel"),
     ]
+    # Reversed per-layer weights, saved activations (read-only), and dW outputs (writable layer_state!)
+    for wname, shp in (
+        ("W_norm1", ("D",)), ("W_q", ("D", "D")), ("W_k", ("D", "D")),
+        ("W_v", ("D", "D")), ("W_o", ("D", "D")), ("W_norm2", ("D",)),
+        ("W_gate", ("I", "D")), ("W_up", ("I", "D")), ("W_down", ("D", "I")),
+    ):
+        buffers.append(MegaBuffer(wname, dtype, shp, kind="weight", owner="layer_array", is_layer_array=True))
+        buffers.append(MegaBuffer("d" + wname, dtype, shp, kind="kv_cache", owner="layer_array", is_layer_array=True))
+    for sname, sdt_tag, shp in _LAYER_S_SPECS:
+        sdt = dtype if sdt_tag == "dt" else sdt_tag
+        buffers.append(MegaBuffer(f"S_{sname}", sdt, shp, kind="weight", owner="layer_array", is_layer_array=True))
 
-    nodes: List[Any] = [
+    # Shared layer-local scratch buffers (reused across all layers!)
+    for scname, sdt, shp in (
+        ("b_wdnT", dtype, ("I", "D")), ("b_dhT", dtype, ("D", "M")), ("b_sswT", dtype, ("I", "M")),
+        ("b_dSw", dtype, ("M", "I")), ("b_dG", dtype, ("M", "I")), ("b_dU", dtype, ("M", "I")),
+        ("b_dGT", dtype, ("I", "M")), ("b_dUT", dtype, ("I", "M")), ("b_xn2T", dtype, ("D", "M")),
+        ("b_wgT", dtype, ("D", "I")), ("b_wuT", dtype, ("D", "I")), ("b_dXn2", dtype, ("M", "D")),
+        ("b_dHm", dtype, ("M", "D")), ("b_woT", dtype, ("D", "D")), ("b_dHmT", dtype, ("D", "M")),
+        ("b_soT", dtype, ("D", "M")), ("b_dAF", dtype, ("M", "D")),
+        ("b_Del", "f32", ("B", "NH", "T")),
+        ("b_dQF", dtype, ("M", "D")), ("b_dKF", dtype, ("M", "D")), ("b_dVF", dtype, ("M", "D")),
+        ("b_dQT", dtype, ("D", "M")), ("b_dKT", dtype, ("D", "M")), ("b_dVT", dtype, ("D", "M")),
+        ("b_xn1T", dtype, ("D", "M")), ("b_wqT", dtype, ("D", "D")), ("b_wkT", dtype, ("D", "D")),
+        ("b_wvT", dtype, ("D", "D")), ("b_dXn1", dtype, ("M", "D")),
+    ):
+        buffers.append(MegaBuffer(scname, sdt, shp, kind="scratch", owner="megakernel"))
+
+    pre_nodes = [
         MegaNode("b_wlm_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
                  input_bindings={"A": BufferBinding("W_lm", 0)}, output_bindings={"AT": BufferBinding("W_lm_T", 1)},
                  dim_bindings={"R": "V", "C": "D"}, stage=0),
         MegaNode("b_dl_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
                  input_bindings={"A": BufferBinding("dLogits", 0)}, output_bindings={"AT": BufferBinding("dLogits_T", 1)},
                  dim_bindings={"R": "M", "C": "V"}, stage=0),
         MegaNode("b_hf_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
                  input_bindings={"A": BufferBinding("H_final", 0)}, output_bindings={"AT": BufferBinding("H_final_T", 1)},
                  dim_bindings={"R": "M", "C": "D"}, stage=0),
         MegaNode("b_lm_dh", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
                  input_bindings={"X": BufferBinding("dLogits", 0), "W": BufferBinding("W_lm_T", 1)},
                  output_bindings={"Y": BufferBinding("dH_final", 1)}, dim_bindings={"M": "M", "K": "V", "N": "D"}, stage=1),
         MegaNode("b_lm_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
                  input_bindings={"X": BufferBinding("dLogits_T", 1), "W": BufferBinding("H_final_T", 1)},
                  output_bindings={"Y": BufferBinding("dW_lm", 1)}, dim_bindings={"M": "V", "K": "M", "N": "D"}, stage=1),
         MegaNode("b_fn_dx", f"trn_rmsnorm_bwd_dx_{dtype}", _rmsnorm_bwd_dx_bean(dtype), grid_dims=("auto", "auto", "auto"),
                  input_bindings={"X": BufferBinding("H_final_in", 0), "W": BufferBinding("W_final", 0), "dY": BufferBinding("dH_final", 1), "Rstd": BufferBinding("Rstd_final", 0)},
-                 output_bindings={"dH": BufferBinding("dH_top", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=2),
+                 output_bindings={"dH": BufferBinding("dH", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=2),
         MegaNode("b_fn_dw", f"trn_rmsnorm_bwd_dw_{dtype}", _rmsnorm_bwd_dw_bean(dtype), grid_dims=("auto", "auto", "auto"),
                  input_bindings={"X": BufferBinding("H_final_in", 0), "dY": BufferBinding("dH_final", 1), "Rstd": BufferBinding("Rstd_final", 0)},
                  output_bindings={"dW": BufferBinding("dW_final", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=2),
     ]
-    edges: List[Any] = [
+
+    loop_nodes = [
+        MegaNode("b_wdn_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("W_down", 0)}, output_bindings={"AT": BufferBinding("b_wdnT", 1)}, dim_bindings={"R": "D", "C": "I"}, stage=3, layer_scoped=True),
+        MegaNode("b_dh_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("dH", 1)}, output_bindings={"AT": BufferBinding("b_dhT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=3, layer_scoped=True),
+        MegaNode("b_ssw_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("S_sw", 0)}, output_bindings={"AT": BufferBinding("b_sswT", 1)}, dim_bindings={"R": "M", "C": "I"}, stage=3, layer_scoped=True),
+        MegaNode("b_dn_dx", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("dH", 1), "W": BufferBinding("b_wdnT", 1)}, output_bindings={"Y": BufferBinding("b_dSw", 1)}, dim_bindings={"M": "M", "K": "D", "N": "I"}, stage=4, layer_scoped=True),
+        MegaNode("b_dn_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("b_dhT", 1), "W": BufferBinding("b_sswT", 1)}, output_bindings={"Y": BufferBinding("dW_down", 1)}, dim_bindings={"M": "D", "K": "M", "N": "I"}, stage=4, layer_scoped=True),
+        MegaNode("b_sw", f"trn_swiglu_bwd_{dtype}", _swiglu_bwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"G": BufferBinding("S_gate", 0), "U": BufferBinding("S_up", 0), "dY": BufferBinding("b_dSw", 1)},
+                 output_bindings={"dG": BufferBinding("b_dG", 1), "dU": BufferBinding("b_dU", 1)}, dim_bindings={"M": "M", "I": "I"}, stage=5, layer_scoped=True),
+        MegaNode("b_dg_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("b_dG", 1)}, output_bindings={"AT": BufferBinding("b_dGT", 1)}, dim_bindings={"R": "M", "C": "I"}, stage=6, layer_scoped=True),
+        MegaNode("b_du_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("b_dU", 1)}, output_bindings={"AT": BufferBinding("b_dUT", 1)}, dim_bindings={"R": "M", "C": "I"}, stage=6, layer_scoped=True),
+        MegaNode("b_xn2_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("S_xn2", 0)}, output_bindings={"AT": BufferBinding("b_xn2T", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=6, layer_scoped=True),
+        MegaNode("b_wg_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("W_gate", 0)}, output_bindings={"AT": BufferBinding("b_wgT", 1)}, dim_bindings={"R": "I", "C": "D"}, stage=6, layer_scoped=True),
+        MegaNode("b_wu_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("W_up", 0)}, output_bindings={"AT": BufferBinding("b_wuT", 1)}, dim_bindings={"R": "I", "C": "D"}, stage=6, layer_scoped=True),
+        MegaNode("b_g_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("b_dGT", 1), "W": BufferBinding("b_xn2T", 1)}, output_bindings={"Y": BufferBinding("dW_gate", 1)}, dim_bindings={"M": "I", "K": "M", "N": "D"}, stage=7, layer_scoped=True),
+        MegaNode("b_u_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("b_dUT", 1), "W": BufferBinding("b_xn2T", 1)}, output_bindings={"Y": BufferBinding("dW_up", 1)}, dim_bindings={"M": "I", "K": "M", "N": "D"}, stage=7, layer_scoped=True),
+        MegaNode("b_gu_dx", f"trn_linear_add2_dx_{dtype}", _linear_add2_dx_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_1stg_ov),
+                 input_bindings={"dA": BufferBinding("b_dG", 1), "WaT": BufferBinding("b_wgT", 1), "dB": BufferBinding("b_dU", 1), "WbT": BufferBinding("b_wuT", 1)},
+                 output_bindings={"dX": BufferBinding("b_dXn2", 1)}, dim_bindings={"M": "M", "N": "I", "K": "D"}, stage=7, layer_scoped=True),
+        MegaNode("b_n2_dx", f"trn_rmsnorm_bwd_dx_res_{dtype}", _rmsnorm_bwd_dx_res_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 input_bindings={"X": BufferBinding("S_h2", 0), "W": BufferBinding("W_norm2", 0), "dY": BufferBinding("b_dXn2", 1), "dRes": BufferBinding("dH", 1), "Rstd": BufferBinding("S_rstd2", 0)},
+                 output_bindings={"dH": BufferBinding("b_dHm", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=8, layer_scoped=True),
+        MegaNode("b_n2_dw", f"trn_rmsnorm_bwd_dw_{dtype}", _rmsnorm_bwd_dw_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 input_bindings={"X": BufferBinding("S_h2", 0), "dY": BufferBinding("b_dXn2", 1), "Rstd": BufferBinding("S_rstd2", 0)},
+                 output_bindings={"dW": BufferBinding("dW_norm2", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=8, layer_scoped=True),
+        MegaNode("b_wo_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("W_o", 0)}, output_bindings={"AT": BufferBinding("b_woT", 1)}, dim_bindings={"R": "D", "C": "D"}, stage=9, layer_scoped=True),
+        MegaNode("b_dhm_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("b_dHm", 1)}, output_bindings={"AT": BufferBinding("b_dHmT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=9, layer_scoped=True),
+        MegaNode("b_so_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("S_o", 0)}, output_bindings={"AT": BufferBinding("b_soT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=9, layer_scoped=True),
+        MegaNode("b_o_dx", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("b_dHm", 1), "W": BufferBinding("b_woT", 1)}, output_bindings={"Y": BufferBinding("b_dAF", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"}, stage=10, layer_scoped=True),
+        MegaNode("b_o_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("b_dHmT", 1), "W": BufferBinding("b_soT", 1)}, output_bindings={"Y": BufferBinding("dW_o", 1)}, dim_bindings={"M": "D", "K": "M", "N": "D"}, stage=10, layer_scoped=True),
+        MegaNode("b_a_pre", f"trn_attn_bwd_pre_{dtype}", _attn_bwd_pre_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 input_bindings={"O": BufferBinding("S_o", 0), "dO": BufferBinding("b_dAF", 1)}, output_bindings={"Delta": BufferBinding("b_Del", 1)}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=11, layer_scoped=True),
+        MegaNode("b_a_dq", f"trn_attn_bwd_dq_{dtype}", _attn_bwd_dq_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(attn_bwd_ov),
+                 input_bindings={"Q": BufferBinding("S_q", 0), "K": BufferBinding("S_k", 0), "V": BufferBinding("S_v", 0), "dO": BufferBinding("b_dAF", 1), "LSE": BufferBinding("S_lse", 0), "Delta": BufferBinding("b_Del", 1)},
+                 output_bindings={"dQ": BufferBinding("b_dQF", 1)}, scalar_bindings={"inv_sqrt_hd": "1.0f / sqrtf((float)HD)"}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=12, layer_scoped=True),
+        MegaNode("b_a_dkv", f"trn_attn_bwd_dkv_{dtype}", _attn_bwd_dkv_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(attn_bwd_ov),
+                 input_bindings={"Q": BufferBinding("S_q", 0), "K": BufferBinding("S_k", 0), "V": BufferBinding("S_v", 0), "dO": BufferBinding("b_dAF", 1), "LSE": BufferBinding("S_lse", 0), "Delta": BufferBinding("b_Del", 1)},
+                 output_bindings={"dK": BufferBinding("b_dKF", 1), "dV": BufferBinding("b_dVF", 1)}, scalar_bindings={"inv_sqrt_hd": "1.0f / sqrtf((float)HD)"}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=12, layer_scoped=True),
+        MegaNode("b_dq_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("b_dQF", 1)}, output_bindings={"AT": BufferBinding("b_dQT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=13, layer_scoped=True),
+        MegaNode("b_dk_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("b_dKF", 1)}, output_bindings={"AT": BufferBinding("b_dKT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=13, layer_scoped=True),
+        MegaNode("b_dv_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("b_dVF", 1)}, output_bindings={"AT": BufferBinding("b_dVT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=13, layer_scoped=True),
+        MegaNode("b_xn1_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("S_xn1", 0)}, output_bindings={"AT": BufferBinding("b_xn1T", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=13, layer_scoped=True),
+        MegaNode("b_wq_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("W_q", 0)}, output_bindings={"AT": BufferBinding("b_wqT", 1)}, dim_bindings={"R": "D", "C": "D"}, stage=13, layer_scoped=True),
+        MegaNode("b_wk_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("W_k", 0)}, output_bindings={"AT": BufferBinding("b_wkT", 1)}, dim_bindings={"R": "D", "C": "D"}, stage=13, layer_scoped=True),
+        MegaNode("b_wv_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(e2d_ov),
+                 input_bindings={"A": BufferBinding("W_v", 0)}, output_bindings={"AT": BufferBinding("b_wvT", 1)}, dim_bindings={"R": "D", "C": "D"}, stage=13, layer_scoped=True),
+        MegaNode("b_q_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("b_dQT", 1), "W": BufferBinding("b_xn1T", 1)}, output_bindings={"Y": BufferBinding("dW_q", 1)}, dim_bindings={"M": "D", "K": "M", "N": "D"}, stage=14, layer_scoped=True),
+        MegaNode("b_k_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("b_dKT", 1), "W": BufferBinding("b_xn1T", 1)}, output_bindings={"Y": BufferBinding("dW_k", 1)}, dim_bindings={"M": "D", "K": "M", "N": "D"}, stage=14, layer_scoped=True),
+        MegaNode("b_v_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_ov),
+                 input_bindings={"X": BufferBinding("b_dVT", 1), "W": BufferBinding("b_xn1T", 1)}, output_bindings={"Y": BufferBinding("dW_v", 1)}, dim_bindings={"M": "D", "K": "M", "N": "D"}, stage=14, layer_scoped=True),
+        MegaNode("b_qkv_dx", f"trn_linear_add3_dx_{dtype}", _linear_add3_dx_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 sched_overrides=dict(gemm_1stg_ov),
+                 input_bindings={"dQ": BufferBinding("b_dQF", 1), "WqT": BufferBinding("b_wqT", 1), "dK": BufferBinding("b_dKF", 1), "WkT": BufferBinding("b_wkT", 1), "dV": BufferBinding("b_dVF", 1), "WvT": BufferBinding("b_wvT", 1)},
+                 output_bindings={"dX": BufferBinding("b_dXn1", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=14, layer_scoped=True),
+        MegaNode("b_n1_dx", f"trn_rmsnorm_bwd_dx_res_{dtype}", _rmsnorm_bwd_dx_res_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 input_bindings={"X": BufferBinding("S_h1", 0), "W": BufferBinding("W_norm1", 0), "dY": BufferBinding("b_dXn1", 1), "dRes": BufferBinding("b_dHm", 1), "Rstd": BufferBinding("S_rstd1", 0)},
+                 output_bindings={"dH": BufferBinding("dH", 2)}, dim_bindings={"M": "M", "D": "D"}, stage=15, layer_scoped=True),
+        MegaNode("b_n1_dw", f"trn_rmsnorm_bwd_dw_{dtype}", _rmsnorm_bwd_dw_bean(dtype), grid_dims=("auto", "auto", "auto"),
+                 input_bindings={"X": BufferBinding("S_h1", 0), "dY": BufferBinding("b_dXn1", 1), "Rstd": BufferBinding("S_rstd1", 0)},
+                 output_bindings={"dW": BufferBinding("dW_norm1", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=15, layer_scoped=True),
+    ]
+
+    edges = [
+        # Pre-loop edges
         MegaEdge("eb_wlm_dh", "b_wlm_t", "b_lm_dh", "tile_dep", "W_lm_T", 1),
         MegaEdge("eb_dl_dw", "b_dl_t", "b_lm_dw", "tile_dep", "dLogits_T", 1),
         MegaEdge("eb_hf_dw", "b_hf_t", "b_lm_dw", "tile_dep", "H_final_T", 1),
         MegaEdge("eb_dh_fnx", "b_lm_dh", "b_fn_dx", "tile_dep", "dH_final", 1),
         MegaEdge("eb_dh_fnw", "b_lm_dh", "b_fn_dw", "tile_dep", "dH_final", 1),
+        # Pre-loop -> loop edges (`wait_mult_kind="one"`)
+        MegaEdge("eb_dh_t", "b_fn_dx", "b_dh_t", "tile_dep", "dH", 1),
+        MegaEdge("eb_dh_dnx", "b_fn_dx", "b_dn_dx", "tile_dep", "dH", 1),
+        MegaEdge("eb_dh_n2x", "b_fn_dx", "b_n2_dx", "tile_dep", "dH", 1),
+        # Intra-loop edges
+        MegaEdge("eb_wdn_dx", "b_wdn_t", "b_dn_dx", "tile_dep", "b_wdnT", 1),
+        MegaEdge("eb_dht_dw", "b_dh_t", "b_dn_dw", "tile_dep", "b_dhT", 1),
+        MegaEdge("eb_ssw_dw", "b_ssw_t", "b_dn_dw", "tile_dep", "b_sswT", 1),
+        MegaEdge("eb_dn_sw", "b_dn_dx", "b_sw", "tile_dep", "b_dSw", 1),
+        MegaEdge("eb_sw_dgt", "b_sw", "b_dg_t", "tile_dep", "b_dG", 1),
+        MegaEdge("eb_sw_dut", "b_sw", "b_du_t", "tile_dep", "b_dU", 1),
+        MegaEdge("eb_sw_gug", "b_sw", "b_gu_dx", "tile_dep", "b_dG", 1),
+        MegaEdge("eb_sw_guu", "b_sw", "b_gu_dx", "tile_dep", "b_dU", 1),
+        MegaEdge("eb_dgt_gdw", "b_dg_t", "b_g_dw", "tile_dep", "b_dGT", 1),
+        MegaEdge("eb_xn2_gdw", "b_xn2_t", "b_g_dw", "tile_dep", "b_xn2T", 1),
+        MegaEdge("eb_dut_udw", "b_du_t", "b_u_dw", "tile_dep", "b_dUT", 1),
+        MegaEdge("eb_xn2_udw", "b_xn2_t", "b_u_dw", "tile_dep", "b_xn2T", 1),
+        MegaEdge("eb_wgt_dx", "b_wg_t", "b_gu_dx", "tile_dep", "b_wgT", 1),
+        MegaEdge("eb_wut_dx", "b_wu_t", "b_gu_dx", "tile_dep", "b_wuT", 1),
+        MegaEdge("eb_gu_n2x", "b_gu_dx", "b_n2_dx", "tile_dep", "b_dXn2", 1),
+        MegaEdge("eb_gu_n2w", "b_gu_dx", "b_n2_dw", "tile_dep", "b_dXn2", 1),
+        MegaEdge("eb_n2_dhmt", "b_n2_dx", "b_dhm_t", "tile_dep", "b_dHm", 1),
+        MegaEdge("eb_n2_odx", "b_n2_dx", "b_o_dx", "tile_dep", "b_dHm", 1),
+        MegaEdge("eb_n2_n1x", "b_n2_dx", "b_n1_dx", "tile_dep", "b_dHm", 1),
+        MegaEdge("eb_wo_odx", "b_wo_t", "b_o_dx", "tile_dep", "b_woT", 1),
+        MegaEdge("eb_dhmt_odw", "b_dhm_t", "b_o_dw", "tile_dep", "b_dHmT", 1),
+        MegaEdge("eb_sot_odw", "b_so_t", "b_o_dw", "tile_dep", "b_soT", 1),
+        MegaEdge("eb_odx_pre", "b_o_dx", "b_a_pre", "tile_dep", "b_dAF", 1),
+        MegaEdge("eb_odx_dq", "b_o_dx", "b_a_dq", "tile_dep", "b_dAF", 1),
+        MegaEdge("eb_odx_dkv", "b_o_dx", "b_a_dkv", "tile_dep", "b_dAF", 1),
+        MegaEdge("eb_pre_dq", "b_a_pre", "b_a_dq", "tile_dep", "b_Del", 1),
+        MegaEdge("eb_pre_dkv", "b_a_pre", "b_a_dkv", "tile_dep", "b_Del", 1),
+        MegaEdge("eb_dqf_t", "b_a_dq", "b_dq_t", "tile_dep", "b_dQF", 1),
+        MegaEdge("eb_dkf_t", "b_a_dkv", "b_dk_t", "tile_dep", "b_dKF", 1),
+        MegaEdge("eb_dvf_t", "b_a_dkv", "b_dv_t", "tile_dep", "b_dVF", 1),
+        MegaEdge("eb_dqf_dx", "b_a_dq", "b_qkv_dx", "tile_dep", "b_dQF", 1),
+        MegaEdge("eb_dkf_dx", "b_a_dkv", "b_qkv_dx", "tile_dep", "b_dKF", 1),
+        MegaEdge("eb_dvf_dx", "b_a_dkv", "b_qkv_dx", "tile_dep", "b_dVF", 1),
+        MegaEdge("eb_dqt_dw", "b_dq_t", "b_q_dw", "tile_dep", "b_dQT", 1),
+        MegaEdge("eb_dkt_dw", "b_dk_t", "b_k_dw", "tile_dep", "b_dKT", 1),
+        MegaEdge("eb_dvt_dw", "b_dv_t", "b_v_dw", "tile_dep", "b_dVT", 1),
+        MegaEdge("eb_xn1_qdw", "b_xn1_t", "b_q_dw", "tile_dep", "b_xn1T", 1),
+        MegaEdge("eb_xn1_kdw", "b_xn1_t", "b_k_dw", "tile_dep", "b_xn1T", 1),
+        MegaEdge("eb_xn1_vdw", "b_xn1_t", "b_v_dw", "tile_dep", "b_xn1T", 1),
+        MegaEdge("eb_wqt_dx", "b_wq_t", "b_qkv_dx", "tile_dep", "b_wqT", 1),
+        MegaEdge("eb_wkt_dx", "b_wk_t", "b_qkv_dx", "tile_dep", "b_wkT", 1),
+        MegaEdge("eb_wvt_dx", "b_wv_t", "b_qkv_dx", "tile_dep", "b_wvT", 1),
+        MegaEdge("eb_qkv_n1x", "b_qkv_dx", "b_n1_dx", "tile_dep", "b_dXn1", 1),
+        MegaEdge("eb_qkv_n1w", "b_qkv_dx", "b_n1_dw", "tile_dep", "b_dXn1", 1),
+        # Explicit P2-12 WAR edge: ensure `b_dh_t` finishes reading `dH(v1)` before `b_n1_dx` writes `dH(v2)`!
+        MegaEdge("eb_war_dh", "b_dh_t", "b_n1_dx", "tile_dep", "dH", 1, dep_kind="war"),
     ]
 
-    cur_dh_buf = "dH_top"
-    cur_dh_src = "b_fn_dx"
-
-    for step_idx, l in enumerate(reversed(range(num_layers))):
-        sb = 3 + step_idx * 15
-        out_dh_buf = "dH_in" if l == 0 else f"dH_b{l}"
-        if l != 0:
-            buffers.append(MegaBuffer(out_dh_buf, dtype, ("M", "D"), kind="scratch", owner="megakernel"))
-
-        # Caller-owned weights, saved activations, and gradient targets (written straight into MK3 flat_g!)
-        for wname, shp in (
-            (f"W{l}_norm1", ("D",)), (f"W{l}_q", ("D", "D")), (f"W{l}_k", ("D", "D")),
-            (f"W{l}_v", ("D", "D")), (f"W{l}_o", ("D", "D")), (f"W{l}_norm2", ("D",)),
-            (f"W{l}_gate", ("I", "D")), (f"W{l}_up", ("I", "D")), (f"W{l}_down", ("D", "I")),
-        ):
-            buffers.append(MegaBuffer(wname, dtype, shp, kind="weight", owner="caller"))
-            buffers.append(MegaBuffer("d" + wname, dtype, shp, kind="output", owner="caller"))
-        for sname, sdt, shp in (
-            (f"S{l}_h1", dtype, ("M", "D")), (f"S{l}_rstd1", "f32", ("M",)), (f"S{l}_xn1", dtype, ("M", "D")),
-            (f"S{l}_q", dtype, ("B", "NH", "T", "HD")), (f"S{l}_k", dtype, ("B", "NH", "T", "HD")),
-            (f"S{l}_v", dtype, ("B", "NH", "T", "HD")), (f"S{l}_o", dtype, ("B", "NH", "T", "HD")),
-            (f"S{l}_lse", "f32", ("B", "NH", "T")), (f"S{l}_h2", dtype, ("M", "D")),
-            (f"S{l}_rstd2", "f32", ("M",)), (f"S{l}_xn2", dtype, ("M", "D")),
-            (f"S{l}_gate", dtype, ("M", "I")), (f"S{l}_up", dtype, ("M", "I")), (f"S{l}_sw", dtype, ("M", "I")),
-        ):
-            buffers.append(MegaBuffer(sname, sdt, shp, kind="input", owner="caller"))
-
-        # Layer-local scratch buffers (automatically lifetime-aliased into shared arena!)
-        for scname, sdt, shp in (
-            (f"b{l}_wdnT", dtype, ("I", "D")), (f"b{l}_dhT", dtype, ("D", "M")), (f"b{l}_sswT", dtype, ("I", "M")),
-            (f"b{l}_dSw", dtype, ("M", "I")), (f"b{l}_dG", dtype, ("M", "I")), (f"b{l}_dU", dtype, ("M", "I")),
-            (f"b{l}_dGT", dtype, ("I", "M")), (f"b{l}_dUT", dtype, ("I", "M")), (f"b{l}_xn2T", dtype, ("D", "M")),
-            (f"b{l}_wgT", dtype, ("D", "I")), (f"b{l}_wuT", dtype, ("D", "I")), (f"b{l}_dXn2", dtype, ("M", "D")),
-            (f"b{l}_dHm", dtype, ("M", "D")), (f"b{l}_woT", dtype, ("D", "D")), (f"b{l}_dHmT", dtype, ("D", "M")),
-            (f"b{l}_soF", dtype, ("M", "D")), (f"b{l}_soFT", dtype, ("D", "M")), (f"b{l}_dAF", dtype, ("M", "D")),
-            (f"b{l}_dO4", dtype, ("B", "NH", "T", "HD")), (f"b{l}_Del", "f32", ("B", "NH", "T")),
-            (f"b{l}_dQ4", dtype, ("B", "NH", "T", "HD")), (f"b{l}_dK4", dtype, ("B", "NH", "T", "HD")),
-            (f"b{l}_dV4", dtype, ("B", "NH", "T", "HD")), (f"b{l}_dQF", dtype, ("M", "D")),
-            (f"b{l}_dKF", dtype, ("M", "D")), (f"b{l}_dVF", dtype, ("M", "D")),
-            (f"b{l}_dQT", dtype, ("D", "M")), (f"b{l}_dKT", dtype, ("D", "M")), (f"b{l}_dVT", dtype, ("D", "M")),
-            (f"b{l}_xn1T", dtype, ("D", "M")), (f"b{l}_wqT", dtype, ("D", "D")), (f"b{l}_wkT", dtype, ("D", "D")),
-            (f"b{l}_wvT", dtype, ("D", "D")), (f"b{l}_dXn1", dtype, ("M", "D")),
-        ):
-            buffers.append(MegaBuffer(scname, sdt, shp, kind="scratch", owner="megakernel"))
-
-        nodes.extend([
-            MegaNode(f"b{l}_wdn_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"W{l}_down", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_wdnT", 1)}, dim_bindings={"R": "D", "C": "I"}, stage=sb),
-            MegaNode(f"b{l}_dh_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(cur_dh_buf, 1)}, output_bindings={"AT": BufferBinding(f"b{l}_dhT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=sb),
-            MegaNode(f"b{l}_ssw_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"S{l}_sw", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_sswT", 1)}, dim_bindings={"R": "M", "C": "I"}, stage=sb),
-            MegaNode(f"b{l}_dn_dx", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(cur_dh_buf, 1), "W": BufferBinding(f"b{l}_wdnT", 1)}, output_bindings={"Y": BufferBinding(f"b{l}_dSw", 1)}, dim_bindings={"M": "M", "K": "D", "N": "I"}, stage=sb + 1),
-            MegaNode(f"b{l}_dn_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dhT", 1), "W": BufferBinding(f"b{l}_sswT", 1)}, output_bindings={"Y": BufferBinding(f"dW{l}_down", 1)}, dim_bindings={"M": "D", "K": "M", "N": "I"}, stage=sb + 1),
-            MegaNode(f"b{l}_sw", f"trn_swiglu_bwd_{dtype}", _swiglu_bwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"G": BufferBinding(f"S{l}_gate", 0), "U": BufferBinding(f"S{l}_up", 0), "dY": BufferBinding(f"b{l}_dSw", 1)},
-                     output_bindings={"dG": BufferBinding(f"b{l}_dG", 1), "dU": BufferBinding(f"b{l}_dU", 1)}, dim_bindings={"M": "M", "I": "I"}, stage=sb + 2),
-            MegaNode(f"b{l}_dg_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"b{l}_dG", 1)}, output_bindings={"AT": BufferBinding(f"b{l}_dGT", 1)}, dim_bindings={"R": "M", "C": "I"}, stage=sb + 3),
-            MegaNode(f"b{l}_du_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"b{l}_dU", 1)}, output_bindings={"AT": BufferBinding(f"b{l}_dUT", 1)}, dim_bindings={"R": "M", "C": "I"}, stage=sb + 3),
-            MegaNode(f"b{l}_xn2_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"S{l}_xn2", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_xn2T", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=sb + 3),
-            MegaNode(f"b{l}_wg_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"W{l}_gate", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_wgT", 1)}, dim_bindings={"R": "I", "C": "D"}, stage=sb + 3),
-            MegaNode(f"b{l}_wu_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"W{l}_up", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_wuT", 1)}, dim_bindings={"R": "I", "C": "D"}, stage=sb + 3),
-            MegaNode(f"b{l}_g_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dGT", 1), "W": BufferBinding(f"b{l}_xn2T", 1)}, output_bindings={"Y": BufferBinding(f"dW{l}_gate", 1)}, dim_bindings={"M": "I", "K": "M", "N": "D"}, stage=sb + 4),
-            MegaNode(f"b{l}_u_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dUT", 1), "W": BufferBinding(f"b{l}_xn2T", 1)}, output_bindings={"Y": BufferBinding(f"dW{l}_up", 1)}, dim_bindings={"M": "I", "K": "M", "N": "D"}, stage=sb + 4),
-            MegaNode(f"b{l}_gu_dx", f"trn_linear_add2_dx_{dtype}", _linear_add2_dx_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"dA": BufferBinding(f"b{l}_dG", 1), "WaT": BufferBinding(f"b{l}_wgT", 1), "dB": BufferBinding(f"b{l}_dU", 1), "WbT": BufferBinding(f"b{l}_wuT", 1)},
-                     output_bindings={"dX": BufferBinding(f"b{l}_dXn2", 1)}, dim_bindings={"M": "M", "N": "I", "K": "D"}, stage=sb + 4),
-            MegaNode(f"b{l}_n2_dx", f"trn_rmsnorm_bwd_dx_res_{dtype}", _rmsnorm_bwd_dx_res_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_h2", 0), "W": BufferBinding(f"W{l}_norm2", 0), "dY": BufferBinding(f"b{l}_dXn2", 1), "dRes": BufferBinding(cur_dh_buf, 1), "Rstd": BufferBinding(f"S{l}_rstd2", 0)},
-                     output_bindings={"dH": BufferBinding(f"b{l}_dHm", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=sb + 5),
-            MegaNode(f"b{l}_n2_dw", f"trn_rmsnorm_bwd_dw_{dtype}", _rmsnorm_bwd_dw_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_h2", 0), "dY": BufferBinding(f"b{l}_dXn2", 1), "Rstd": BufferBinding(f"S{l}_rstd2", 0)},
-                     output_bindings={"dW": BufferBinding(f"dW{l}_norm2", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=sb + 5),
-            MegaNode(f"b{l}_wo_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"W{l}_o", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_woT", 1)}, dim_bindings={"R": "D", "C": "D"}, stage=sb + 6),
-            MegaNode(f"b{l}_dhm_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"b{l}_dHm", 1)}, output_bindings={"AT": BufferBinding(f"b{l}_dHmT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=sb + 6),
-            MegaNode(f"b{l}_so_fl", f"trn_bhtd_to_bthd_{dtype}", _bhtd_to_bthd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_o", 0)}, output_bindings={"Y": BufferBinding(f"b{l}_soF", 1)}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=sb + 6),
-            MegaNode(f"b{l}_so_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"b{l}_soF", 1)}, output_bindings={"AT": BufferBinding(f"b{l}_soFT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=sb + 7),
-            MegaNode(f"b{l}_o_dx", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dHm", 1), "W": BufferBinding(f"b{l}_woT", 1)}, output_bindings={"Y": BufferBinding(f"b{l}_dAF", 1)}, dim_bindings={"M": "M", "K": "D", "N": "D"}, stage=sb + 7),
-            MegaNode(f"b{l}_o_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dHmT", 1), "W": BufferBinding(f"b{l}_soFT", 1)}, output_bindings={"Y": BufferBinding(f"dW{l}_o", 1)}, dim_bindings={"M": "D", "K": "M", "N": "D"}, stage=sb + 8),
-            MegaNode(f"b{l}_do_4d", f"trn_bthd_to_bhtd_{dtype}", _bthd_to_bhtd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dAF", 1)}, output_bindings={"Y": BufferBinding(f"b{l}_dO4", 1)}, dim_bindings={"B": "B", "T": "T", "H": "NH", "HD": "HD"}, stage=sb + 8),
-            MegaNode(f"b{l}_a_pre", f"trn_attn_bwd_pre_{dtype}", _attn_bwd_pre_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"O": BufferBinding(f"S{l}_o", 0), "dO": BufferBinding(f"b{l}_dO4", 1)}, output_bindings={"Delta": BufferBinding(f"b{l}_Del", 1)}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=sb + 9),
-            MegaNode(f"b{l}_a_dq", f"trn_attn_bwd_dq_{dtype}", _attn_bwd_dq_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"Q": BufferBinding(f"S{l}_q", 0), "K": BufferBinding(f"S{l}_k", 0), "V": BufferBinding(f"S{l}_v", 0), "dO": BufferBinding(f"b{l}_dO4", 1), "LSE": BufferBinding(f"S{l}_lse", 0), "Delta": BufferBinding(f"b{l}_Del", 1)},
-                     output_bindings={"dQ": BufferBinding(f"b{l}_dQ4", 1)}, scalar_bindings={"inv_sqrt_hd": "1.0f / sqrtf((float)HD)"}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=sb + 10),
-            MegaNode(f"b{l}_a_dk", f"trn_attn_bwd_dk_{dtype}", _attn_bwd_dk_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"Q": BufferBinding(f"S{l}_q", 0), "K": BufferBinding(f"S{l}_k", 0), "V": BufferBinding(f"S{l}_v", 0), "dO": BufferBinding(f"b{l}_dO4", 1), "LSE": BufferBinding(f"S{l}_lse", 0), "Delta": BufferBinding(f"b{l}_Del", 1)},
-                     output_bindings={"dK": BufferBinding(f"b{l}_dK4", 1)}, scalar_bindings={"inv_sqrt_hd": "1.0f / sqrtf((float)HD)"}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=sb + 10),
-            MegaNode(f"b{l}_a_dv", f"trn_attn_bwd_dv_{dtype}", _attn_bwd_dv_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"Q": BufferBinding(f"S{l}_q", 0), "K": BufferBinding(f"S{l}_k", 0), "dO": BufferBinding(f"b{l}_dO4", 1), "LSE": BufferBinding(f"S{l}_lse", 0)},
-                     output_bindings={"dV": BufferBinding(f"b{l}_dV4", 1)}, scalar_bindings={"inv_sqrt_hd": "1.0f / sqrtf((float)HD)"}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=sb + 10),
-            MegaNode(f"b{l}_dq_fl", f"trn_bhtd_to_bthd_{dtype}", _bhtd_to_bthd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dQ4", 1)}, output_bindings={"Y": BufferBinding(f"b{l}_dQF", 1)}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=sb + 11),
-            MegaNode(f"b{l}_dk_fl", f"trn_bhtd_to_bthd_{dtype}", _bhtd_to_bthd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dK4", 1)}, output_bindings={"Y": BufferBinding(f"b{l}_dKF", 1)}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=sb + 11),
-            MegaNode(f"b{l}_dv_fl", f"trn_bhtd_to_bthd_{dtype}", _bhtd_to_bthd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dV4", 1)}, output_bindings={"Y": BufferBinding(f"b{l}_dVF", 1)}, dim_bindings={"B": "B", "H": "NH", "T": "T", "HD": "HD"}, stage=sb + 11),
-            MegaNode(f"b{l}_dq_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"b{l}_dQF", 1)}, output_bindings={"AT": BufferBinding(f"b{l}_dQT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=sb + 12),
-            MegaNode(f"b{l}_dk_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"b{l}_dKF", 1)}, output_bindings={"AT": BufferBinding(f"b{l}_dKT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=sb + 12),
-            MegaNode(f"b{l}_dv_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"b{l}_dVF", 1)}, output_bindings={"AT": BufferBinding(f"b{l}_dVT", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=sb + 12),
-            MegaNode(f"b{l}_xn1_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"S{l}_xn1", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_xn1T", 1)}, dim_bindings={"R": "M", "C": "D"}, stage=sb + 12),
-            MegaNode(f"b{l}_wq_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"W{l}_q", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_wqT", 1)}, dim_bindings={"R": "D", "C": "D"}, stage=sb + 12),
-            MegaNode(f"b{l}_wk_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"W{l}_k", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_wkT", 1)}, dim_bindings={"R": "D", "C": "D"}, stage=sb + 12),
-            MegaNode(f"b{l}_wv_t", f"trn_transpose2d_{dtype}", _transpose2d_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"A": BufferBinding(f"W{l}_v", 0)}, output_bindings={"AT": BufferBinding(f"b{l}_wvT", 1)}, dim_bindings={"R": "D", "C": "D"}, stage=sb + 12),
-            MegaNode(f"b{l}_q_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dQT", 1), "W": BufferBinding(f"b{l}_xn1T", 1)}, output_bindings={"Y": BufferBinding(f"dW{l}_q", 1)}, dim_bindings={"M": "D", "K": "M", "N": "D"}, stage=sb + 13),
-            MegaNode(f"b{l}_k_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dKT", 1), "W": BufferBinding(f"b{l}_xn1T", 1)}, output_bindings={"Y": BufferBinding(f"dW{l}_k", 1)}, dim_bindings={"M": "D", "K": "M", "N": "D"}, stage=sb + 13),
-            MegaNode(f"b{l}_v_dw", f"trn_linear_fwd_{dtype}", _linear_fwd_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"b{l}_dVT", 1), "W": BufferBinding(f"b{l}_xn1T", 1)}, output_bindings={"Y": BufferBinding(f"dW{l}_v", 1)}, dim_bindings={"M": "D", "K": "M", "N": "D"}, stage=sb + 13),
-            MegaNode(f"b{l}_qkv_dx", f"trn_linear_add3_dx_{dtype}", _linear_add3_dx_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"dQ": BufferBinding(f"b{l}_dQF", 1), "WqT": BufferBinding(f"b{l}_wqT", 1), "dK": BufferBinding(f"b{l}_dKF", 1), "WkT": BufferBinding(f"b{l}_wkT", 1), "dV": BufferBinding(f"b{l}_dVF", 1), "WvT": BufferBinding(f"b{l}_wvT", 1)},
-                     output_bindings={"dX": BufferBinding(f"b{l}_dXn1", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=sb + 13),
-            MegaNode(f"b{l}_n1_dx", f"trn_rmsnorm_bwd_dx_res_{dtype}", _rmsnorm_bwd_dx_res_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_h1", 0), "W": BufferBinding(f"W{l}_norm1", 0), "dY": BufferBinding(f"b{l}_dXn1", 1), "dRes": BufferBinding(f"b{l}_dHm", 1), "Rstd": BufferBinding(f"S{l}_rstd1", 0)},
-                     output_bindings={"dH": BufferBinding(out_dh_buf, 1)}, dim_bindings={"M": "M", "D": "D"}, stage=sb + 14),
-            MegaNode(f"b{l}_n1_dw", f"trn_rmsnorm_bwd_dw_{dtype}", _rmsnorm_bwd_dw_bean(dtype), grid_dims=("auto", "auto", "auto"),
-                     input_bindings={"X": BufferBinding(f"S{l}_h1", 0), "dY": BufferBinding(f"b{l}_dXn1", 1), "Rstd": BufferBinding(f"S{l}_rstd1", 0)},
-                     output_bindings={"dW": BufferBinding(f"dW{l}_norm1", 1)}, dim_bindings={"M": "M", "D": "D"}, stage=sb + 14),
-        ])
-
-        edges.extend([
-            MegaEdge(f"eb{l}_dh_t", cur_dh_src, f"b{l}_dh_t", "tile_dep", cur_dh_buf, 1),
-            MegaEdge(f"eb{l}_dh_dnx", cur_dh_src, f"b{l}_dn_dx", "tile_dep", cur_dh_buf, 1),
-            MegaEdge(f"eb{l}_dh_n2x", cur_dh_src, f"b{l}_n2_dx", "tile_dep", cur_dh_buf, 1),
-            MegaEdge(f"eb{l}_wdn_dx", f"b{l}_wdn_t", f"b{l}_dn_dx", "tile_dep", f"b{l}_wdnT", 1),
-            MegaEdge(f"eb{l}_dht_dw", f"b{l}_dh_t", f"b{l}_dn_dw", "tile_dep", f"b{l}_dhT", 1),
-            MegaEdge(f"eb{l}_ssw_dw", f"b{l}_ssw_t", f"b{l}_dn_dw", "tile_dep", f"b{l}_sswT", 1),
-            MegaEdge(f"eb{l}_dn_sw", f"b{l}_dn_dx", f"b{l}_sw", "tile_dep", f"b{l}_dSw", 1),
-            MegaEdge(f"eb{l}_sw_dgt", f"b{l}_sw", f"b{l}_dg_t", "tile_dep", f"b{l}_dG", 1),
-            MegaEdge(f"eb{l}_sw_dut", f"b{l}_sw", f"b{l}_du_t", "tile_dep", f"b{l}_dU", 1),
-            MegaEdge(f"eb{l}_sw_gug", f"b{l}_sw", f"b{l}_gu_dx", "tile_dep", f"b{l}_dG", 1),
-            MegaEdge(f"eb{l}_sw_guu", f"b{l}_sw", f"b{l}_gu_dx", "tile_dep", f"b{l}_dU", 1),
-            MegaEdge(f"eb{l}_dgt_gdw", f"b{l}_dg_t", f"b{l}_g_dw", "tile_dep", f"b{l}_dGT", 1),
-            MegaEdge(f"eb{l}_xn2_gdw", f"b{l}_xn2_t", f"b{l}_g_dw", "tile_dep", f"b{l}_xn2T", 1),
-            MegaEdge(f"eb{l}_dut_udw", f"b{l}_du_t", f"b{l}_u_dw", "tile_dep", f"b{l}_dUT", 1),
-            MegaEdge(f"eb{l}_xn2_udw", f"b{l}_xn2_t", f"b{l}_u_dw", "tile_dep", f"b{l}_xn2T", 1),
-            MegaEdge(f"eb{l}_wgt_dx", f"b{l}_wg_t", f"b{l}_gu_dx", "tile_dep", f"b{l}_wgT", 1),
-            MegaEdge(f"eb{l}_wut_dx", f"b{l}_wu_t", f"b{l}_gu_dx", "tile_dep", f"b{l}_wuT", 1),
-            MegaEdge(f"eb{l}_gu_n2x", f"b{l}_gu_dx", f"b{l}_n2_dx", "tile_dep", f"b{l}_dXn2", 1),
-            MegaEdge(f"eb{l}_gu_n2w", f"b{l}_gu_dx", f"b{l}_n2_dw", "tile_dep", f"b{l}_dXn2", 1),
-            MegaEdge(f"eb{l}_n2_dhmt", f"b{l}_n2_dx", f"b{l}_dhm_t", "tile_dep", f"b{l}_dHm", 1),
-            MegaEdge(f"eb{l}_n2_odx", f"b{l}_n2_dx", f"b{l}_o_dx", "tile_dep", f"b{l}_dHm", 1),
-            MegaEdge(f"eb{l}_n2_n1x", f"b{l}_n2_dx", f"b{l}_n1_dx", "tile_dep", f"b{l}_dHm", 1),
-            MegaEdge(f"eb{l}_wo_odx", f"b{l}_wo_t", f"b{l}_o_dx", "tile_dep", f"b{l}_woT", 1),
-            MegaEdge(f"eb{l}_sofl_t", f"b{l}_so_fl", f"b{l}_so_t", "tile_dep", f"b{l}_soF", 1),
-            MegaEdge(f"eb{l}_dhmt_odw", f"b{l}_dhm_t", f"b{l}_o_dw", "tile_dep", f"b{l}_dHmT", 1),
-            MegaEdge(f"eb{l}_sot_odw", f"b{l}_so_t", f"b{l}_o_dw", "tile_dep", f"b{l}_soFT", 1),
-            MegaEdge(f"eb{l}_odx_4d", f"b{l}_o_dx", f"b{l}_do_4d", "tile_dep", f"b{l}_dAF", 1),
-            MegaEdge(f"eb{l}_do4_pre", f"b{l}_do_4d", f"b{l}_a_pre", "tile_dep", f"b{l}_dO4", 1),
-            MegaEdge(f"eb{l}_pre_dq", f"b{l}_a_pre", f"b{l}_a_dq", "tile_dep", f"b{l}_Del", 1),
-            MegaEdge(f"eb{l}_pre_dk", f"b{l}_a_pre", f"b{l}_a_dk", "tile_dep", f"b{l}_Del", 1),
-            MegaEdge(f"eb{l}_do4_dv", f"b{l}_do_4d", f"b{l}_a_dv", "tile_dep", f"b{l}_dO4", 1),
-            MegaEdge(f"eb{l}_dq_fl", f"b{l}_a_dq", f"b{l}_dq_fl", "tile_dep", f"b{l}_dQ4", 1),
-            MegaEdge(f"eb{l}_dk_fl", f"b{l}_a_dk", f"b{l}_dk_fl", "tile_dep", f"b{l}_dK4", 1),
-            MegaEdge(f"eb{l}_dv_fl", f"b{l}_a_dv", f"b{l}_dv_fl", "tile_dep", f"b{l}_dV4", 1),
-            MegaEdge(f"eb{l}_dqf_t", f"b{l}_dq_fl", f"b{l}_dq_t", "tile_dep", f"b{l}_dQF", 1),
-            MegaEdge(f"eb{l}_dkf_t", f"b{l}_dk_fl", f"b{l}_dk_t", "tile_dep", f"b{l}_dKF", 1),
-            MegaEdge(f"eb{l}_dvf_t", f"b{l}_dv_fl", f"b{l}_dv_t", "tile_dep", f"b{l}_dVF", 1),
-            MegaEdge(f"eb{l}_dqf_dx", f"b{l}_dq_fl", f"b{l}_qkv_dx", "tile_dep", f"b{l}_dQF", 1),
-            MegaEdge(f"eb{l}_dkf_dx", f"b{l}_dk_fl", f"b{l}_qkv_dx", "tile_dep", f"b{l}_dKF", 1),
-            MegaEdge(f"eb{l}_dvf_dx", f"b{l}_dv_fl", f"b{l}_qkv_dx", "tile_dep", f"b{l}_dVF", 1),
-            MegaEdge(f"eb{l}_dqt_dw", f"b{l}_dq_t", f"b{l}_q_dw", "tile_dep", f"b{l}_dQT", 1),
-            MegaEdge(f"eb{l}_dkt_dw", f"b{l}_dk_t", f"b{l}_k_dw", "tile_dep", f"b{l}_dKT", 1),
-            MegaEdge(f"eb{l}_dvt_dw", f"b{l}_dv_t", f"b{l}_v_dw", "tile_dep", f"b{l}_dVT", 1),
-            MegaEdge(f"eb{l}_xn1_qdw", f"b{l}_xn1_t", f"b{l}_q_dw", "tile_dep", f"b{l}_xn1T", 1),
-            MegaEdge(f"eb{l}_xn1_kdw", f"b{l}_xn1_t", f"b{l}_k_dw", "tile_dep", f"b{l}_xn1T", 1),
-            MegaEdge(f"eb{l}_xn1_vdw", f"b{l}_xn1_t", f"b{l}_v_dw", "tile_dep", f"b{l}_xn1T", 1),
-            MegaEdge(f"eb{l}_wqt_dx", f"b{l}_wq_t", f"b{l}_qkv_dx", "tile_dep", f"b{l}_wqT", 1),
-            MegaEdge(f"eb{l}_wkt_dx", f"b{l}_wk_t", f"b{l}_qkv_dx", "tile_dep", f"b{l}_wkT", 1),
-            MegaEdge(f"eb{l}_wvt_dx", f"b{l}_wv_t", f"b{l}_qkv_dx", "tile_dep", f"b{l}_wvT", 1),
-            MegaEdge(f"eb{l}_qkv_n1x", f"b{l}_qkv_dx", f"b{l}_n1_dx", "tile_dep", f"b{l}_dXn1", 1),
-            MegaEdge(f"eb{l}_qkv_n1w", f"b{l}_qkv_dx", f"b{l}_n1_dw", "tile_dep", f"b{l}_dXn1", 1),
-        ])
-        cur_dh_buf = out_dh_buf
-        cur_dh_src = f"b{l}_n1_dx"
+    ll = MegaLayerLoop(
+        loop_id="ll_bwd",
+        num_layers_dim="NUM_LAYERS",
+        body_node_ids=tuple(n.node_id for n in loop_nodes),
+        layer_var="layer",
+        layer_weight_buffers=(
+            tuple(f"W_{k}" for k in _LAYER_W_NAMES)
+            + tuple(f"S_{s[0]}" for s in _LAYER_S_SPECS)
+        ),
+        layer_state_buffers=tuple(f"dW_{k}" for k in _LAYER_W_NAMES),
+        carried_in_buffer="dH",
+        carried_out_buffer="dH",
+    )
 
     graph = MegaGraph(
         name=gname,
         buffers=buffers,
-        nodes=nodes,
+        nodes=pre_nodes + loop_nodes,
         edges=edges,
-        dim_args=("B", "T", "M", "NH", "HD", "D", "I", "V"),
-        metadata={"architecture": "llama_mk2_bwd_v04", "dtype": dtype, "num_layers": num_layers},
+        dim_args=("B", "T", "M", "NH", "HD", "D", "I", "V", "NUM_LAYERS"),
+        layer_loops=[ll],
+        metadata={"architecture": "llama_mk2_loop_v04a2", "dtype": dtype, "default_num_layers": num_layers},
     )
     graph.validate()
     return graph
@@ -869,8 +944,9 @@ def _compile_cached_mega_so(
     scheduling_mode: str = "static",
     num_ctas: Optional[int] = None,
     q_vec: Optional[List[int]] = None,
+    use_arena: bool = True,
 ) -> Tuple[Any, Any, Any, Any, int]:
-    """Plan scratch arena, emit, compile (disk-cached), and load a Bean v0.4 megakernel."""
+    """Plan scratch arena (optional), emit, compile (disk-cached), and load a Bean v0.4 megakernel."""
     ensure_bean_on_path()
     from bean_mega_emit import emit_mega_cuda
     from bean_mega_plan import plan_megakernel_memory
@@ -885,9 +961,14 @@ def _compile_cached_mega_so(
             graph, schema, q_vec, dims, arch=hw.arch, sm_count=sm_count, op_knob_names=op_knames
         )
     else:
-        eff_ctas = int(num_ctas or sm_count)
-        plan = plan_megakernel_memory(graph, dims, strategy="best_fit")
-        g_p = plan.apply_to_graph(graph)
+        # 2 persistent CTAs/SM hides DRAM/SMEM latency across GEMM + memory-bound stages (+18% MK1 / +35% MK2!)
+        eff_ctas = int(num_ctas or (sm_count * 2))
+        if use_arena:
+            plan = plan_megakernel_memory(graph, dims, strategy="best_fit")
+            g_p = plan.apply_to_graph(graph)
+        else:
+            plan = None
+            g_p = graph
         env = MegaEnvelope.for_arch(hw.arch, block_threads=block_threads, max_regs=max_regs, max_smem_bytes=49152, zero_spill=True)
         sched_mode = scheduling_mode
 
@@ -920,7 +1001,11 @@ def _compile_cached_mega_so(
 
 
 class ThreeMegaLlamaTrainer:
-    """Complete 3-Megakernel Split Trainer (`MK1 Fwd+Loss -> MK2 Bwd -> MK3 ClipAdamW`: 3 launches/step!)."""
+    """Complete O(1)-Code-Size 3-Megakernel Split Trainer (`MK1 Fwd+Loss -> MK2 Bwd -> MK3 ClipAdamW`).
+
+    Uses native Bean `MegaLayerLoop` for BOTH MK1 and MK2 so `L=2, 16, 32, 80` layers compile
+    in ~5 seconds total and run in exactly 3 persistent CUDA kernel launches per training step!
+    """
 
     def __init__(
         self,
@@ -938,6 +1023,8 @@ class ThreeMegaLlamaTrainer:
         max_grad_norm: float = 1.0,
         q_mk1: Optional[List[int]] = None,
         q_mk2: Optional[List[int]] = None,
+        scheduling_mode: str = "static",
+        num_ctas: Optional[int] = None,
         seed: int = 42,
     ) -> None:
         torch.manual_seed(seed)
@@ -947,7 +1034,10 @@ class ThreeMegaLlamaTrainer:
         self.L = int(num_layers)
         D = int(num_heads * head_dim)
         M = int(batch_size * seq_len)
-        self.dims = dict(B=batch_size, T=seq_len, M=M, NH=num_heads, HD=head_dim, D=D, I=intermediate_size, V=vocab_size)
+        self.dims = dict(
+            B=batch_size, T=seq_len, M=M, NH=num_heads, HD=head_dim,
+            D=D, I=intermediate_size, V=vocab_size, NUM_LAYERS=self.L,
+        )
 
         self.layers = nn.ModuleList([
             nn.ParameterDict({
@@ -967,77 +1057,106 @@ class ThreeMegaLlamaTrainer:
         self.w_lm = nn.Parameter(torch.randn(vocab_size, D, device=self.dev, dtype=self.tdt) * (D ** -0.5))
         self.all_params = list(self.layers.parameters()) + [self.w_final, self.w_lm]
 
-        # MK3: Persistent Global Grad-Norm Clip + Decoupled AdamW (packs flat_p / flat_g!)
+        # MK3: Persistent P2-12 MegaParamTableLoop Global Grad-Norm Clip + Decoupled AdamW (zero flattening!)
         n_tot = sum(p.numel() for p in self.all_params)
         chunk_sz = 32768 if n_tot >= 1_000_000 else 4096
         self.optimizer = MegaClipAdamW(
             self.all_params, lr=lr, weight_decay=weight_decay, max_grad_norm=max_grad_norm, chunk_size=chunk_sz
         )
 
-        # Build & compile MK1 (Fwd+Loss) and MK2 (Backward)
-        self.g_mk1 = build_llama_fwd_loss_megagraph(num_layers=self.L, dtype=dtype)
-        self.g_mk2 = build_llama_bwd_megagraph(num_layers=self.L, dtype=dtype)
+        # Build & compile O(1)-code-size MegaLayerLoop MK1 (Fwd+Loss) and MK2 (Backward)
+        self.g_mk1 = build_llama_fwd_loss_megagraph(num_layers=self.L, dtype=dtype, head_dim=head_dim, seq_len=seq_len)
+        self.g_mk2 = build_llama_bwd_megagraph(num_layers=self.L, dtype=dtype, head_dim=head_dim, seq_len=seq_len)
         self._lib1, self._fn1, self._em1, self._plan1, self._ctas1 = _compile_cached_mega_so(
-            self.g_mk1, self.dims, q_vec=q_mk1
+            self.g_mk1, self.dims, q_vec=q_mk1, scheduling_mode=scheduling_mode, num_ctas=num_ctas, use_arena=True
         )
         self._lib2, self._fn2, self._em2, self._plan2, self._ctas2 = _compile_cached_mega_so(
-            self.g_mk2, self.dims, q_vec=q_mk2
+            self.g_mk2, self.dims, q_vec=q_mk2, scheduling_mode=scheduling_mode, num_ctas=num_ctas, use_arena=False
         )
 
         # Persistent activation & workspace buffers (allocated once!)
+        self.h_work = torch.empty(M, D, device=self.dev, dtype=self.tdt)
         self.loss_row = torch.empty(M, device=self.dev, dtype=torch.float32)
         self.dlogits = torch.empty(M, vocab_size, device=self.dev, dtype=self.tdt)
-        self.h_final_in = torch.empty(M, D, device=self.dev, dtype=self.tdt)
         self.h_final = torch.empty(M, D, device=self.dev, dtype=self.tdt)
         self.rstd_final = torch.empty(M, device=self.dev, dtype=torch.float32)
-        self.dh_in = torch.empty(M, D, device=self.dev, dtype=self.tdt)
-        self.saved: Dict[str, torch.Tensor] = {}
-        for l in range(self.L):
-            self.saved[f"S{l}_h1"] = torch.empty(M, D, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_rstd1"] = torch.empty(M, device=self.dev, dtype=torch.float32)
-            self.saved[f"S{l}_xn1"] = torch.empty(M, D, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_q"] = torch.empty(batch_size, num_heads, seq_len, head_dim, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_k"] = torch.empty(batch_size, num_heads, seq_len, head_dim, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_v"] = torch.empty(batch_size, num_heads, seq_len, head_dim, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_o"] = torch.empty(batch_size, num_heads, seq_len, head_dim, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_lse"] = torch.empty(batch_size, num_heads, seq_len, device=self.dev, dtype=torch.float32)
-            self.saved[f"S{l}_h2"] = torch.empty(M, D, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_rstd2"] = torch.empty(M, device=self.dev, dtype=torch.float32)
-            self.saved[f"S{l}_xn2"] = torch.empty(M, D, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_gate"] = torch.empty(M, intermediate_size, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_up"] = torch.empty(M, intermediate_size, device=self.dev, dtype=self.tdt)
-            self.saved[f"S{l}_sw"] = torch.empty(M, intermediate_size, device=self.dev, dtype=self.tdt)
+        self.dh_work = torch.empty(M, D, device=self.dev, dtype=self.tdt)
 
-        self._arena1 = torch.zeros(max(256, self._plan1.peak_arena_bytes), dtype=torch.uint8, device=self.dev)
-        self._arena2 = torch.zeros(max(256, self._plan2.peak_arena_bytes), dtype=torch.uint8, device=self.dev)
-        self._cnt1 = torch.zeros(max(256, self._em1.num_counters + 16), dtype=torch.int32, device=self.dev)
-        self._cur1 = torch.zeros(2048, dtype=torch.int32, device=self.dev)
-        self._cnt2 = torch.zeros(max(256, self._em2.num_counters + 16), dtype=torch.int32, device=self.dev)
-        self._cur2 = torch.zeros(2048, dtype=torch.int32, device=self.dev)
+        # Per-layer saved activation tensors + device pointer arrays (forward order for MK1, reversed for MK2!)
+        self.saved: Dict[str, List[torch.Tensor]] = {s[0]: [] for s in _LAYER_S_SPECS}
+        _dt_map = {"bf16": torch.bfloat16, "f16": torch.float16, "f32": torch.float32, "i32": torch.int32, "u8": torch.uint8}
+        for _l in range(self.L):
+            for sname, sdt_tag, shp in _LAYER_S_SPECS:
+                td = self.tdt if sdt_tag == "dt" else _dt_map[sdt_tag]
+                tshp = tuple(int(self.dims[d]) for d in shp)
+                self.saved[sname].append(torch.empty(tshp, device=self.dev, dtype=td))
 
-        self._w_ptrs: Dict[str, int] = {}
-        self._dw_ptrs: Dict[str, int] = {}
-        for l in range(self.L):
-            for k in ("norm1", "q", "k", "v", "o", "norm2", "gate", "up", "down"):
-                self._w_ptrs[f"W{l}_{k}"] = self.layers[l][k].data_ptr()
-                self._dw_ptrs[f"dW{l}_{k}"] = self.layers[l][k].grad.data_ptr()
-        self._s_ptrs = {k: v.data_ptr() for k, v in self.saved.items()}
+        self._w_ptrs_fwd: Dict[str, torch.Tensor] = {}
+        self._w_ptrs_rev: Dict[str, torch.Tensor] = {}
+        self._dw_ptrs_rev: Dict[str, torch.Tensor] = {}
+        for k in _LAYER_W_NAMES:
+            fwd_p = [self.layers[l][k].data_ptr() for l in range(self.L)]
+            rev_p = list(reversed(fwd_p))
+            rev_dp = [self.layers[l][k].grad.data_ptr() for l in reversed(range(self.L))]
+            self._w_ptrs_fwd[f"W_{k}"] = torch.tensor(fwd_p, device=self.dev, dtype=torch.int64)
+            self._w_ptrs_rev[f"W_{k}"] = torch.tensor(rev_p, device=self.dev, dtype=torch.int64)
+            self._dw_ptrs_rev[f"dW_{k}"] = torch.tensor(rev_dp, device=self.dev, dtype=torch.int64)
+
+        self._s_ptrs_fwd: Dict[str, torch.Tensor] = {}
+        self._s_ptrs_rev: Dict[str, torch.Tensor] = {}
+        for sname, _, _ in _LAYER_S_SPECS:
+            fwd_sp = [t.data_ptr() for t in self.saved[sname]]
+            self._s_ptrs_fwd[f"S_{sname}"] = torch.tensor(fwd_sp, device=self.dev, dtype=torch.int64)
+            self._s_ptrs_rev[f"S_{sname}"] = torch.tensor(list(reversed(fwd_sp)), device=self.dev, dtype=torch.int64)
+
+        self._arena1 = (
+            torch.zeros(max(256, self._plan1.peak_arena_bytes), dtype=torch.uint8, device=self.dev)
+            if self._plan1 is not None else None
+        )
+        self._arena2 = (
+            torch.zeros(max(256, self._plan2.peak_arena_bytes), dtype=torch.uint8, device=self.dev)
+            if self._plan2 is not None else None
+        )
+        self._scratch1: Dict[str, torch.Tensor] = {}
+        self._scratch2: Dict[str, torch.Tensor] = {}
+        if self._plan1 is None:
+            for buf in self.g_mk1.buffers:
+                if buf.kind == "scratch":
+                    shp = tuple(int(self.dims[d]) if isinstance(d, str) else int(d) for d in buf.shape)
+                    self._scratch1[buf.name] = torch.empty(shp, dtype=_dt_map[buf.dtype], device=self.dev)
+        if self._plan2 is None:
+            for buf in self.g_mk2.buffers:
+                if buf.kind == "scratch":
+                    shp = tuple(int(self.dims[d]) if isinstance(d, str) else int(d) for d in buf.shape)
+                    self._scratch2[buf.name] = torch.empty(shp, dtype=_dt_map[buf.dtype], device=self.dev)
+
+        self._cnt1 = torch.zeros(max(256, self._em1.num_counters + 32), dtype=torch.int32, device=self.dev)
+        self._cur1 = torch.zeros(max(2048, getattr(self._em1, "required_work_cursors", 0) + 256), dtype=torch.int32, device=self.dev)
+        self._cnt2 = torch.zeros(max(256, self._em2.num_counters + 32), dtype=torch.int32, device=self.dev)
+        self._cur2 = torch.zeros(max(2048, getattr(self._em2, "required_work_cursors", 0) + 256), dtype=torch.int32, device=self.dev)
+
+        self._sc1_ptrs = {k: v.data_ptr() for k, v in self._scratch1.items()}
+        self._sc2_ptrs = {k: v.data_ptr() for k, v in self._scratch2.items()}
+        self._w_fwd_ptrs = {k: v.data_ptr() for k, v in self._w_ptrs_fwd.items()}
+        self._w_rev_ptrs = {k: v.data_ptr() for k, v in self._w_ptrs_rev.items()}
+        self._dw_rev_ptrs = {k: v.data_ptr() for k, v in self._dw_ptrs_rev.items()}
+        self._s_fwd_ptrs = {k: v.data_ptr() for k, v in self._s_ptrs_fwd.items()}
+        self._s_rev_ptrs = {k: v.data_ptr() for k, v in self._s_ptrs_rev.items()}
 
     def _build_args(self, h_in: torch.Tensor, targets: torch.Tensor) -> Tuple[List[Any], List[Any]]:
         stream = torch.cuda.current_stream().cuda_stream
         bp1 = {
-            self._plan1.arena_name: self._arena1.data_ptr(),
-            "H_in": h_in.data_ptr(),
+            **({self._plan1.arena_name: self._arena1.data_ptr()} if self._plan1 is not None else self._sc1_ptrs),
+            "H": self.h_work.data_ptr(),
             "Targets": targets.data_ptr(),
             "LossRow": self.loss_row.data_ptr(),
             "dLogits": self.dlogits.data_ptr(),
-            "H_final_in": self.h_final_in.data_ptr(),
             "H_final": self.h_final.data_ptr(),
             "Rstd_final": self.rstd_final.data_ptr(),
             "W_final": self.w_final.data_ptr(),
             "W_lm": self.w_lm.data_ptr(),
-            **self._w_ptrs,
-            **self._s_ptrs,
+            **self._w_fwd_ptrs,
+            **self._s_fwd_ptrs,
         }
         a1 = (
             [bp1[b] for b in self._em1.abi_buffer_order]
@@ -1045,19 +1164,19 @@ class ThreeMegaLlamaTrainer:
             + [self._cnt1.data_ptr(), self._cur1.data_ptr(), 0, 0, self._ctas1, stream]
         )
         bp2 = {
-            self._plan2.arena_name: self._arena2.data_ptr(),
+            **({self._plan2.arena_name: self._arena2.data_ptr()} if self._plan2 is not None else self._sc2_ptrs),
             "dLogits": self.dlogits.data_ptr(),
-            "H_final_in": self.h_final_in.data_ptr(),
+            "H_final_in": self.h_work.data_ptr(),  # after MK1 loop, `h_work` holds final pre-norm hidden state!
             "H_final": self.h_final.data_ptr(),
             "Rstd_final": self.rstd_final.data_ptr(),
             "W_final": self.w_final.data_ptr(),
             "W_lm": self.w_lm.data_ptr(),
             "dW_lm": self.w_lm.grad.data_ptr(),
             "dW_final": self.w_final.grad.data_ptr(),
-            "dH_in": self.dh_in.data_ptr(),
-            **self._w_ptrs,
-            **self._dw_ptrs,
-            **self._s_ptrs,
+            "dH": self.dh_work.data_ptr(),
+            **self._w_rev_ptrs,
+            **self._dw_rev_ptrs,
+            **self._s_rev_ptrs,
         }
         a2 = (
             [bp2[b] for b in self._em2.abi_buffer_order]
@@ -1069,7 +1188,8 @@ class ThreeMegaLlamaTrainer:
     @torch.no_grad()
     def step(self, h_in: torch.Tensor, targets: torch.Tensor, *, return_loss: bool = True) -> Optional[float]:
         """Execute ONE complete training step in 3 persistent CUDA launches (MK1 -> MK2 -> MK3)."""
-        a1, a2 = self._build_args(h_in.contiguous(), targets.contiguous())
+        self.h_work.copy_(h_in.contiguous())
+        a1, a2 = self._build_args(self.h_work, targets.contiguous())
         rc1 = self._fn1(*a1)
         if rc1 != 0:
             raise RuntimeError(f"MK1 (Fwd+Loss) failed with code {rc1}")

@@ -1470,3 +1470,136 @@ def test_default_torch_compile_fallback_and_stacking():
         cm = cubeans.compile(m)
         z = cm(x.bfloat16())
         assert z.shape == (32, 64) and torch.isfinite(z).all()
+
+
+def test_v04_alpha2_ce_fwd_bwd_flce_param_table_and_layer_loop():
+    """Verify 1-pass CE fwd+bwd, HF `.float()` FLCE fusion, zero-flatten P2-12 MegaClipAdamW, and MegaLayerLoop."""
+    from cubeans.mega import MegaClipAdamW, ThreeMegaLlamaTrainer
+
+    # 1. 1-pass cross_entropy_fwd_bwd + chunked FLCE parity (including ignore_index)
+    torch.manual_seed(808)
+    BT, D, V = 512, 128, 2048
+    h = (torch.randn(BT, D, device="cuda", dtype=torch.bfloat16) * 0.2).requires_grad_(True)
+    w = (torch.randn(V, D, device="cuda", dtype=torch.bfloat16) * 0.2).requires_grad_(True)
+    tgt = torch.randint(0, V, (BT,), device="cuda", dtype=torch.long)
+    tgt[0] = -100
+    hr = h.detach().clone().requires_grad_(True)
+    wr = w.detach().clone().requires_grad_(True)
+
+    loss_ref = F.cross_entropy(F.linear(hr, wr).float(), tgt, ignore_index=-100)
+    loss_ref.backward()
+    loss_cb = cubeans.ops.fused_linear_cross_entropy(h, w, tgt, ignore_index=-100, chunk_size=256)
+    loss_cb.backward()
+    assert abs(loss_cb.item() - loss_ref.item()) < 0.05
+    assert ((h.grad - hr.grad).float().norm() / (hr.grad.float().norm() + 1e-6)).item() < 1e-2
+    assert ((w.grad - wr.grad).float().norm() / (wr.grad.float().norm() + 1e-6)).item() < 1e-2
+
+    # 2. HuggingFace-style `F.cross_entropy(lm_head(h).float(), tgt)` auto-fuses in `mode="min-memory"`
+    class _HFLM(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lm_head = nn.Linear(64, 512, bias=False, dtype=torch.bfloat16)
+        def forward(self, x, t):
+            return F.cross_entropy(self.lm_head(x).float().view(-1, 512), t.view(-1))
+    hf_m = _HFLM().cuda()
+    cm_mem = cubeans.compile(hf_m, mode="min-memory", inductor=False)
+    hx = torch.randn(2, 32, 64, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    ht = torch.randint(0, 512, (2, 32), device="cuda", dtype=torch.long)
+    l_mem = cm_mem(hx, ht)
+    l_mem.backward()
+    assert torch.isfinite(l_mem) and hx.grad is not None
+
+    # 3. P2-12 MegaClipAdamW preserves original parameter data_ptr (zero tensor flattening) even on odd shapes!
+    p_odd = [
+        nn.Parameter(torch.randn(128, 256, device="cuda", dtype=torch.bfloat16)),
+        nn.Parameter(torch.randn(257, device="cuda", dtype=torch.bfloat16)),
+    ]
+    orig_ptrs = [p.data_ptr() for p in p_odd]
+    opt = MegaClipAdamW(p_odd, lr=1e-3, max_grad_norm=1.0)
+    assert [p.data_ptr() for p in p_odd] == orig_ptrs, "P2-12 MegaClipAdamW must not flatten/reallocate parameters"
+    for p in p_odd:
+        p.grad = torch.randn_like(p) * 0.1
+    opt.step()
+    torch.cuda.synchronize()
+    assert all(torch.isfinite(p).all() for p in p_odd)
+
+    # 4. O(1)-code-size MegaLayerLoop MK1/MK2 builds cleanly with L=4 layers (same 16 MK1 nodes regardless of L!)
+    tr4 = ThreeMegaLlamaTrainer(
+        batch_size=2, seq_len=32, num_layers=4, num_heads=4, head_dim=32,
+        intermediate_size=128, vocab_size=128, dtype="bf16", lr=2e-3, max_grad_norm=1.0, seed=7,
+    )
+    assert len(tr4.g_mk1.layer_loops) == 1 and len(tr4.g_mk2.layer_loops) == 1
+    assert len(tr4.g_mk1.nodes) == 16  # 12 loop + 4 post-loop, O(1) independent of L!
+    h4 = torch.randn(64, 128, device="cuda", dtype=torch.bfloat16) * 0.3
+    t4 = torch.randint(0, 128, (64,), device="cuda", dtype=torch.int32)
+    l_step1 = tr4.step(h4, t4)
+    l_step2 = tr4.step(h4, t4)
+    assert l_step2 < l_step1, f"4-layer MegaLayerLoop failed to decrease loss: {l_step1:.4f} -> {l_step2:.4f}"
+
+
+def test_mega_splitmuon_d_p_and_normuon_parity():
+    """Verify fused pure-Bean MegaSplitMuonD, MegaSplitMuonP, and MegaNorMuon parity & zero-flatten API."""
+    import copy
+    from cubeans.optim import MegaNorMuon, MegaSplitMuonD, MegaSplitMuonP, NorMuon, SplitMuonD, SplitMuonP
+
+    assert SplitMuonD is MegaSplitMuonD and SplitMuonP is MegaSplitMuonP and NorMuon is MegaNorMuon
+
+    class _MiniTransformer(nn.Module):
+        def __init__(self, d=128, inter=320, vocab=256, dtype=torch.float32):
+            super().__init__()
+            self.embed = nn.Embedding(vocab, d, dtype=dtype)
+            self.norm1 = nn.Parameter(torch.ones(d, dtype=dtype))
+            self.q = nn.Linear(d, d, bias=False, dtype=dtype)          # R == C
+            self.k = nn.Linear(d, d // 2, bias=False, dtype=dtype)     # R < C
+            self.gate = nn.Linear(d, inter, bias=False, dtype=dtype)   # R > C
+            self.down = nn.Linear(inter, d, bias=False, dtype=dtype)   # R < C
+            self.lm_head = nn.Linear(d, vocab, bias=False, dtype=dtype)
+
+    # 1. Exact multi-step FP32 parity between CUDA MegaSplitMuonD/P/NorMuon and CPU reference fallback path
+    for cls, extra in [
+        (MegaSplitMuonD, dict(lr=0.02, lr_adam=3e-3, wd=0.01)),
+        (MegaSplitMuonP, dict(lr=0.04, lr_adam=3e-3, wd=0.01)),
+        (MegaNorMuon, dict(lr=0.02, lr_adam=3e-3, wd=0.01, **MegaNorMuon.STD)),
+        (MegaNorMuon, dict(lr=0.04, lr_adam=3e-3, wd=0.01, **MegaNorMuon.MUP)),
+        (MegaNorMuon, dict(lr=0.02, lr_adam=3e-3, wd=0.01, **MegaNorMuon.HOMEOSTAT)),
+    ]:
+        torch.manual_seed(77)
+        m_cpu = _MiniTransformer(dtype=torch.float32)
+        m_gpu = copy.deepcopy(m_cpu).cuda()
+        orig_ptrs = [p.data_ptr() for p in m_gpu.parameters()]
+        opt_cpu = cls.from_model(m_cpu, **extra)
+        opt_gpu = cls.from_model(m_gpu, **extra)
+        for s in range(4):
+            torch.manual_seed(200 + s)
+            for pc, pg in zip(m_cpu.parameters(), m_gpu.parameters()):
+                g = torch.randn_like(pc) * 0.05
+                pc.grad = g.clone()
+                pg.grad = g.cuda()
+            opt_cpu.step()
+            opt_gpu.step()
+        torch.cuda.synchronize()
+        assert [p.data_ptr() for p in m_gpu.parameters()] == orig_ptrs
+        max_diff = max(
+            (pc - pg.cpu()).abs().max().item()
+            for pc, pg in zip(m_cpu.parameters(), m_gpu.parameters())
+        )
+        assert max_diff < 5e-5, f"{cls.__name__}({extra}) max_diff={max_diff:.2e}"
+
+    # 2. BF16 training with `ns_dtype=torch.bfloat16` decreases loss cleanly across all three optimizers
+    for cls, lr in [(MegaSplitMuonD, 0.02), (MegaSplitMuonP, 0.04), (MegaNorMuon, 0.02)]:
+        torch.manual_seed(99)
+        m = _MiniTransformer(dtype=torch.bfloat16).cuda()
+        opt = cls.from_model(m, lr=lr, lr_adam=3e-3, wd=0.01, ns_dtype=torch.bfloat16)
+        x = torch.randint(0, 256, (16,), device="cuda")
+        tgt = torch.randint(0, 256, (16,), device="cuda")
+        losses = []
+        for _ in range(3):
+            opt.zero_grad()
+            h = m.embed(x) * m.norm1
+            h = h + m.q(h) + m.down(F.silu(m.gate(h)))
+            loss = F.cross_entropy(m.lm_head(h).float(), tgt)
+            loss.backward()
+            opt.step()
+            losses.append(loss.item())
+        assert all(math.isfinite(v) for v in losses) and losses[-1] < losses[0], f"{cls.__name__} losses={losses}"
+

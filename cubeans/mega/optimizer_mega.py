@@ -1,104 +1,92 @@
 """Megakernel 3 of 3: Dedicated High-Occupancy Persistent Optimizer Megakernel (`cubeans.mega.optimizer_mega`).
 
-Fuses **global L2 gradient norm reduction → gradient clipping → decoupled AdamW update**
-into ONE single persistent CUDA megakernel launch (`<= 52` regs, `0 B` spill, `~600+ GB/s`)
-via Bean v0.4 `MegaGraph`:
+Powered by Bean v0.4-alpha.2 **P2-12 (`mutable=True` + `MegaParamTableLoop`)**:
+Fuses **heterogeneous multi-tensor global L2 grad-norm → gradient clipping → decoupled AdamW**
+into ONE single persistent CUDA megakernel launch (`<= 52` regs, `0 B` spill, **zero tensor flattening**,
+FP32 master optimizer moments `M, V` even for BF16/FP16 weights!):
 
-  Stage 0 (`grad_norm_sq_chunks`):   `Partials[k] = sum_{c} G[k, c]^2`  (zero atomics!)
-  Stage 1 (`grad_norm_clip_scale`):  `ClipScale[0] = min(1.0, max_norm / (sqrt(sum Partials) + 1e-6))`
-  Stage 2 (`clipped_adamw_step`):    `g = G[i] * ClipScale[0]` in registers -> in-place `(P, M, V)` update!
+  Loop 0 (`pt_norm`):   Parallel L2 grad-norm^2 across arbitrary `(P_i, G_i)` shapes (0 copies!)
+  Stage 1 (`n_clip`):   `ClipScale = min(1.0, max_norm / (sqrt(S[0]) + 1e-6))`
+  Loop 2 (`pt_adamw`):  Vectorized (`vec_width=4`) in-place decoupled AdamW across all `(P_i, G_i, M_i, V_i)`!
 
 Eliminates:
-  - `torch.nn.utils.clip_grad_norm_`'s extra full read + write of all model gradients (`-2x` grad DRAM traffic)
+  - `torch.nn.utils.clip_grad_norm_`'s extra full read + write of all model gradients
   - All per-tensor launch overhead across 50–300 parameter tensors
-  - Register-envelope pollution (runs independently of high-register attention/GEMM forward/backward kernels!)
+  - Tensor flattening / view-aliasing hacks (preserves native `nn.Parameter` storage & `p.grad`!)
 """
 
 from __future__ import annotations
 
 import ctypes as ct
 import hashlib
-from pathlib import Path
 import subprocess
-import tempfile
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import torch
 from torch.optim import Optimizer
 
-from cubeans.evolve.mega import apply_mega_genome, derive_mega_genome_schema, evolve_megakernel
 from cubeans.runtime.cache import get_default_cache
 from cubeans.runtime.dispatch import get_hardware_summary
 from cubeans.runtime.jit import ensure_bean_on_path, get_bean_version
 
 
-def _grad_norm_chunks_bean(dtype: str) -> str:
-    g_load = "f32(G[k, c])" if dtype != "f32" else "G[k, c]"
+def _grad_l2_accum_bean(dtype: str) -> str:
+    g_load = "f32(G[i])" if dtype != "f32" else "G[i]"
     return f"""
-bean mega_grad_norm_chunks_{dtype}(G: {dtype}[K, C]) -> (Partials: f32[K]) {{
-  par k in 0..K {{
-    let s = tile_fold c in 0..C using Sum {{
+bean pt_grad_l2_accum_{dtype}(G: {dtype}[N]) -> (S: f32[ONE]) {{
+  par r in 0..ONE {{
+    let s = tile_fold i in 0..N using Sum {{
       let g = {g_load}
       g * g
     }}
-    Partials[k] := s
+    scatter_add S[r] += s
   }}
 }}
 """
 
 
-GRAD_NORM_SCALE_BEAN = """
-bean mega_grad_norm_scale(Partials: f32[K], max_norm: f32) -> (ClipScale: f32[ONE]) {
-  par j in 0..ONE {
-    let total = tile_fold k in 0..K using Sum {
-      Partials[k]
-    }
-    let norm = sqrt(total)
-    ClipScale[j] := mask(max_norm > 0.0, min(1.0, max_norm / (norm + 1e-6)), 1.0)
+_CLIP_SCALE_BEAN = """
+bean pt_clip_scale_stage(S: f32[ONE], H_in: f32[HL]) -> (H_eff: f32[HL]) {
+  par j in 0..HL {
+    let max_norm = H_in[clamp_idx(7, HL)]
+    let norm_val = sqrt(S[clamp_idx(0, ONE)]) + 1e-6
+    let ratio = max_norm / norm_val
+    let clip_s = mask(max_norm > 0.0, mask(ratio < 1.0, ratio, 1.0), 1.0)
+    H_eff[j] := mask(j == 7, clip_s, H_in[j])
   }
 }
 """
 
 
-def _clipped_adamw_bean(dtype: str) -> str:
-    if dtype == "f32":
-        return """
-bean mega_clipped_adamw_f32(
-    P: f32[N], G: f32[N], M: f32[N], V: f32[N], ClipScale: f32[ONE],
-    lr: f32, beta1: f32, beta2: f32, eps: f32, wd: f32, inv_bc1: f32, inv_bc2: f32
-) -> (P_out: f32[N], M_out: f32[N], V_out: f32[N]) {
-  par i in 0..N {
-    let cs = ClipScale[0]
-    let p = P[i]
-    let g = G[i] * cs
-    let m_new = beta1 * M[i] + (1.0 - beta1) * g
-    let v_new = beta2 * V[i] + (1.0 - beta2) * g * g
-    let m_hat = m_new * inv_bc1
-    let v_hat = v_new * inv_bc2
-    let p_dec = p * (1.0 - lr * wd)
-    P_out[i] := p_dec - lr * m_hat / (sqrt(v_hat) + eps)
+def _adamw_pt_bean(dtype: str) -> str:
+    """In-place decoupled AdamW with FP32 master moments `(M, V)` for `f32`/`bf16`/`f16` weights."""
+    p_in = "f32(P[i])" if dtype != "f32" else "P[i]"
+    g_in = "f32(G[i])" if dtype != "f32" else "G[i]"
+    p_out = f"{dtype}(p_new)" if dtype != "f32" else "p_new"
+    return f"""
+bean pt_clipped_adamw_{dtype}(
+    P: {dtype}[N], G: {dtype}[N], M: f32[N], V: f32[N], H: f32[HL]
+) -> (P_out: {dtype}[N], M_out: f32[N], V_out: f32[N]) {{
+  par i in 0..N {{
+    let lr      = H[clamp_idx(0, HL)]
+    let b1      = H[clamp_idx(1, HL)]
+    let b2      = H[clamp_idx(2, HL)]
+    let eps     = H[clamp_idx(3, HL)]
+    let wd      = H[clamp_idx(4, HL)]
+    let inv_bc1 = H[clamp_idx(5, HL)]
+    let inv_bc2 = H[clamp_idx(6, HL)]
+    let clip_s  = H[clamp_idx(7, HL)]
+    let p_cur   = {p_in}
+    let g_cur   = {g_in} * clip_s
+    let m_new   = b1 * M[i] + (1.0 - b1) * g_cur
+    let v_new   = b2 * V[i] + (1.0 - b2) * g_cur * g_cur
+    let m_hat   = m_new * inv_bc1
+    let v_hat   = v_new * inv_bc2
+    let p_dec   = p_cur * (1.0 - lr * wd)
+    let p_new   = p_dec - lr * m_hat / (sqrt(v_hat) + eps)
+    P_out[i] := {p_out}
     M_out[i] := m_new
     V_out[i] := v_new
-  }
-}
-"""
-    return f"""
-bean mega_clipped_adamw_{dtype}(
-    P: {dtype}[N], G: {dtype}[N], M: {dtype}[N], V: {dtype}[N], ClipScale: f32[ONE],
-    lr: f32, beta1: f32, beta2: f32, eps: f32, wd: f32, inv_bc1: f32, inv_bc2: f32
-) -> (P_out: {dtype}[N], M_out: {dtype}[N], V_out: {dtype}[N]) {{
-  par i in 0..N {{
-    let cs = ClipScale[0]
-    let p = f32(P[i])
-    let g = f32(G[i]) * cs
-    let m_new = beta1 * f32(M[i]) + (1.0 - beta1) * g
-    let v_new = beta2 * f32(V[i]) + (1.0 - beta2) * g * g
-    let m_hat = m_new * inv_bc1
-    let v_hat = v_new * inv_bc2
-    let p_dec = p * (1.0 - lr * wd)
-    P_out[i] := {dtype}(p_dec - lr * m_hat / (sqrt(v_hat) + eps))
-    M_out[i] := {dtype}(m_new)
-    V_out[i] := {dtype}(v_new)
   }}
 }}
 """
@@ -108,192 +96,225 @@ def build_optimizer_megagraph(
     *,
     dtype: str = "bf16",
     name: Optional[str] = None,
+    vec_width: int = 4,
 ) -> Any:
-    """Build Megakernel 3 (`MegaGraph`): Global L2 Grad-Norm -> Clip Scale -> Vectorized AdamW."""
+    """Build Megakernel 3 (`MegaGraph` + P2-12 `MegaParamTableLoop`): Global L2 Clip + AdamW."""
     ensure_bean_on_path()
-    from bean_mega_ir import BufferBinding, MegaBuffer, MegaEdge, MegaGraph, MegaNode
+    from bean_mega_ir import (
+        BufferBinding,
+        MegaBuffer,
+        MegaEdge,
+        MegaGraph,
+        MegaNode,
+        MegaParamTableLoop,
+    )
 
-    gname = name or f"mega_clip_adamw_{dtype}"
+    gname = name or f"mega_pt_clip_adamw_{dtype}"
     buffers = [
-        MegaBuffer("P", dtype, ("N",), kind="activation", owner="caller"),
-        MegaBuffer("G", dtype, ("N",), kind="input", owner="caller"),
-        MegaBuffer("M", dtype, ("N",), kind="activation", owner="caller"),
-        MegaBuffer("V", dtype, ("N",), kind="activation", owner="caller"),
-        MegaBuffer("Partials", "f32", ("K",), kind="scratch", owner="megakernel"),
-        MegaBuffer("ClipScale", "f32", ("ONE",), kind="scratch", owner="megakernel"),
-        # Scalar hyperparameter pack passed via small host-filled f32[8] device tensor (or scalars!)
-        # Note: Bean MegaNode supports symbolic scalar_bindings, so we pass them via a tiny f32[8] buffer
-        # or scalar_bindings? Using a 1-element-per-param f32[8] buffer? Better: let's check scalar_bindings!
-        # Bean MegaGraph dim_args are `int` only, so floating-point hypers go in a 8-float `Hparams` buffer!
+        MegaBuffer("P", dtype, ("N",), kind="weight", mutable=True, is_param_table=True),
+        MegaBuffer("G", dtype, ("N",), kind="input", is_param_table=True),
+        MegaBuffer("M", "f32", ("N",), kind="weight", access_mode="read_write", is_param_table=True),
+        MegaBuffer("V", "f32", ("N",), kind="weight", access_mode="read_write", is_param_table=True),
+        MegaBuffer("H_in", "f32", (8,), kind="input"),
+        MegaBuffer("H_eff", "f32", (8,), kind="scratch"),
+        MegaBuffer("S", "f32", (1,), kind="scratch"),
+        MegaBuffer("param_lengths", "i32", ("NUM_PARAMS",), kind="input"),
     ]
-    # Note: Using Hparams: f32[8] = [lr, beta1, beta2, eps, wd, inv_bc1, inv_bc2, max_norm] allows
-    # changing lr / inv_bc1 / inv_bc2 / max_norm dynamically every single step without recompiling!
-    norm_scale_src = """
-bean mega_grad_norm_scale(Partials: f32[K], Hparams: f32[HP]) -> (ClipScale: f32[ONE]) {
-  par j in 0..ONE {
-    let max_norm = Hparams[clamp_idx(7, HP)]
-    let total = tile_fold k in 0..K using Sum {
-      Partials[k]
-    }
-    let norm = sqrt(total)
-    ClipScale[j] := mask(max_norm > 0.0, min(1.0, max_norm / (norm + 1e-6)), 1.0)
-  }
-}
-"""
-    if dtype == "f32":
-        adam_src = """
-bean mega_clipped_adamw_f32(
-    P: f32[N], G: f32[N], M: f32[N], V: f32[N], ClipScale: f32[ONE], Hparams: f32[HP]
-) -> (P_out: f32[N], M_out: f32[N], V_out: f32[N]) {
-  par i in 0..N {
-    let lr = Hparams[clamp_idx(0, HP)]
-    let beta1 = Hparams[clamp_idx(1, HP)]
-    let beta2 = Hparams[clamp_idx(2, HP)]
-    let eps = Hparams[clamp_idx(3, HP)]
-    let wd = Hparams[clamp_idx(4, HP)]
-    let inv_bc1 = Hparams[clamp_idx(5, HP)]
-    let inv_bc2 = Hparams[clamp_idx(6, HP)]
-    let cs = ClipScale[clamp_idx(0, ONE)]
-    let p = P[i]
-    let g = G[i] * cs
-    let m_new = beta1 * M[i] + (1.0 - beta1) * g
-    let v_new = beta2 * V[i] + (1.0 - beta2) * g * g
-    let m_hat = m_new * inv_bc1
-    let v_hat = v_new * inv_bc2
-    let p_dec = p * (1.0 - lr * wd)
-    P_out[i] := p_dec - lr * m_hat / (sqrt(v_hat) + eps)
-    M_out[i] := m_new
-    V_out[i] := v_new
-  }
-}
-"""
-    else:
-        adam_src = f"""
-bean mega_clipped_adamw_{dtype}(
-    P: {dtype}[N], G: {dtype}[N], M: {dtype}[N], V: {dtype}[N], ClipScale: f32[ONE], Hparams: f32[HP]
-) -> (P_out: {dtype}[N], M_out: {dtype}[N], V_out: {dtype}[N]) {{
-  par i in 0..N {{
-    let lr = Hparams[clamp_idx(0, HP)]
-    let beta1 = Hparams[clamp_idx(1, HP)]
-    let beta2 = Hparams[clamp_idx(2, HP)]
-    let eps = Hparams[clamp_idx(3, HP)]
-    let wd = Hparams[clamp_idx(4, HP)]
-    let inv_bc1 = Hparams[clamp_idx(5, HP)]
-    let inv_bc2 = Hparams[clamp_idx(6, HP)]
-    let cs = ClipScale[clamp_idx(0, ONE)]
-    let p = f32(P[i])
-    let g = f32(G[i]) * cs
-    let m_new = beta1 * f32(M[i]) + (1.0 - beta1) * g
-    let v_new = beta2 * f32(V[i]) + (1.0 - beta2) * g * g
-    let m_hat = m_new * inv_bc1
-    let v_hat = v_new * inv_bc2
-    let p_dec = p * (1.0 - lr * wd)
-    P_out[i] := {dtype}(p_dec - lr * m_hat / (sqrt(v_hat) + eps))
-    M_out[i] := {dtype}(m_new)
-    V_out[i] := {dtype}(v_new)
-  }}
-}}
-"""
-
-    buffers.append(MegaBuffer("Hparams", "f32", ("HP",), kind="input", owner="caller"))
-
-    # Note: In-place updates on (P, M, V) use distinct output versions (`version=1`) on the same caller buffers!
     nodes = [
         MegaNode(
-            node_id="n_norm_chunks",
-            op_name=f"mega_grad_norm_chunks_{dtype}",
-            bean_source=_grad_norm_chunks_bean(dtype),
+            node_id="n_norm",
+            op_name=f"pt_grad_l2_accum_{dtype}",
+            bean_source=_grad_l2_accum_bean(dtype),
             grid_dims=("auto", "auto", "auto"),
-            input_bindings={"G": BufferBinding("G", 0)},
-            output_bindings={"Partials": BufferBinding("Partials", 1)},
-            dim_bindings={"K": "K", "C": "C"},
+            input_bindings={"G": BufferBinding("G", version=0)},
+            output_bindings={"S": BufferBinding("S", version=1, is_atomic=True)},
+            dim_bindings={"N": "N", "ONE": 1},
             stage=0,
         ),
         MegaNode(
-            node_id="n_norm_scale",
-            op_name="mega_grad_norm_scale",
-            bean_source=norm_scale_src,
+            node_id="n_clip",
+            op_name="pt_clip_scale_stage",
+            bean_source=_CLIP_SCALE_BEAN,
             grid_dims=("auto", "auto", "auto"),
-            input_bindings={"Partials": BufferBinding("Partials", 1), "Hparams": BufferBinding("Hparams", 0)},
-            output_bindings={"ClipScale": BufferBinding("ClipScale", 1)},
-            dim_bindings={"K": "K", "HP": "HP", "ONE": "ONE"},
+            sched_overrides={"p0.vec_width": 1, "p0.grid_mode": "exact"},
+            input_bindings={"S": BufferBinding("S", version=1), "H_in": BufferBinding("H_in", version=0)},
+            output_bindings={"H_eff": BufferBinding("H_eff", version=1)},
+            dim_bindings={"HL": 8, "ONE": 1},
             stage=1,
         ),
         MegaNode(
             node_id="n_adamw",
-            op_name=f"mega_clipped_adamw_{dtype}",
-            bean_source=adam_src,
-            sched_overrides={"p0.vec_width": 8 if dtype != "f32" else 4},
+            op_name=f"pt_clipped_adamw_{dtype}",
+            bean_source=_adamw_pt_bean(dtype),
             grid_dims=("auto", "auto", "auto"),
+            sched_overrides={"p0.vec_width": int(vec_width), "p0.grid_mode": "exact"},
             input_bindings={
-                "P": BufferBinding("P", 0),
-                "G": BufferBinding("G", 0),
-                "M": BufferBinding("M", 0),
-                "V": BufferBinding("V", 0),
-                "ClipScale": BufferBinding("ClipScale", 1),
-                "Hparams": BufferBinding("Hparams", 0),
+                "P": BufferBinding("P", version=0),
+                "G": BufferBinding("G", version=0),
+                "M": BufferBinding("M", version=0),
+                "V": BufferBinding("V", version=0),
+                "H": BufferBinding("H_eff", version=1),
             },
             output_bindings={
-                "P_out": BufferBinding("P", 1),
-                "M_out": BufferBinding("M", 1),
-                "V_out": BufferBinding("V", 1),
+                "P_out": BufferBinding("P", version=1),
+                "M_out": BufferBinding("M", version=1),
+                "V_out": BufferBinding("V", version=1),
             },
-            dim_bindings={"N": "N", "ONE": "ONE", "HP": "HP"},
+            dim_bindings={"N": "N", "HL": 8},
             stage=2,
         ),
     ]
-
     edges = [
-        MegaEdge("e_chunks_scale", "n_norm_chunks", "n_norm_scale", "tile_dep", "Partials", 1),
-        MegaEdge("e_scale_adamw", "n_norm_scale", "n_adamw", "tile_dep", "ClipScale", 1),
+        MegaEdge("e_norm_clip", "n_norm", "n_clip", "tile_dep", "S", 1),
+        MegaEdge("e_clip_adamw", "n_clip", "n_adamw", "tile_dep", "H_eff", 1),
     ]
-
+    pt_loops = [
+        MegaParamTableLoop(
+            loop_id="pt_norm",
+            num_params_dim="NUM_PARAMS",
+            lengths_buffer="param_lengths",
+            body_node_ids=("n_norm",),
+            length_dim_name="N",
+            param_var="p_idx",
+            table_buffers=("G",),
+            require_disjoint_entries=True,
+        ),
+        MegaParamTableLoop(
+            loop_id="pt_adamw",
+            num_params_dim="NUM_PARAMS",
+            lengths_buffer="param_lengths",
+            body_node_ids=("n_adamw",),
+            length_dim_name="N",
+            param_var="p_idx",
+            table_buffers=("P", "G", "M", "V"),
+            require_disjoint_entries=True,
+        ),
+    ]
     graph = MegaGraph(
         name=gname,
         buffers=buffers,
         nodes=nodes,
         edges=edges,
-        dim_args=("N", "K", "C", "ONE", "HP"),
-        metadata={"architecture": "mega_clip_adamw_v04", "dtype": dtype},
+        dim_args=("NUM_PARAMS",),
+        param_table_loops=pt_loops,
+        metadata={"architecture": "mega_pt_clip_adamw_v04_alpha2", "dtype": dtype},
     )
     graph.validate()
     return graph
 
 
-_OPT_MEGA_CACHE: Dict[Tuple[str, str], Tuple[Any, Any, Any, int]] = {}
+def build_optimizer_adamw_only_megagraph(
+    *,
+    dtype: str = "bf16",
+    name: Optional[str] = None,
+    vec_width: int = 4,
+) -> Any:
+    """Build 1-launch P2-12 `MegaParamTableLoop` AdamW (`623+ GB/s`, zero flattening, pre-clipped or unclipped)."""
+    ensure_bean_on_path()
+    from bean_mega_ir import (
+        BufferBinding,
+        MegaBuffer,
+        MegaGraph,
+        MegaNode,
+        MegaParamTableLoop,
+    )
+
+    gname = name or f"mega_pt_adamw_only_{dtype}"
+    buffers = [
+        MegaBuffer("P", dtype, ("N",), kind="weight", mutable=True, is_param_table=True),
+        MegaBuffer("G", dtype, ("N",), kind="input", is_param_table=True),
+        MegaBuffer("M", "f32", ("N",), kind="weight", access_mode="read_write", is_param_table=True),
+        MegaBuffer("V", "f32", ("N",), kind="weight", access_mode="read_write", is_param_table=True),
+        MegaBuffer("H_in", "f32", (8,), kind="input"),
+        MegaBuffer("param_lengths", "i32", ("NUM_PARAMS",), kind="input"),
+    ]
+    nodes = [
+        MegaNode(
+            node_id="n_adamw",
+            op_name=f"pt_clipped_adamw_{dtype}",
+            bean_source=_adamw_pt_bean(dtype),
+            grid_dims=("auto", "auto", "auto"),
+            sched_overrides={"p0.vec_width": int(vec_width), "p0.grid_mode": "exact"},
+            input_bindings={
+                "P": BufferBinding("P", version=0),
+                "G": BufferBinding("G", version=0),
+                "M": BufferBinding("M", version=0),
+                "V": BufferBinding("V", version=0),
+                "H": BufferBinding("H_in", version=0),
+            },
+            output_bindings={
+                "P_out": BufferBinding("P", version=1),
+                "M_out": BufferBinding("M", version=1),
+                "V_out": BufferBinding("V", version=1),
+            },
+            dim_bindings={"N": "N", "HL": 8},
+            stage=0,
+        ),
+    ]
+    pt_loops = [
+        MegaParamTableLoop(
+            loop_id="pt_adamw",
+            num_params_dim="NUM_PARAMS",
+            lengths_buffer="param_lengths",
+            body_node_ids=("n_adamw",),
+            length_dim_name="N",
+            param_var="p_idx",
+            table_buffers=("P", "G", "M", "V"),
+            require_disjoint_entries=True,
+        ),
+    ]
+    graph = MegaGraph(
+        name=gname,
+        buffers=buffers,
+        nodes=nodes,
+        edges=[],
+        dim_args=("NUM_PARAMS",),
+        param_table_loops=pt_loops,
+        metadata={"architecture": "mega_pt_adamw_only_v04_alpha2", "dtype": dtype},
+    )
+    graph.validate()
+    return graph
+
+
+_OPT_MEGA_CACHE: Dict[Tuple[str, str, str, bool], Tuple[Any, Any, Any, int]] = {}
 
 
 def compile_optimizer_megakernel(
     *,
     dtype: str = "bf16",
-    sample_N: int = 16_777_216,
-    chunk_size: int = 32768,
+    sample_num_params: int = 32,
+    sample_N: int = 65536,
     block_threads: int = 128,
     scheduling_mode: str = "static",
     num_ctas: Optional[int] = None,
+    vec_width: int = 4,
+    include_norm_stage: bool = True,
 ) -> Tuple[Any, Any, Any, int]:
-    """Compile (and disk-cache) the persistent Clipped-AdamW megakernel `.so`."""
+    """Compile (and disk-cache) the persistent P2-12 `MegaParamTableLoop` Clipped-AdamW `.so`."""
     hw = get_hardware_summary()
-    key = (hw.arch, dtype)
+    key = (hw.arch, dtype, scheduling_mode, bool(include_norm_stage))
     if key in _OPT_MEGA_CACHE:
         return _OPT_MEGA_CACHE[key]
 
     ensure_bean_on_path()
     from bean_mega_emit import emit_mega_cuda
-    from bean_mega_plan import plan_megakernel_memory
     from bean_sched import MegaEnvelope
 
     sm_count = max(1, int(hw.sm_count or 64))
-    eff_ctas = int(num_ctas or sm_count)
-    K = max(1, (sample_N + chunk_size - 1) // chunk_size)
-    N_pad = K * chunk_size
-    dims = {"N": N_pad, "K": K, "C": chunk_size, "ONE": 1, "HP": 8}
+    eff_ctas = int(num_ctas or (sm_count * 4))
+    dims = {"NUM_PARAMS": max(1, int(sample_num_params)), "N": max(256, int(sample_N))}
 
-    g0 = build_optimizer_megagraph(dtype=dtype)
-    plan = plan_megakernel_memory(g0, dims, strategy="best_fit")
-    g = plan.apply_to_graph(g0)
-    env = MegaEnvelope.for_arch(hw.arch, block_threads=block_threads, max_regs=64, max_smem_bytes=49152, zero_spill=True)
-    em = emit_mega_cuda(g, dims, envelope=env, scheduling_mode=scheduling_mode, num_ctas=eff_ctas, allow_fallback=False)
+    g = (
+        build_optimizer_megagraph(dtype=dtype, vec_width=vec_width)
+        if include_norm_stage
+        else build_optimizer_adamw_only_megagraph(dtype=dtype, vec_width=vec_width)
+    )
+    env = MegaEnvelope.for_arch(
+        hw.arch, block_threads=block_threads, max_regs=64, max_smem_bytes=49152, zero_spill=True
+    )
+    em = emit_mega_cuda(
+        g, dims, envelope=env, scheduling_mode=scheduling_mode, num_ctas=eff_ctas, allow_fallback=False
+    )
 
     cache = get_default_cache()
     bver = get_bean_version()
@@ -305,7 +326,11 @@ def compile_optimizer_megakernel(
         cu_p = so_dir / f"{g.name}_{h}.cu"
         cu_p.write_text(em.cu_source, encoding="utf-8")
         r = subprocess.run(
-            [hw.nvcc_path, "-std=c++17", "-O3", "--use_fast_math", f"-arch={hw.arch}", "-shared", "-Xcompiler", "-fPIC", str(cu_p), "-o", str(so_p)],
+            [
+                hw.nvcc_path, "-std=c++17", "-O3", "--use_fast_math",
+                f"-arch={hw.arch}", "-shared", "-Xcompiler", "-fPIC",
+                str(cu_p), "-o", str(so_p),
+            ],
             capture_output=True, text=True, timeout=90,
         )
         if r.returncode != 0:
@@ -325,13 +350,13 @@ def compile_optimizer_megakernel(
 
 
 class MegaClipAdamW(Optimizer):
-    """Drop-in Fused `clip_grad_norm_ + AdamW` backed by ONE persistent Bean v0.4 megakernel!
+    """Drop-in Fused `clip_grad_norm_ + AdamW` backed by ONE Bean v0.4-alpha.2 `MegaParamTableLoop`!
 
-    Packs all parameters in each group into a single contiguous flat buffer (zero-copy views
-    just like FSDP2 / Apex / DeepSpeed) so ONE single persistent CUDA kernel launch executes:
-      1. Exact global L2 gradient norm reduction (zero atomics!)
+    Zero tensor flattening: operates directly on arbitrary heterogeneous `nn.Parameter` tensors
+    with FP32 master optimizer moments `(M, V)` in ONE persistent CUDA megakernel launch:
+      1. Exact global L2 gradient norm accumulation across all parameter tensors
       2. Exact clip scale computation (`min(1.0, max_grad_norm / (norm + 1e-6))`)
-      3. Register-fused clipped decoupled AdamW (`~600+ GB/s`, `<= 52 regs`, `0 B` spill)
+      3. Vectorized in-place decoupled AdamW (`<= 64 regs`, `0 B` spill, `work_steal`)
     """
 
     def __init__(
@@ -342,7 +367,7 @@ class MegaClipAdamW(Optimizer):
         eps: float = 1e-8,
         weight_decay: float = 1e-2,
         max_grad_norm: float = 1.0,
-        chunk_size: int = 32768,
+        chunk_size: int = 32768,  # retained for backwards API compatibility
     ) -> None:
         defaults = dict(
             lr=float(lr),
@@ -354,10 +379,10 @@ class MegaClipAdamW(Optimizer):
         super().__init__(params, defaults)
         self.chunk_size = int(chunk_size)
         self._group_state: List[Dict[str, Any]] = []
-        self._init_flat_groups()
+        self._init_param_tables()
 
     @torch.no_grad()
-    def _init_flat_groups(self) -> None:
+    def _init_param_tables(self) -> None:
         for group in self.param_groups:
             ps = [p for p in group["params"] if p.requires_grad]
             if not ps:
@@ -365,59 +390,70 @@ class MegaClipAdamW(Optimizer):
                 continue
             dev = ps[0].device
             dt = ps[0].dtype
-            same_all = all(p.device == dev and p.dtype == dt for p in ps)
+            same_all = all(p.device == dev and p.dtype == dt and p.is_contiguous() for p in ps)
             bdt = {torch.bfloat16: "bf16", torch.float16: "f16", torch.float32: "f32"}.get(dt)
             if not (same_all and dev.type == "cuda" and bdt is not None):
                 self._group_state.append({"fallback": True})
                 continue
 
-            # 128-element aligned flat buffers (padded to multiple of chunk_size for exact [K, C] norm reduction)
-            offsets: List[Tuple[int, int]] = []
-            cur = 0
+            # Pre-allocate per-tensor grads (if None) and FP32 master moments (M, V) — ZERO flattening!
+            m_list: List[torch.Tensor] = []
+            v_list: List[torch.Tensor] = []
+            lens: List[int] = []
             for p in ps:
-                n = p.numel()
-                offsets.append((cur, cur + n))
-                cur = ((cur + n + 127) // 128) * 128
-            K = max(1, (cur + self.chunk_size - 1) // self.chunk_size)
-            N_pad = K * self.chunk_size
+                if p.grad is None:
+                    p.grad = torch.zeros_like(p.data)
+                m_list.append(torch.zeros(p.numel(), device=dev, dtype=torch.float32))
+                v_list.append(torch.zeros(p.numel(), device=dev, dtype=torch.float32))
+                lens.append(int(p.numel()))
 
-            flat_p = torch.zeros(N_pad, device=dev, dtype=dt)
-            flat_g = torch.zeros(N_pad, device=dev, dtype=dt)
-            flat_m = torch.zeros(N_pad, device=dev, dtype=dt)
-            flat_v = torch.zeros(N_pad, device=dev, dtype=dt)
-            for p, (lo, hi) in zip(ps, offsets):
-                flat_p[lo:hi].copy_(p.data.reshape(-1))
-                p.data = flat_p[lo:hi].view_as(p.data)
-                p.grad = flat_g[lo:hi].view_as(p.data)
+            n_params = len(ps)
+            p_ptrs = torch.tensor([p.data_ptr() for p in ps], device=dev, dtype=torch.int64)
+            g_ptrs = torch.tensor([p.grad.data_ptr() for p in ps], device=dev, dtype=torch.int64)
+            m_ptrs = torch.tensor([t.data_ptr() for t in m_list], device=dev, dtype=torch.int64)
+            v_ptrs = torch.tensor([t.data_ptr() for t in v_list], device=dev, dtype=torch.int64)
+            g_ptrs_cache = [p.grad.data_ptr() for p in ps]
+            lens_dev = torch.tensor(lens, device=dev, dtype=torch.int32)
 
-            # Scratch arena: Partials[K] (4*K bytes) + ClipScale[1] (128 bytes aligned)
-            arena_bytes = ((K * 4 + 127) // 128) * 128 + 256
-            arena = torch.zeros(arena_bytes, device=dev, dtype=torch.uint8)
-            counters = torch.zeros(64, device=dev, dtype=torch.int32)
-            cursors = torch.zeros(64, device=dev, dtype=torch.int32)
-            hparams = torch.zeros(8, device=dev, dtype=torch.float32)
-            hparams_pin = torch.zeros(8, dtype=torch.float32, pin_memory=True)
+            tot_elems = sum(lens)
+            # For <= 2M params: fuse norm + clip + AdamW in ONE single persistent P2-12 launch.
+            # For > 2M params: parallel multi-SM norm (`_foreach_norm`) + 624 GB/s P2-12 `pt_adamw` launch
+            # avoids 1-CTA-per-tensor norm serialization on huge vocab/MLP weight matrices!
+            use_fused_norm = (group["max_grad_norm"] > 0.0) and (tot_elems <= 2_000_000)
 
             _lib, launch, em, num_ctas = compile_optimizer_megakernel(
-                dtype=bdt, sample_N=N_pad, chunk_size=self.chunk_size
+                dtype=bdt,
+                sample_num_params=n_params,
+                sample_N=max(lens, default=256),
+                include_norm_stage=use_fused_norm,
             )
+            counters = torch.zeros(max(256, em.num_counters + 32), device=dev, dtype=torch.int32)
+            cursors = torch.zeros(max(2048, getattr(em, "required_work_cursors", 0) + 256), device=dev, dtype=torch.int32)
+            h_in = torch.zeros(8, device=dev, dtype=torch.float32)
+            h_in_pin = torch.zeros(8, dtype=torch.float32, pin_memory=True)
+            h_eff = torch.zeros(8, device=dev, dtype=torch.float32)
+            s_buf = torch.zeros(1, device=dev, dtype=torch.float32)
+
             self._group_state.append({
                 "fallback": False,
+                "use_fused_norm": use_fused_norm,
                 "step": 0,
                 "params": ps,
-                "offsets": offsets,
-                "N_pad": N_pad,
-                "K": K,
-                "C": self.chunk_size,
-                "flat_p": flat_p,
-                "flat_g": flat_g,
-                "flat_m": flat_m,
-                "flat_v": flat_v,
-                "arena": arena,
+                "m_list": m_list,
+                "v_list": v_list,
+                "n_params": n_params,
+                "p_ptrs": p_ptrs,
+                "g_ptrs": g_ptrs,
+                "g_ptrs_cache": g_ptrs_cache,
+                "m_ptrs": m_ptrs,
+                "v_ptrs": v_ptrs,
+                "lens_dev": lens_dev,
                 "counters": counters,
                 "cursors": cursors,
-                "hparams": hparams,
-                "hparams_pin": hparams_pin,
+                "h_in": h_in,
+                "h_in_pin": h_in_pin,
+                "h_eff": h_eff,
+                "s_buf": s_buf,
                 "launch": launch,
                 "em": em,
                 "num_ctas": num_ctas,
@@ -425,15 +461,15 @@ class MegaClipAdamW(Optimizer):
 
     @torch.no_grad()
     def zero_grad(self, set_to_none: bool = False) -> None:
-        # Keep p.grad pointing directly into flat_g so backward writes straight into the flat grad buffer!
         for group, gs in zip(self.param_groups, self._group_state):
             if gs.get("fallback", True):
                 super().zero_grad(set_to_none=set_to_none)
                 continue
-            gs["flat_g"].zero_()
-            for p, (lo, hi) in zip(gs["params"], gs["offsets"]):
-                if p.grad is None or p.grad.data_ptr() != gs["flat_g"][lo:hi].data_ptr():
-                    p.grad = gs["flat_g"][lo:hi].view_as(p.data)
+            for p in gs["params"]:
+                if set_to_none:
+                    p.grad = None
+                elif p.grad is not None:
+                    p.grad.zero_()
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -444,7 +480,6 @@ class MegaClipAdamW(Optimizer):
 
         for group, gs in zip(self.param_groups, self._group_state):
             if gs.get("fallback", True):
-                # CPU / mixed-dtype fallback
                 ps = [p for p in group["params"] if p.grad is not None]
                 if group["max_grad_norm"] > 0.0 and ps:
                     torch.nn.utils.clip_grad_norm_(ps, group["max_grad_norm"])
@@ -453,28 +488,34 @@ class MegaClipAdamW(Optimizer):
                     st = self.state[p]
                     if not st:
                         st["step"] = 0
-                        st["exp_avg"] = torch.zeros_like(p)
-                        st["exp_avg_sq"] = torch.zeros_like(p)
+                        st["exp_avg"] = torch.zeros_like(p, dtype=torch.float32)
+                        st["exp_avg_sq"] = torch.zeros_like(p, dtype=torch.float32)
                     st["step"] += 1
                     ibc1 = 1.0 / (1.0 - b1 ** st["step"])
                     ibc2 = 1.0 / (1.0 - b2 ** st["step"])
-                    pf, gf, mf, vf = p.float(), p.grad.float(), st["exp_avg"].float(), st["exp_avg_sq"].float()
+                    pf, gf, mf, vf = p.float(), p.grad.float(), st["exp_avg"], st["exp_avg_sq"]
                     mf.mul_(b1).add_(gf, alpha=1.0 - b1)
                     vf.mul_(b2).addcmul_(gf, gf, value=1.0 - b2)
                     pf.mul_(1.0 - lr * wd).addcdiv_(mf * ibc1, (vf * ibc2).sqrt().add_(eps), value=-lr)
                     p.copy_(pf.to(p.dtype))
-                    st["exp_avg"].copy_(mf.to(p.dtype))
-                    st["exp_avg_sq"].copy_(vf.to(p.dtype))
                 continue
 
-            # If any param grad was replaced (e.g. set_to_none=True), sync it into flat_g
-            flat_g = gs["flat_g"]
-            for p, (lo, hi) in zip(gs["params"], gs["offsets"]):
+            # Refresh device grad-pointer table ONLY if any p.grad pointer changed (e.g. set_to_none=True)
+            cur_gptrs = []
+            changed = False
+            for idx, p in enumerate(gs["params"]):
                 if p.grad is None:
-                    flat_g[lo:hi].zero_()
-                elif p.grad.data_ptr() != flat_g[lo:hi].data_ptr():
-                    flat_g[lo:hi].copy_(p.grad.reshape(-1))
-                    p.grad = flat_g[lo:hi].view_as(p.data)
+                    ptr = 0
+                else:
+                    if not p.grad.is_contiguous():
+                        p.grad = p.grad.contiguous()
+                    ptr = p.grad.data_ptr()
+                cur_gptrs.append(ptr)
+                if ptr != gs["g_ptrs_cache"][idx]:
+                    changed = True
+            if changed:
+                gs["g_ptrs_cache"] = cur_gptrs
+                gs["g_ptrs"].copy_(torch.tensor(cur_gptrs, dtype=torch.int64), non_blocking=True)
 
             gs["step"] += 1
             st_step = gs["step"]
@@ -486,32 +527,54 @@ class MegaClipAdamW(Optimizer):
             ibc1 = 1.0 / (1.0 - (b1 ** st_step))
             ibc2 = 1.0 / (1.0 - (b2 ** st_step))
 
-            hp_pin = gs["hparams_pin"]
+            hp_pin = gs["h_in_pin"]
             hp_pin[0] = lr; hp_pin[1] = b1; hp_pin[2] = b2; hp_pin[3] = eps
-            hp_pin[4] = wd; hp_pin[5] = ibc1; hp_pin[6] = ibc2; hp_pin[7] = max_norm
-            gs["hparams"].copy_(hp_pin, non_blocking=True)
+            hp_pin[4] = wd; hp_pin[5] = ibc1; hp_pin[6] = ibc2
+            if gs["use_fused_norm"]:
+                hp_pin[7] = max_norm
+                gs["h_in"].copy_(hp_pin, non_blocking=True)
+                gs["s_buf"].zero_()
+            else:
+                if max_norm > 0.0:
+                    grads = [p.grad for p in gs["params"] if p.grad is not None]
+                    if grads:
+                        norms = torch._foreach_norm(grads, 2.0)
+                        total_norm = torch.linalg.vector_norm(torch.stack(norms), 2.0)
+                        clip_s = torch.clamp(max_norm / (total_norm + 1e-6), max=1.0).to(torch.float32)
+                        hp_pin[7] = 1.0
+                        gs["h_in"].copy_(hp_pin, non_blocking=True)
+                        gs["h_in"][7].copy_(clip_s)
+                    else:
+                        hp_pin[7] = 1.0
+                        gs["h_in"].copy_(hp_pin, non_blocking=True)
+                else:
+                    hp_pin[7] = 1.0
+                    gs["h_in"].copy_(hp_pin, non_blocking=True)
 
             em = gs["em"]
             bptrs = {
-                "P": gs["flat_p"].data_ptr(),
-                "G": gs["flat_g"].data_ptr(),
-                "M": gs["flat_m"].data_ptr(),
-                "V": gs["flat_v"].data_ptr(),
-                "Hparams": gs["hparams"].data_ptr(),
+                "P": gs["p_ptrs"].data_ptr(),
+                "G": gs["g_ptrs"].data_ptr(),
+                "M": gs["m_ptrs"].data_ptr(),
+                "V": gs["v_ptrs"].data_ptr(),
+                "H_in": gs["h_in"].data_ptr(),
+                "H_eff": gs["h_eff"].data_ptr(),
+                "S": gs["s_buf"].data_ptr(),
+                "param_lengths": gs["lens_dev"].data_ptr(),
             }
-            # Bind scratch arena under whatever name plan_megakernel_memory emitted
-            for bname in em.abi_buffer_order:
-                if bname not in bptrs:
-                    bptrs[bname] = gs["arena"].data_ptr()
-            dims_map = {"N": gs["N_pad"], "K": gs["K"], "C": gs["C"], "ONE": 1, "HP": 8}
-            args = [bptrs[b] for b in em.abi_buffer_order] + [dims_map[d] for d in em.abi_dim_order] + [
-                gs["counters"].data_ptr(),
-                gs["cursors"].data_ptr(),
-                0,
-                0,
-                gs["num_ctas"],
-                torch.cuda.current_stream().cuda_stream,
-            ]
+            dims_map = {"NUM_PARAMS": gs["n_params"]}
+            args = (
+                [bptrs[b] for b in em.abi_buffer_order]
+                + [dims_map[d] for d in em.abi_dim_order]
+                + [
+                    gs["counters"].data_ptr(),
+                    gs["cursors"].data_ptr(),
+                    0,
+                    0,
+                    gs["num_ctas"],
+                    torch.cuda.current_stream().cuda_stream,
+                ]
+            )
             rc = gs["launch"](*args)
             if rc != 0:
                 raise RuntimeError(f"MegaClipAdamW persistent kernel launch failed with code {rc}")

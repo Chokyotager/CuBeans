@@ -1,0 +1,79 @@
+name: Upstream Bean Compatibility CI
+
+on:
+  schedule:
+    # Run nightly at 03:00 UTC against latest upstream Chokyotager/Bean
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      bean_ref:
+        description: "Upstream Bean branch, tag, or commit SHA to test against"
+        required: false
+        default: "main"
+        type: string
+  repository_dispatch:
+    types:
+      - bean-upstream-updated
+
+concurrency:
+  group: cubeans-upstream-bean-${{ github.event.inputs.bean_ref || 'main' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  upstream-bean-compat:
+    name: Test CuBeans against Upstream Bean
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout CuBeans
+        uses: actions/checkout@v4
+
+      - name: Checkout Upstream Chokyotager/Bean
+        uses: actions/checkout@v4
+        with:
+          repository: Chokyotager/Bean
+          ref: ${{ github.event.inputs.bean_ref || github.event.client_payload.bean_ref || 'main' }}
+          path: external/Bean
+
+      - name: Record Upstream Bean commit info
+        id: bean_info
+        run: |
+          SHA=$(git -C external/Bean rev-parse --short HEAD)
+          SUBJECT=$(git -C external/Bean log -1 --pretty=%s)
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "subject=${SUBJECT}" >> "$GITHUB_OUTPUT"
+          echo "Testing CuBeans against upstream Bean @ ${SHA}: ${SUBJECT}"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install pytest numpy scikit-learn
+          python -m pip install --no-deps -e .
+
+      - name: Run full CuBeans spec, MegaGraph & CPU verification against Upstream Bean
+        env:
+          CUDA_VISIBLE_DEVICES: ""
+        run: pytest -v tests/test_cpu_ci.py
+
+      - name: Write Upstream Compatibility Summary
+        if: always()
+        run: |
+          {
+            echo "## Upstream Bean Compatibility Report"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| **Bean ref** | \`${{ github.event.inputs.bean_ref || github.event.client_payload.bean_ref || 'main' }}\` |"
+            echo "| **Bean commit** | \`${{ steps.bean_info.outputs.sha }}\` — ${{ steps.bean_info.outputs.subject }} |"
+            echo "| **CuBeans commit** | \`${GITHUB_SHA::8}\` |"
+            echo "| **Status** | \`${{ job.status }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

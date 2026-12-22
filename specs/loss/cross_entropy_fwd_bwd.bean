@@ -1,0 +1,38 @@
+// Fused 1-Pass Cross-Entropy Forward + Immediate dLogits (for Chunked Fused Linear Cross-Entropy)
+// Eliminates the redundant `sum_s` fold, eliminates saving/loading `lse[R]`, and fuses fwd + bwd
+// into ONE single CUDA kernel launch per chunk (cutting chunk DRAM reads from 3x -> 2x!).
+// ignore_index is encoded via `target[r] < 0`; `use_softcap=0` eliminates tanh via mode_consts.
+bean cross_entropy_fwd_bwd(
+    Z: f32[R, V],
+    dloss: f32[R],
+    target: i32[R],
+    z_loss_weight: f32,
+    softcap: f32,
+    use_softcap: i32
+) -> (loss: f32[R], dZ: f32[R, V]) {
+  par r in 0..R {
+    let tgt = target[r]
+    let valid = tgt >= 0
+    let (m, l) = tile_fold v in 0..V using OnlineLSE {
+      let s = mask(use_softcap == 0, Z[r, v], softcap * tanh(Z[r, v] / softcap))
+      lift_lse(s)
+    }
+    let lse_val = m + log(l)
+    let z_tgt = Z[r, clamp_idx(tgt, V)]
+    let s_tgt = mask(use_softcap == 0, z_tgt, softcap * tanh(z_tgt / softcap))
+    let total = (lse_val - s_tgt) + z_loss_weight * lse_val * lse_val
+    loss[r] := mask(valid, total, 0.0)
+    let dl_r = mask(valid, dloss[r], 0.0)
+    let p_scale = 1.0 + 2.0 * z_loss_weight * lse_val
+    par v in 0..V {
+      let z_val = Z[r, v]
+      let t = mask(use_softcap == 0, 0.0, tanh(z_val / softcap))
+      let s = mask(use_softcap == 0, z_val, softcap * t)
+      let p = exp(s - lse_val)
+      let hit = mask(v == tgt, 1.0, 0.0)
+      let d_s = (p_scale * p - hit) * dl_r
+      let ds_dz = mask(use_softcap == 0, 1.0, 1.0 - t * t)
+      dZ[r, v] := d_s * ds_dz
+    }
+  }
+}

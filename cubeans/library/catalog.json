@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "total_specs": 159,
-  "specs_with_evolved_schedules": 144,
+  "total_specs": 176,
+  "specs_with_evolved_schedules": 175,
   "kernels": {
     "act/fused_swiglu_linear_fwd": {
       "category": "act",
@@ -2566,6 +2566,22 @@
           "smem_bytes": 0,
           "strict_v1_ok": true,
           "source_report": "suite54_p2_gqa_flex_attn_bwd_dq_f32_report.json"
+        },
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [],
+          "schedule_overrides": {
+            "p0.tile_q": 64,
+            "f0.tile_chunk": 32,
+            "f0.pipe_stages": 1,
+            "p0.cta_order": "row",
+            "f0.math_mode": "fast"
+          },
+          "cand_ms": 0.4583,
+          "regs": 168,
+          "spill_bytes": 0,
+          "source_report": "bean_v04_alpha2_p1_8_sweep"
         }
       }
     },
@@ -14717,6 +14733,64 @@
           "cand_ms": 0.0296,
           "regs": 40,
           "spill_bytes": 0
+        }
+      }
+    },
+    "loss/cross_entropy_fwd_bwd": {
+      "spec_id": "loss/cross_entropy_fwd_bwd",
+      "category": "loss",
+      "path": "specs/loss/cross_entropy_fwd_bwd.bean",
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [],
+          "schedule_overrides": {
+            "p0.block_size": 512,
+            "f0.vec_width": 8,
+            "f0.unroll": 4,
+            "p1.unroll": 4,
+            "f0.math_mode": "fast",
+            "p1.math_mode": "fast"
+          },
+          "cand_ms": 0.5942,
+          "regs": 38,
+          "spill_bytes": 0,
+          "source_report": "bean_v04_alpha2_ce_fwd_bwd_sweep"
+        },
+        "sm_89:f16": {
+          "arch": "sm_89",
+          "dtype": "f16",
+          "q_vec": [],
+          "schedule_overrides": {
+            "p0.block_size": 512,
+            "f0.vec_width": 8,
+            "f0.unroll": 2,
+            "p1.unroll": 2,
+            "f0.math_mode": "fast",
+            "p1.math_mode": "fast"
+          },
+          "cand_ms": 0.5907,
+          "regs": 30,
+          "spill_bytes": 0,
+          "source_report": "bean_v04_alpha2_ce_fwd_bwd_sweep"
+        },
+        "sm_89:f32": {
+          "arch": "sm_89",
+          "dtype": "f32",
+          "q_vec": [],
+          "schedule_overrides": {
+            "p0.block_size": 512,
+            "f0.vec_width": 4,
+            "f0.unroll": 2,
+            "p1.unroll": 2,
+            "f0.math_mode": "fast",
+            "p1.math_mode": "fast"
+          },
+          "cand_ms": 1.2586,
+          "regs": 30,
+          "spill_bytes": 0,
+          "source_report": "bean_v04_alpha2_ce_fwd_bwd_sweep"
         }
       }
     }

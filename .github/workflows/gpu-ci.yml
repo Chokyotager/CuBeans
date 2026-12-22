@@ -1,0 +1,60 @@
+name: CuBeans GPU CI (Self-Hosted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bean_ref:
+        description: "Optional upstream Bean ref (leave blank to use pinned submodule)"
+        required: false
+        default: ""
+        type: string
+      test_filter:
+        description: "Optional pytest -k filter expression"
+        required: false
+        default: ""
+        type: string
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: cubeans-gpu-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gpu-tests:
+    name: Full CUDA Kernel & Megakernel Suite
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.label.name == 'run-gpu-ci')
+    runs-on: [self-hosted, linux, gpu]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout CuBeans (with pinned Bean submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Optionally override external/Bean with upstream ref
+        if: ${{ github.event.inputs.bean_ref != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: Chokyotager/Bean
+          ref: ${{ github.event.inputs.bean_ref }}
+          path: external/Bean
+
+      - name: Print GPU & toolchain info
+        run: |
+          nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+          nvcc --version | tail -n 2
+          python3 -c "import torch; print('torch:', torch.__version__, 'cuda:', torch.version.cuda, 'avail:', torch.cuda.is_available())"
+
+      - name: Run CPU + GPU test suites
+        run: |
+          if [ -n "${{ github.event.inputs.test_filter }}" ]; then
+            pytest -v tests/test_cpu_ci.py tests/test_cubeans_package.py -k "${{ github.event.inputs.test_filter }}"
+          else
+            pytest -v tests/test_cpu_ci.py tests/test_cubeans_package.py tests/test_new_primitives_v03.py tests/test_model_training.py
+          fi
