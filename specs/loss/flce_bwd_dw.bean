@@ -1,0 +1,36 @@
+// Parameterized Zero-Memory Fused Linear Cross-Entropy Backward dW (FLCE dWeight)
+// Streams over tokens BT using SumVec(D) without materializing [BT, V] logits!
+// Supports label smoothing, Z-loss, soft-capping, and ignore_index (target < 0).
+bean flce_bwd_dw(
+    H: f32[BT, D],
+    W: f32[V, D],
+    lse: f32[BT],
+    dloss: f32[BT],
+    target: i32[BT],
+    label_smoothing: f32,
+    z_loss_weight: f32,
+    softcap: f32,
+    use_softcap: i32
+) -> (dW: f32[V, D]) {
+  par v in 0..V {
+    let one_m_ls = 1.0 - label_smoothing
+    let ls_inv_v = label_smoothing / f32(V)
+    let dW_vec = tile_fold t in 0..BT using SumVec(D) {
+      let tgt = target[t]
+      let lse_t = lse[t]
+      let dl_t = mask(tgt < 0, 0.0, dloss[t])
+      let p_scale = 1.0 + 2.0 * z_loss_weight * lse_t
+      let z_raw = contract(W[v, :], H[t, :]^T)
+      let th = mask(use_softcap == 0, 0.0, tanh(z_raw / softcap))
+      let s = mask(use_softcap == 0, z_raw, softcap * th)
+      let p = exp(s - lse_t)
+      let hit = mask(v == tgt, 1.0, 0.0)
+      let ds = (p_scale * p - one_m_ls * hit - ls_inv_v) * dl_t
+      let dz = ds * mask(use_softcap == 0, 1.0, 1.0 - th * th)
+      dz * H[t, :]
+    }
+    par d in 0..D {
+      dW[v, d] := dW_vec[d]
+    }
+  }
+}

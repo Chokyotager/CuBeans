@@ -1,0 +1,17 @@
+// Full-Sequence Mamba-2 / Gated Linear Recurrence Parallel Scan Forward (`tile_scan`)
+// Computes h[b, h, t] = A[b, h, t] * h[b, h, t - 1] + X[b, h, t] across full sequence T!
+bean mamba2_linear_recurrence_scan_fwd(
+    A: f32[B, H, T],
+    X: f32[B, H, T]
+) -> (Y: f32[B, H, T]) {
+  par b in 0..B {
+    par h in 0..H {
+      let (cumA, H_seq) = tile_scan t in 0..T using LinearRecurrence {
+        (A[b, h, t], X[b, h, t])
+      }
+      par t in 0..T {
+        Y[b, h, t] := H_seq[t]
+      }
+    }
+  }
+}

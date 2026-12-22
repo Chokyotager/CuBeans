@@ -1,0 +1,13 @@
+// MoE Batched / Grouped Expert Linear GEMM Forward (E experts x M_e tokens x N out x K in)
+bean moe_grouped_gemm_fwd(
+    X: bf16[E, M, K],
+    W: bf16[E, N, K]
+) -> (Y: bf16[E, M, N]) {
+  par e in 0..E {
+    par m in 0..M {
+      par n in 0..N {
+        Y[e, m, n] := contract(X[e, m, :], W[e, n, :]^T)
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+// vLLM Fused Half-Split RoPE + Per-Head FP8 E4M3 KV-Cache Quantisation Forward
+// Applies RoPE to K[bh, t, 2, Dh] and quantizes rotated K and V to native f8e4m3 using per-head scales.
+bean rope_kv_fp8_quant_fwd(
+    K: bf16[BH, T, 2, Dh],
+    V: bf16[BH, T, 2, Dh],
+    Cos: f32[T, Dh],
+    Sin: f32[T, Dh],
+    K_scale: f32[BH],
+    V_scale: f32[BH]
+) -> (K_fp8: f8e4m3[BH, T, 2, Dh], V_fp8: f8e4m3[BH, T, 2, Dh]) {
+  par bh in 0..BH {
+    par t in 0..T {
+      par d in 0..Dh {
+        let ks = K_scale[bh]
+        let vs = V_scale[bh]
+        let k0 = K[bh, t, 0, d]
+        let k1 = K[bh, t, 1, d]
+        let c = Cos[t, d]
+        let s = Sin[t, d]
+        K_fp8[bh, t, 0, d] := quant_f8e4m3(k0 * c - k1 * s, ks)
+        K_fp8[bh, t, 1, d] := quant_f8e4m3(k1 * c + k0 * s, ks)
+        V_fp8[bh, t, 0, d] := quant_f8e4m3(V[bh, t, 0, d], vs)
+        V_fp8[bh, t, 1, d] := quant_f8e4m3(V[bh, t, 1, d], vs)
+      }
+    }
+  }
+}

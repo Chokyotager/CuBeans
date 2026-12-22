@@ -1,0 +1,430 @@
+"""`cubeans.compile(model)` and `torch.compile(model, backend=cubeans.backend)` FX+Inductor backend.
+
+`cubeans.backend` composes CuBeans' verified Bean CUDA kernels WITH PyTorch Inductor:
+  1. Rewrites recognized norm, attention (including unwrapping `repeat_interleave` GQA into
+     native GQA FlashAttention!), and cross-entropy subgraphs to `torch.ops.cubeans.*`.
+  2. Hands the rewritten FX graph to `torch._inductor.compile_fx` so Inductor fuses all
+     surrounding glue ops (RoPE, residual adds, reshapes, GEMM layouts) while keeping
+     CuBeans' verified zero-spill kernels intact in both forward and backward passes.
+"""
+
+from __future__ import annotations
+
+import operator
+from typing import Any, Callable, List, Optional, Tuple
+import warnings
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from cubeans import ops
+from cubeans.integrations.huggingface import apply_to_model
+from cubeans.ops.torch_ops import set_runtime_config
+
+
+def _unwrap_view_chain(node: Any) -> Tuple[Any, List[torch.fx.Node]]:
+    """Unwrap chains of `.view(...)` / `.reshape(...)` / `.contiguous()` returning `(src, wrappers)`."""
+    wrappers: List[torch.fx.Node] = []
+    cur = node
+    while isinstance(cur, torch.fx.Node):
+        if cur.op == "call_method" and cur.target in ("view", "reshape", "contiguous"):
+            wrappers.append(cur)
+            cur = cur.args[0]
+        elif cur.op == "call_function" and cur.target in (torch.reshape,):
+            wrappers.append(cur)
+            cur = cur.args[0]
+        else:
+            break
+    return cur, wrappers
+
+
+def _match_unbiased_linear(gm: torch.fx.GraphModule, node: Any) -> Optional[Tuple[Any, Any]]:
+    """If `node` is an unbiased linear (`F.linear(h, W)` or unbiased `nn.Linear` module), return `(h, W)`."""
+    if not isinstance(node, torch.fx.Node):
+        return None
+    if node.op == "call_function" and node.target is F.linear:
+        bias = node.kwargs.get("bias", node.args[2] if len(node.args) > 2 else None)
+        if bias is None and len(node.args) >= 2:
+            return node.args[0], node.args[1]
+    if node.op == "call_module" and isinstance(node.target, str):
+        sub = gm.get_submodule(node.target)
+        if isinstance(sub, nn.Linear) and sub.bias is None and len(node.args) >= 1:
+            return node.args[0], (node.target, "weight")
+    return None
+
+
+def _unwrap_gqa_repeat_interleave(node: Any) -> Tuple[Any, Optional[Any]]:
+    """If `node` is `x.repeat_interleave(g, dim=1)`, return `(x, node)` to enable native GQA."""
+    if not isinstance(node, torch.fx.Node):
+        return node, None
+    if node.op == "call_method" and node.target == "repeat_interleave":
+        dim = node.kwargs.get("dim", node.args[2] if len(node.args) > 2 else None)
+        if dim == 1 and len(node.args) >= 2:
+            return node.args[0], node
+    if node.op == "call_function" and node.target is torch.repeat_interleave:
+        dim = node.kwargs.get("dim", node.args[2] if len(node.args) > 2 else None)
+        if dim == 1 and len(node.args) >= 2:
+            return node.args[0], node
+    return node, None
+
+
+def _rewrite_fx_graph(
+    gm: torch.fx.GraphModule,
+    *,
+    fuse_flce: bool = False,
+    flce_chunk_size: int = 512,
+) -> torch.fx.GraphModule:
+    """Lower recognized PyTorch functional ops in an FX GraphModule to `cubeans.ops.*`."""
+    graph = gm.graph
+    changed = False
+    dead_candidates: List[torch.fx.Node] = []
+
+    for node in list(graph.nodes):
+        if node.op != "call_function":
+            continue
+        tgt = node.target
+
+        # 1. F.scaled_dot_product_attention -> cubeans.ops.flash_attention (native GQA, zero repeat_interleave!)
+        if tgt is F.scaled_dot_product_attention:
+            attn_mask = node.kwargs.get("attn_mask", node.args[3] if len(node.args) > 3 else None)
+            dropout_p = float(node.kwargs.get("dropout_p", node.args[4] if len(node.args) > 4 else 0.0))
+            if attn_mask is None and dropout_p == 0.0 and len(node.args) >= 3:
+                is_causal = bool(node.kwargs.get("is_causal", node.args[5] if len(node.args) > 5 else False))
+                scale = node.kwargs.get("scale", node.args[6] if len(node.args) > 6 else None)
+                k_src, k_rep = _unwrap_gqa_repeat_interleave(node.args[1])
+                v_src, v_rep = _unwrap_gqa_repeat_interleave(node.args[2])
+                if k_rep is not None and v_rep is not None:
+                    dead_candidates.extend([k_rep, v_rep])
+                else:
+                    k_src, v_src = node.args[1], node.args[2]
+                with graph.inserting_before(node):
+                    new_node = graph.call_function(
+                        ops.flash_attention,
+                        args=(node.args[0], k_src, v_src),
+                        kwargs={"causal": is_causal, "scale": scale},
+                    )
+                node.replace_all_uses_with(new_node)
+                graph.erase_node(node)
+                changed = True
+
+        # 2. F.rms_norm -> cubeans.ops.rmsnorm (PyTorch 2.4+)
+        elif hasattr(F, "rms_norm") and tgt is F.rms_norm and len(node.args) >= 2:
+            weight = node.kwargs.get("weight", node.args[2] if len(node.args) > 2 else None)
+            eps = node.kwargs.get("eps", node.args[3] if len(node.args) > 3 else None)
+            if weight is not None:
+                with graph.inserting_before(node):
+                    new_node = graph.call_function(
+                        ops.rmsnorm,
+                        args=(node.args[0], weight),
+                        kwargs={"eps": float(eps if eps is not None else 1e-6)},
+                    )
+                node.replace_all_uses_with(new_node)
+                graph.erase_node(node)
+                changed = True
+
+        # 3. F.layer_norm -> cubeans.ops.layernorm (1D normalized_shape)
+        elif tgt is F.layer_norm and len(node.args) >= 2:
+            norm_shape = node.args[1]
+            weight = node.kwargs.get("weight", node.args[2] if len(node.args) > 2 else None)
+            bias = node.kwargs.get("bias", node.args[3] if len(node.args) > 3 else None)
+            eps = float(node.kwargs.get("eps", node.args[4] if len(node.args) > 4 else 1e-5))
+            if weight is not None and (isinstance(norm_shape, int) or (isinstance(norm_shape, (tuple, list)) and len(norm_shape) == 1)):
+                with graph.inserting_before(node):
+                    new_node = graph.call_function(
+                        ops.layernorm,
+                        args=(node.args[0], weight, bias),
+                        kwargs={"eps": eps},
+                    )
+                node.replace_all_uses_with(new_node)
+                graph.erase_node(node)
+                changed = True
+
+        # 4. F.cross_entropy -> fused_linear_cross_entropy (when `fuse_flce=True` & fed by lm_head) or cross_entropy
+        elif tgt is F.cross_entropy and len(node.args) >= 2:
+            weight = node.kwargs.get("weight", node.args[2] if len(node.args) > 2 else None)
+            if weight is None:
+                ignore_index = int(node.kwargs.get("ignore_index", node.args[4] if len(node.args) > 4 else -100))
+                reduction = str(node.kwargs.get("reduction", node.args[6] if len(node.args) > 6 else "mean"))
+                label_smoothing = float(node.kwargs.get("label_smoothing", node.args[7] if len(node.args) > 7 else 0.0))
+
+                fused_done = False
+                if fuse_flce and label_smoothing == 0.0:
+                    lin_node, view_chain = _unwrap_view_chain(node.args[0])
+                    lin_match = _match_unbiased_linear(gm, lin_node)
+                    # Only fuse if logits tensor has no external users outside this cross_entropy chain
+                    chain_single_use = all(len(w.users) == 1 for w in view_chain) and (
+                        isinstance(lin_node, torch.fx.Node) and len(lin_node.users) == 1
+                    )
+                    if lin_match is not None and chain_single_use:
+                        h_src, w_src = lin_match
+                        with graph.inserting_before(node):
+                            if isinstance(w_src, tuple):
+                                w_node = graph.get_attr(f"{w_src[0]}.{w_src[1]}")
+                            else:
+                                w_node = w_src
+                            new_node = graph.call_function(
+                                ops.fused_linear_cross_entropy,
+                                args=(h_src, w_node, node.args[1]),
+                                kwargs={
+                                    "ignore_index": ignore_index,
+                                    "reduction": reduction,
+                                    "chunk_size": int(flce_chunk_size),
+                                },
+                            )
+                        node.replace_all_uses_with(new_node)
+                        graph.erase_node(node)
+                        dead_candidates.extend(view_chain)
+                        dead_candidates.append(lin_node)
+                        changed = True
+                        fused_done = True
+
+                if not fused_done:
+                    with graph.inserting_before(node):
+                        new_node = graph.call_function(
+                            ops.cross_entropy,
+                            args=(node.args[0], node.args[1]),
+                            kwargs={
+                                "ignore_index": ignore_index,
+                                "reduction": reduction,
+                                "label_smoothing": label_smoothing,
+                            },
+                        )
+                    node.replace_all_uses_with(new_node)
+                    graph.erase_node(node)
+                    changed = True
+
+    # 4b. Fuse `x + F.linear(h, W)` (unbiased, single-use linear) -> `cubeans.ops.linear_residual`
+    #     Only when:
+    #       1. The `add` does NOT directly feed an `rmsnorm` (otherwise Pass 5 `residual_rmsnorm`
+    #          fusion is strictly better end-to-end because it eliminates the extra norm read/write
+    #          and backward residual-add launch!).
+    #       2. Static FX shapes are in the verified winning regime (`M >= 4096, K >= 2048, N >= 1024`).
+    rmsnorm_targets = (ops.rmsnorm, torch.ops.cubeans.rmsnorm_fwd, torch.ops.cubeans.rmsnorm_fwd.default)
+
+    def _static_shape(n: Any) -> Optional[Tuple[int, ...]]:
+        if not isinstance(n, torch.fx.Node):
+            return None
+        v = n.meta.get("example_value", n.meta.get("val", None))
+        if isinstance(v, torch.Tensor):
+            try:
+                return tuple(int(s) for s in v.shape)
+            except Exception:
+                return None
+        return None
+
+    for node in list(graph.nodes):
+        if (
+            node.op == "call_function"
+            and node.target in (operator.add, torch.add)
+            and len(node.args) == 2
+            and isinstance(node.args[0], torch.fx.Node)
+            and isinstance(node.args[1], torch.fx.Node)
+        ):
+            # Preserve Pass 5 `residual_rmsnorm` fusion whenever this residual sum feeds RMSNorm!
+            if any(u.op == "call_function" and u.target in rmsnorm_targets and len(u.args) >= 1 and u.args[0] is node for u in node.users):
+                continue
+            a0, a1 = node.args[0], node.args[1]
+            m1 = _match_unbiased_linear(gm, a1)
+            m0 = _match_unbiased_linear(gm, a0) if m1 is None else None
+            if m1 is not None and len(a1.users) == 1:
+                lin_node, res_node, (h_src, w_src) = a1, a0, m1
+            elif m0 is not None and len(a0.users) == 1:
+                lin_node, res_node, (h_src, w_src) = a0, a1, m0
+            else:
+                continue
+            h_shape = _static_shape(h_src)
+            if isinstance(w_src, tuple):
+                sub_mod = gm.get_submodule(w_src[0])
+                w_shape = tuple(int(s) for s in sub_mod.weight.shape)
+            else:
+                w_shape = _static_shape(w_src)
+            if h_shape is None or w_shape is None or len(h_shape) < 2 or len(w_shape) != 2:
+                continue
+            K = h_shape[-1]
+            M = 1
+            for d in h_shape[:-1]:
+                M *= d
+            N = w_shape[0]
+            if not (M >= 4096 and K >= 2048 and N >= 1024 and (K % 32 == 0) and (N % 32 == 0)):
+                continue
+            with graph.inserting_before(node):
+                w_node = graph.get_attr(f"{w_src[0]}.{w_src[1]}") if isinstance(w_src, tuple) else w_src
+                new_node = graph.call_function(
+                    ops.linear_residual,
+                    args=(h_src, w_node, res_node),
+                )
+            node.replace_all_uses_with(new_node)
+            graph.erase_node(node)
+            dead_candidates.append(lin_node)
+            changed = True
+
+    # 5. Fuse `h = x + res` followed by `cubeans.rmsnorm_fwd(h, w, eps, offset)` -> `cubeans.ops.residual_rmsnorm`
+    for node in list(graph.nodes):
+        if node.op == "call_function" and node.target in rmsnorm_targets and len(node.args) >= 2:
+            inp = node.args[0]
+            if (
+                isinstance(inp, torch.fx.Node)
+                and inp.op == "call_function"
+                and inp.target in (operator.add, torch.add)
+                and len(inp.args) == 2
+                and isinstance(inp.args[0], torch.fx.Node)
+                and isinstance(inp.args[1], torch.fx.Node)
+            ):
+                eps = float(node.kwargs.get("eps", node.args[2] if len(node.args) > 2 else 1e-6))
+                w_off = float(node.kwargs.get("weight_offset", node.args[3] if len(node.args) > 3 else 0.0))
+                with graph.inserting_before(node):
+                    fused = graph.call_function(
+                        ops.residual_rmsnorm,
+                        args=(inp.args[0], inp.args[1], node.args[1]),
+                        kwargs={"eps": eps, "weight_offset": w_off},
+                    )
+                    y_node = graph.call_function(operator.getitem, args=(fused, 0))
+                    h_node = graph.call_function(operator.getitem, args=(fused, 1))
+                # If target was `cubeans.rmsnorm_fwd` (2-tuple `(y, rstd)`), redirect getitem(node, 0) -> y_node
+                if node.target is ops.rmsnorm:
+                    node.replace_all_uses_with(y_node)
+                    erased_ok = True
+                else:
+                    users = list(node.users)
+                    if all(u.op == "call_function" and u.target is operator.getitem and u.args[1] == 0 for u in users):
+                        for u in users:
+                            u.replace_all_uses_with(y_node)
+                            graph.erase_node(u)
+                        erased_ok = True
+                    else:
+                        erased_ok = False
+                if erased_ok:
+                    for u in list(inp.users):
+                        if u is not fused:
+                            u.replace_input_with(inp, h_node)
+                    graph.erase_node(node)
+                    if len(inp.users) == 0:
+                        graph.erase_node(inp)
+                    changed = True
+                else:
+                    graph.erase_node(h_node)
+                    graph.erase_node(y_node)
+                    graph.erase_node(fused)
+
+    for dc in dead_candidates:
+        if dc in graph.nodes and len(dc.users) == 0:
+            graph.erase_node(dc)
+
+    if changed:
+        graph.lint()
+        gm.recompile()
+    return gm
+
+
+def backend_eager(gm: torch.fx.GraphModule, example_inputs: List[torch.Tensor]) -> Callable[..., Any]:
+    """Zero-Inductor-warmup FX backend: rewrites ops to `torch.ops.cubeans.*` and runs eager."""
+    rewritten = _rewrite_fx_graph(gm)
+    return rewritten.forward
+
+
+def backend(gm: torch.fx.GraphModule, example_inputs: List[torch.Tensor]) -> Callable[..., Any]:
+    """Double-compiling `torch.compile` backend (`torch.compile(model, backend=cubeans.backend)`).
+
+    1. Rewrites recognized norm, attention (native GQA), and cross-entropy subgraphs to
+       `torch.ops.cubeans.*` (verified 0-spill Bean CUDA kernels).
+    2. Compiles the rewritten graph with PyTorch Inductor (`compile_fx`) so all surrounding
+       glue ops (RoPE, residual adds, reshapes, linear layouts) are fused automatically.
+    """
+    rewritten = _rewrite_fx_graph(gm)
+    try:
+        from torch._inductor.compile_fx import compile_fx
+        return compile_fx(rewritten, example_inputs)
+    except Exception:
+        return rewritten.forward
+
+
+def backend_min_memory_eager(gm: torch.fx.GraphModule, example_inputs: List[torch.Tensor]) -> Callable[..., Any]:
+    """Memory-optimal eager FX backend: fuses `lm_head + cross_entropy -> Chunked FLCE` (zero logits!)."""
+    rewritten = _rewrite_fx_graph(gm, fuse_flce=True, flce_chunk_size=512)
+    return rewritten.forward
+
+
+def backend_min_memory(gm: torch.fx.GraphModule, example_inputs: List[torch.Tensor]) -> Callable[..., Any]:
+    """Memory-optimal CuBeans + Inductor backend: auto-fuses `lm_head + CE -> Chunked FLCE` (zero `[BT, V]` logits)."""
+    rewritten = _rewrite_fx_graph(gm, fuse_flce=True, flce_chunk_size=512)
+    try:
+        from torch._inductor.compile_fx import compile_fx
+        return compile_fx(rewritten, example_inputs)
+    except Exception:
+        return rewritten.forward
+
+
+def compile(
+    model: nn.Module,
+    *,
+    mode: str = "default",
+    dtype: str = "auto",
+    precision: str = "auto",
+    verify_strict: bool = False,
+    fallback: str = "pytorch",
+    use_torch_compile: bool = False,
+    inductor: bool = True,
+    example_inputs: Optional[Tuple[Any, ...]] = None,
+    patch_modules: bool = True,
+) -> nn.Module:
+    """Accelerate a PyTorch / HuggingFace model with CuBeans kernels (optionally double-compiled with Inductor).
+
+    Args:
+        model: Any `torch.nn.Module` (Llama, Qwen, Mistral, Gemma, DeepSeek, or custom Transformer).
+        mode: `"default"` (use packaged/cached schedules), `"autotune"` (quick host sweep if `example_inputs`
+              provided), `"max-autotune"` (autotune + CuBeans+Inductor double-compilation), or
+              `"min-memory"` (auto-fuses `lm_head + cross_entropy -> Chunked FLCE` + selects min-memory Pareto schedules).
+        dtype: `"auto"` | `"bf16"` | `"fp16"` | `"fp32"`.
+        precision: `"auto"` (keep native BF16/FP16 linears) or `"fp8"` (dynamic per-row FP8 E4M3 Tensor Cores
+                   via `cubeans.nn.FP8Linear` on Transformer block linears, keeping embeddings & `lm_head` in BF16).
+        verify_strict: Require Lean 4 `strict_v1` certificates before caching JIT kernels.
+        fallback: `"pytorch"` (4-tier graceful fallback) or `"raise"` (strict error on unsupported ops).
+        use_torch_compile: Wrap with `torch.compile(..., backend=cubeans.backend)` (composing CuBeans + Inductor!).
+        inductor: When `use_torch_compile=True`, hand remaining glue ops to Inductor (`True`, default)
+                  or run instant eager FX (`False`, zero Inductor warmup).
+        example_inputs: Optional sample inputs for `mode="autotune"` / `"max-autotune"` / `"min-memory"`.
+        patch_modules: Replace compatible RMSNorm/LayerNorm/MLP (and FP8 Linear) modules in-place via `apply_to_model`.
+    """
+    if mode not in ("default", "autotune", "max-autotune", "min-memory"):
+        raise ValueError(f"Unsupported mode {mode!r}; expected 'default' | 'autotune' | 'max-autotune' | 'min-memory'")
+
+    mem_mode = "min-memory" if mode == "min-memory" else "default"
+    set_runtime_config(verify_strict=verify_strict, fallback=fallback, memory_mode=mem_mode)
+
+    use_fp8 = precision.lower() == "fp8"
+    if dtype in ("bf16", "bfloat16") or (use_fp8 and dtype == "auto"):
+        model = model.to(dtype=torch.bfloat16)
+    elif dtype in ("fp16", "f16", "float16"):
+        model = model.to(dtype=torch.float16)
+    elif dtype in ("fp32", "f32", "float32"):
+        model = model.to(dtype=torch.float32)
+
+    if patch_modules:
+        apply_to_model(model, inplace=True, fp8=use_fp8)
+
+    if mode in ("autotune", "max-autotune", "min-memory") and example_inputs is not None:
+        from cubeans.evolve.engine import autotune
+        obj = "min-memory" if mode == "min-memory" else "speed"
+        autotune(
+            model,
+            example_inputs=example_inputs,
+            max_candidates=16 if mode == "max-autotune" else 6,
+            cache=True,
+            objective=obj,
+        )
+
+    if use_torch_compile or mode in ("max-autotune", "min-memory"):
+        if mode == "min-memory":
+            chosen_backend = backend_min_memory if inductor else backend_min_memory_eager
+        else:
+            chosen_backend = backend if inductor else backend_eager
+        try:
+            return torch.compile(model, backend=chosen_backend)
+        except Exception as exc:
+            if fallback == "raise":
+                raise
+            warnings.warn(f"[cubeans.compile] torch.compile fallback to module-patched eager: {exc}", RuntimeWarning)
+            return model
+
+    return model

@@ -1,0 +1,30 @@
+// 3D Multimodal RoPE (mRoPE for Qwen2-VL / Flux / Wan Video) Forward
+// Applies per-axis (temporal, height, width) precomputed half-split cosines/sines indexed by Pos[B, T, 3]
+// partitioned across head-dim segments [0..dt_end), [dt_end..dh_end), [dh_end..Dhalf).
+bean mrope_3d_fwd(
+    Q: bf16[B, H, T, 2, Dhalf],
+    CosTable: f32[MaxPos, Dhalf],
+    SinTable: f32[MaxPos, Dhalf],
+    Pos: i32[B, T, 3],
+    dt_end: i32,
+    dh_end: i32
+) -> (Out: bf16[B, H, T, 2, Dhalf]) {
+  par b in 0..B {
+    par h in 0..H {
+      par t in 0..T {
+        par d in 0..Dhalf {
+          let p_t = clamp_idx(Pos[b, t, 0], MaxPos)
+          let p_h = clamp_idx(Pos[b, t, 1], MaxPos)
+          let p_w = clamp_idx(Pos[b, t, 2], MaxPos)
+          let p_sel = mask(d < dt_end, p_t, mask(d < dh_end, p_h, p_w))
+          let c = CosTable[p_sel, d]
+          let s = SinTable[p_sel, d]
+          let q0 = Q[b, h, t, 0, d]
+          let q1 = Q[b, h, t, 1, d]
+          Out[b, h, t, 0, d] := q0 * c - q1 * s
+          Out[b, h, t, 1, d] := q1 * c + q0 * s
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,2001 @@
+"""PyTorch `torch.library` operator registrations (`torch.ops.cubeans.*`) with Meta/FakeTensor
+shape inference, autograd backward kernels, active CUDA stream propagation, and 4-tier fallbacks.
+"""
+
+from __future__ import annotations
+
+import atexit
+import math
+from typing import Any, Dict, Optional, Tuple
+
+import torch
+import torch.nn.functional as F
+
+from cubeans.runtime.dispatch import get_hardware_summary, warn_once
+from cubeans.runtime.jit import BeanJITKernel, compile_kernel
+from cubeans.runtime.native import load_native_dispatcher
+
+_NATIVE = load_native_dispatcher()
+
+
+# Global runtime policy configurable via `cubeans.set_config(...)` or `cubeans.compile(...)`
+_CONFIG: Dict[str, Any] = {
+    "verify_strict": False,
+    "fallback": "pytorch",      # "pytorch" | "raise"
+    "require_zero_spill": True,
+    "memory_mode": "default",   # "default" | "min-memory"
+}
+
+
+def set_runtime_config(
+    *,
+    verify_strict: Optional[bool] = None,
+    fallback: Optional[str] = None,
+    require_zero_spill: Optional[bool] = None,
+    memory_mode: Optional[str] = None,
+) -> Dict[str, Any]:
+    if verify_strict is not None:
+        _CONFIG["verify_strict"] = bool(verify_strict)
+    if fallback is not None:
+        if fallback not in ("pytorch", "raise"):
+            raise ValueError(f"fallback must be 'pytorch' or 'raise', got {fallback!r}")
+        _CONFIG["fallback"] = fallback
+    if require_zero_spill is not None:
+        _CONFIG["require_zero_spill"] = bool(require_zero_spill)
+    if memory_mode is not None:
+        if memory_mode not in ("default", "min-memory"):
+            raise ValueError(f"memory_mode must be 'default' or 'min-memory', got {memory_mode!r}")
+        if _CONFIG["memory_mode"] != memory_mode:
+            _CONFIG["memory_mode"] = memory_mode
+            clear_fast_kernel_cache()
+    return dict(_CONFIG)
+
+
+def get_runtime_config() -> Dict[str, Any]:
+    return dict(_CONFIG)
+
+
+def _torch_to_bean_dtype(dt: torch.dtype) -> Optional[str]:
+    if dt == torch.bfloat16:
+        return "bf16"
+    if dt == torch.float16:
+        return "f16"
+    if dt == torch.float32:
+        return "f32"
+    return None
+
+
+_FAILED_JIT_KEYS: set[str] = set()
+_FAST_KERNEL_CACHE: Dict[Tuple[Any, ...], BeanJITKernel] = {}
+
+
+def clear_fast_kernel_cache() -> None:
+    _FAST_KERNEL_CACHE.clear()
+    _FAILED_JIT_KEYS.clear()
+    if _NATIVE is not None:
+        _NATIVE.clear_kernels()
+
+
+def _native_load_kernel(op_id: int, dt_code: int, dtype_str: str, hint_dims: list) -> None:
+    """One-time cold-path JIT/cache loader invoked by C++ `_cubeans_C` on first launch of `(op_id, dt)`."""
+    if _NATIVE is None:
+        return
+
+    f16_attn_dmap = {"Q": "f16", "K": "f16", "V": "f16", "O": "f16"} if dtype_str == "f16" else None
+
+    table = {
+        _NATIVE.OP_RMSNORM_FWD:           ("norm/rmsnorm_fwd_stats", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_RMSNORM_BWD:           ("norm/rmsnorm_bwd_saved", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_LAYERNORM_FWD:         ("norm/layernorm_fwd", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_LAYERNORM_BWD:         ("norm/layernorm_bwd", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_RES_RMSNORM_FWD:       ("norm/residual_rmsnorm_fwd_stats", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_RES_RMSNORM_BWD:       ("norm/residual_rmsnorm_bwd", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_SWIGLU_FWD:            ("act/swiglu_fwd", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_SWIGLU_BWD:            ("act/swiglu_bwd", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_GEGLU_FWD:             ("act/geglu_fwd", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_GEGLU_BWD:             ("act/geglu_bwd", dtype_str, None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_ROPE_FWD:              ("pos/rope_fwd", dtype_str, None, ("BH", "T", "Dh"), "default", None, "auto"),
+        _NATIVE.OP_ROPE_BWD:              ("pos/rope_bwd", dtype_str, None, ("BH", "T", "Dh"), "default", None, "auto"),
+        _NATIVE.OP_SOFTMAX_FWD:           ("softmax/softmax_fwd", dtype_str, None, ("R", "C"), "default", None, "auto"),
+        _NATIVE.OP_SOFTMAX_BWD:           ("softmax/softmax_bwd", dtype_str, None, ("R", "C"), "default", None, "auto"),
+        _NATIVE.OP_CE_FWD:                ("loss/cross_entropy_fwd", dtype_str, None, ("R", "V"), "default", None, "auto"),
+        _NATIVE.OP_CE_BWD:                ("loss/cross_entropy_bwd", dtype_str, None, ("R", "V"), "default", None, "auto"),
+        _NATIVE.OP_FLASH_ATTN_D64_ROW:    ("attention/gqa_flash_attn_fwd", "native", f16_attn_dmap, ("B", "H", "N", "D", "H_kv", "M"), f"d64_row_{dtype_str}", None, "fast_math"),
+        _NATIVE.OP_FLASH_ATTN_D64_GQA:    ("attention/gqa_flash_attn_fwd", "native", f16_attn_dmap, ("B", "H", "N", "D", "H_kv", "M"), f"d64_gqa_swizzle_{dtype_str}", None, "fast_math"),
+        _NATIVE.OP_FLASH_ATTN_D128_ROW:   ("attention/gqa_flash_attn_fwd", "native", f16_attn_dmap, ("B", "H", "N", "D", "H_kv", "M"), f"d128_row_{dtype_str}", None, "fast_math"),
+        _NATIVE.OP_FLASH_ATTN_D128_GQA:   ("attention/gqa_flash_attn_fwd", "native", f16_attn_dmap, ("B", "H", "N", "D", "H_kv", "M"), f"d128_gqa_swizzle_{dtype_str}", None, "fast_math"),
+        _NATIVE.OP_FLEX_WIN_D64:          ("attention/gqa_flex_window_fwd", "native", f16_attn_dmap, ("B", "H", "Nq", "D", "H_kv", "Nkv"), f"win_d64_gqa_swizzle_{dtype_str}", None, "fast_math"),
+        _NATIVE.OP_FLEX_WIN_D128:         ("attention/gqa_flex_window_fwd", "native", f16_attn_dmap, ("B", "H", "Nq", "D", "H_kv", "Nkv"), f"win_d128_gqa_swizzle_{dtype_str}", None, "fast_math"),
+        _NATIVE.OP_FLEX_SINKWIN_D64:      ("attention/gqa_flex_sinks_window_fwd", "native", f16_attn_dmap, ("B", "H", "Nq", "D", "H_kv", "Nkv"), f"sinkwin_d64_gqa_swizzle_{dtype_str}", None, "fast_math"),
+        _NATIVE.OP_FLEX_SINKWIN_D128:     ("attention/gqa_flex_sinks_window_fwd", "native", f16_attn_dmap, ("B", "H", "Nq", "D", "H_kv", "Nkv"), f"sinkwin_d128_gqa_swizzle_{dtype_str}", None, "fast_math"),
+        _NATIVE.OP_FP8_QUANT:             ("quant/fp8_rowwise_quant_fwd", "native", None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_RES_RMSNORM_FP8_QUANT: ("quant/residual_rmsnorm_fp8_quant_fwd", "native", None, ("R", "D"), "default", None, "auto"),
+        _NATIVE.OP_GEMM_RES_BF16:         ("gemm/dense_gemm_epilogue_fwd", "native", None, ("M", "K", "N"), "bf16_res_down", None, "fast_math"),
+        _NATIVE.OP_GEMM_SILU_BF16:        ("gemm/dense_gemm_epilogue_fwd", "native", None, ("M", "K", "N"), "bf16_silu_gate", None, "fast_math"),
+        _NATIVE.OP_FP8_GEMM:              ("quant/fp8_gemm_fwd", "native", None, ("M", "K", "N"), "fp8_2816x1024", None, "fast_math"),
+        _NATIVE.OP_LIN_REC_SCAN:          ("ssm/mamba2_linear_recurrence_scan_fwd", dtype_str, None, ("B", "H", "T"), "default", None, "auto"),
+        _NATIVE.OP_GRN_DECAY_SCAN:        ("ssm/grn_decay_scan_fwd", dtype_str, None, ("B", "H", "T"), "default", None, "auto"),
+        _NATIVE.OP_ADAMW_STEP:            ("optim/fused_adamw", dtype_str, None, ("N",), "default", None, "fast_math"),
+    }
+    entry = table.get(op_id)
+    if entry is None:
+        _NATIVE.mark_slot_failed(op_id, dt_code)
+        return
+    spec_id, eff_dt, dmap, dnames, regime, ov, fpc = entry
+    dims_dict = {n: int(v) for n, v in zip(dnames, hint_dims)} if len(hint_dims) == len(dnames) else None
+    kern = _try_get_kernel(
+        spec_id,
+        dtype=eff_dt,
+        dtype_map=dmap,
+        dims=dims_dict,
+        regime=regime,
+        schedule_overrides=ov,
+        fp_contract=fpc,
+    )
+    if kern is not None:
+        _NATIVE.register_kernel(
+            op_id,
+            dt_code,
+            str(kern.so_path),
+            f"cubeans_launch_{kern.kernel_name}",
+            kern.grid_expr[0],
+            kern.grid_expr[1],
+            kern.grid_expr[2],
+            list(kern.dim_names),
+        )
+    else:
+        _NATIVE.mark_slot_failed(op_id, dt_code)
+
+
+if _NATIVE is not None:
+    _NATIVE.set_loader_callback(_native_load_kernel)
+    atexit.register(_NATIVE.shutdown)
+
+
+def _try_get_kernel(
+    spec_id: str,
+    *,
+    dtype: str,
+    dtype_map: Optional[Dict[str, str]] = None,
+    dims: Optional[Dict[str, int]] = None,
+    regime: str = "default",
+    schedule_overrides: Optional[Dict[str, Any]] = None,
+    fp_contract: str = "auto",
+) -> Optional[BeanJITKernel]:
+    # O(1) hot-path lookup (zero disk I/O, zero hashing, zero schedule resolution!)
+    vs = bool(_CONFIG["verify_strict"])
+    zs = bool(_CONFIG["require_zero_spill"])
+    eff_regime = "min_memory" if (_CONFIG.get("memory_mode") == "min-memory" and regime == "default") else regime
+    fast_key = (spec_id, dtype, eff_regime, vs, zs, fp_contract)
+    kern = _FAST_KERNEL_CACHE.get(fast_key)
+    if kern is not None:
+        return kern
+
+    hw = get_hardware_summary()
+    if hw.backend != "cuda" or not hw.has_nvcc:
+        if _CONFIG["fallback"] == "raise":
+            raise RuntimeError(f"CuBeans CUDA kernel {spec_id} unavailable: backend={hw.backend}, nvcc={hw.nvcc_path}")
+        warn_once(f"no_cuda:{spec_id}", f"[cubeans] CUDA/nvcc unavailable for {spec_id}; falling back to PyTorch eager.")
+        return None
+    fail_key = f"{spec_id}:{hw.arch}:{dtype}:{eff_regime}:{vs}:{zs}"
+    if fail_key in _FAILED_JIT_KEYS and _CONFIG["fallback"] != "raise":
+        return None
+    try:
+        kern = compile_kernel(
+            spec_id,
+            dtype=dtype,
+            dtype_map=dtype_map,
+            dims=dims,
+            regime=eff_regime,
+            schedule_overrides=schedule_overrides,
+            verify_strict=vs,
+            fp_contract=fp_contract,
+            require_zero_spill=zs,
+            hw=hw,
+        )
+        _FAST_KERNEL_CACHE[fast_key] = kern
+        return kern
+    except Exception as exc:
+        if _CONFIG["fallback"] == "raise":
+            raise
+        _FAILED_JIT_KEYS.add(fail_key)
+        warn_once(
+            f"jit_fallback:{spec_id}:{dtype}",
+            f"[cubeans] Falling back to PyTorch eager for {spec_id} ({dtype}): {exc}",
+        )
+        return None
+
+
+def _can_use_cuda(t: torch.Tensor) -> bool:
+    return t.is_cuda and _torch_to_bean_dtype(t.dtype) is not None
+
+
+# ============================================================================
+# 1. RMSNorm (1-pass training via saved Rstd: rmsnorm_fwd_stats + rmsnorm_bwd_saved)
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::rmsnorm_fwd", mutates_args=())
+    def _rmsnorm_fwd_op(x: torch.Tensor, weight: torch.Tensor, eps: float, weight_offset: float) -> Tuple[torch.Tensor, torch.Tensor]:
+        orig_shape = x.shape
+        D = orig_shape[-1]
+        x2 = x.contiguous().reshape(-1, D)
+        w = weight.contiguous().to(x2.dtype)
+        R = x2.shape[0]
+        if _can_use_cuda(x2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(x2.dtype)
+            kern = _try_get_kernel("norm/rmsnorm_fwd_stats", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                y = torch.empty_like(x2)
+                rstd = torch.empty((R,), dtype=x2.dtype, device=x2.device)
+                kern.launch({"X": x2, "W": w, "eps": float(eps), "weight_offset": float(weight_offset), "Y": y, "Rstd": rstd}, {"R": R, "D": D})
+                return y.reshape(orig_shape), rstd
+        xf = x2.float()
+        rstd_f = torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
+        y = (xf * rstd_f * (weight.float() + weight_offset)).to(x2.dtype)
+        return y.reshape(orig_shape), rstd_f.squeeze(-1).to(x2.dtype)
+
+    @_rmsnorm_fwd_op.register_fake
+    def _(x: torch.Tensor, weight: torch.Tensor, eps: float, weight_offset: float) -> Tuple[torch.Tensor, torch.Tensor]:
+        R = x.numel() // x.shape[-1]
+        return torch.empty_like(x, memory_format=torch.contiguous_format), x.new_empty((R,))
+
+    @torch.library.custom_op("cubeans::rmsnorm_bwd", mutates_args=())
+    def _rmsnorm_bwd_op(
+        x: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, rstd: torch.Tensor, weight_offset: float
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        orig_shape = x.shape
+        D = orig_shape[-1]
+        x2 = x.contiguous().reshape(-1, D)
+        dy2 = dy.contiguous().reshape(-1, D).to(x2.dtype)
+        w = weight.contiguous().to(x2.dtype)
+        rs = rstd.contiguous().reshape(-1).to(x2.dtype)
+        R = x2.shape[0]
+        if _can_use_cuda(x2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(x2.dtype)
+            kern = _try_get_kernel("norm/rmsnorm_bwd_saved", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                dx = torch.empty_like(x2)
+                dw_f32 = torch.empty((D,), dtype=torch.float32, device=x2.device)
+                kern.launch(
+                    {"X": x2, "W": w, "dY": dy2, "Rstd": rs, "weight_offset": float(weight_offset), "dX": dx, "dW": dw_f32},
+                    {"R": R, "D": D},
+                )
+                return dx.reshape(orig_shape), dw_f32.to(weight.dtype)
+        xf, wf, dyf, rsf = x2.float(), weight.float() + weight_offset, dy2.float(), rs.float().unsqueeze(-1)
+        x_hat = xf * rsf
+        dw = (dyf * x_hat).sum(dim=0)
+        m = (dyf * wf * x_hat).mean(dim=-1, keepdim=True)
+        dx = (dyf * wf - x_hat * m) * rsf
+        return dx.reshape(orig_shape).to(x.dtype), dw.to(weight.dtype)
+
+    @_rmsnorm_bwd_op.register_fake
+    def _(x: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, rstd: torch.Tensor, weight_offset: float) -> Tuple[torch.Tensor, torch.Tensor]:
+        return torch.empty_like(x, memory_format=torch.contiguous_format), torch.empty_like(weight, memory_format=torch.contiguous_format)
+
+
+def _rmsnorm_setup(ctx, inputs, output):
+    x, weight, _eps, weight_offset = inputs
+    _y, rstd = output
+    ctx.save_for_backward(x, weight, rstd)
+    ctx.weight_offset = weight_offset
+
+
+def _rmsnorm_backward(ctx, grad_out, _grad_rstd):
+    x, weight, rstd = ctx.saved_tensors
+    dx, dw = torch.ops.cubeans.rmsnorm_bwd(x, weight, grad_out, rstd, ctx.weight_offset)
+    return dx, dw, None, None
+
+
+torch.library.register_autograd("cubeans::rmsnorm_fwd", _rmsnorm_backward, setup_context=_rmsnorm_setup)
+
+
+def rmsnorm(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6, weight_offset: float = 0.0) -> torch.Tensor:
+    y, _rstd = torch.ops.cubeans.rmsnorm_fwd(x, weight, float(eps), float(weight_offset))
+    return y
+
+
+# ============================================================================
+# 2. LayerNorm (forward + backward)
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::layernorm_fwd", mutates_args=())
+    def _layernorm_fwd_op(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, eps: float) -> torch.Tensor:
+        orig_shape = x.shape
+        D = orig_shape[-1]
+        x2 = x.contiguous().reshape(-1, D)
+        w = weight.contiguous().to(x2.dtype)
+        b = bias.contiguous().to(x2.dtype)
+        R = x2.shape[0]
+        if _can_use_cuda(x2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(x2.dtype)
+            kern = _try_get_kernel("norm/layernorm_fwd", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                y = torch.empty_like(x2)
+                kern.launch({"X": x2, "W": w, "B": b, "eps": float(eps), "Y": y}, {"R": R, "D": D})
+                return y.reshape(orig_shape)
+        return F.layer_norm(x.float(), (D,), weight.float(), bias.float(), eps).to(x.dtype)
+
+    @_layernorm_fwd_op.register_fake
+    def _(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, eps: float) -> torch.Tensor:
+        return torch.empty_like(x)
+
+    @torch.library.custom_op("cubeans::layernorm_bwd", mutates_args=())
+    def _layernorm_bwd_op(
+        x: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, eps: float
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        orig_shape = x.shape
+        D = orig_shape[-1]
+        x2 = x.contiguous().reshape(-1, D)
+        dy2 = dy.contiguous().reshape(-1, D).to(x2.dtype)
+        w = weight.contiguous().to(x2.dtype)
+        R = x2.shape[0]
+        if _can_use_cuda(x2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(x2.dtype)
+            kern = _try_get_kernel("norm/layernorm_bwd", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                dx = torch.empty_like(x2)
+                dw_f32 = torch.empty((D,), dtype=torch.float32, device=x2.device)
+                db_f32 = torch.empty((D,), dtype=torch.float32, device=x2.device)
+                kern.launch(
+                    {"X": x2, "W": w, "dY": dy2, "eps": float(eps), "dX": dx, "dW": dw_f32, "dB": db_f32},
+                    {"R": R, "D": D},
+                )
+                return dx.reshape(orig_shape), dw_f32.to(weight.dtype), db_f32.to(weight.dtype)
+        xf, wf, dyf = x2.float(), weight.float(), dy2.float()
+        mean = xf.mean(dim=-1, keepdim=True)
+        var = (xf - mean).pow(2).mean(dim=-1, keepdim=True)
+        rstd = torch.rsqrt(var + eps)
+        x_hat = (xf - mean) * rstd
+        dw = (dyf * x_hat).sum(dim=0)
+        db = dyf.sum(dim=0)
+        dyw = dyf * wf
+        dx = (dyw - dyw.mean(dim=-1, keepdim=True) - x_hat * (dyw * x_hat).mean(dim=-1, keepdim=True)) * rstd
+        return dx.reshape(orig_shape).to(x.dtype), dw.to(weight.dtype), db.to(weight.dtype)
+
+    @_layernorm_bwd_op.register_fake
+    def _(x: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, eps: float) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        return torch.empty_like(x), torch.empty_like(weight), torch.empty_like(weight)
+
+
+def _layernorm_setup(ctx, inputs, output):
+    x, weight, _bias, eps = inputs
+    ctx.save_for_backward(x, weight)
+    ctx.eps = eps
+
+
+def _layernorm_backward(ctx, grad_out):
+    x, weight = ctx.saved_tensors
+    dx, dw, db = torch.ops.cubeans.layernorm_bwd(x, weight, grad_out, ctx.eps)
+    return dx, dw, db, None
+
+
+torch.library.register_autograd("cubeans::layernorm_fwd", _layernorm_backward, setup_context=_layernorm_setup)
+
+
+def layernorm(x: torch.Tensor, weight: torch.Tensor, bias: Optional[torch.Tensor] = None, eps: float = 1e-5) -> torch.Tensor:
+    if bias is None:
+        bias = torch.zeros_like(weight)
+    return torch.ops.cubeans.layernorm_fwd(x, weight, bias, float(eps))
+
+
+# ============================================================================
+# 3. Fused Residual + RMSNorm (forward + backward)
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::residual_rmsnorm_fwd", mutates_args=())
+    def _res_rmsnorm_fwd_op(
+        x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor, eps: float, weight_offset: float
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        orig_shape = x.shape
+        D = orig_shape[-1]
+        x2 = x.contiguous().reshape(-1, D)
+        r2 = residual.contiguous().reshape(-1, D).to(x2.dtype)
+        w = weight.contiguous().to(x2.dtype)
+        R = x2.shape[0]
+        if _can_use_cuda(x2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(x2.dtype)
+            kern = _try_get_kernel("norm/residual_rmsnorm_fwd_stats", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                y = torch.empty_like(x2)
+                h = torch.empty_like(x2)
+                rstd = torch.empty((R,), dtype=x2.dtype, device=x2.device)
+                kern.launch(
+                    {"X": x2, "Res": r2, "W": w, "eps": float(eps), "weight_offset": float(weight_offset), "Y": y, "H": h, "Rstd": rstd},
+                    {"R": R, "D": D},
+                )
+                return y.reshape(orig_shape), h.reshape(orig_shape), rstd
+        hf = x2.float() + r2.float()
+        rstd_f = torch.rsqrt(hf.pow(2).mean(dim=-1, keepdim=True) + eps)
+        y = (hf * rstd_f * (weight.float() + weight_offset)).to(x2.dtype)
+        return y.reshape(orig_shape), hf.to(x2.dtype).reshape(orig_shape), rstd_f.squeeze(-1).to(x2.dtype)
+
+    @_res_rmsnorm_fwd_op.register_fake
+    def _(x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor, eps: float, weight_offset: float):
+        R = x.numel() // x.shape[-1]
+        return (
+            torch.empty_like(x, memory_format=torch.contiguous_format),
+            torch.empty_like(x, memory_format=torch.contiguous_format),
+            x.new_empty((R,)),
+        )
+
+    @torch.library.custom_op("cubeans::residual_rmsnorm_bwd", mutates_args=())
+    def _res_rmsnorm_bwd_op(
+        h: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, dh_next: torch.Tensor, rstd: torch.Tensor, weight_offset: float
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        orig_shape = h.shape
+        D = orig_shape[-1]
+        h2 = h.contiguous().reshape(-1, D)
+        dy2 = dy.contiguous().reshape(-1, D).to(h2.dtype)
+        dh2 = dh_next.contiguous().reshape(-1, D).to(h2.dtype)
+        w = weight.contiguous().to(h2.dtype)
+        rs = rstd.contiguous().reshape(-1).to(h2.dtype)
+        R = h2.shape[0]
+        if _can_use_cuda(h2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(h2.dtype)
+            kern = _try_get_kernel("norm/residual_rmsnorm_bwd", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                dx = torch.empty_like(h2)
+                dres = torch.empty_like(h2)
+                dw_f32 = torch.empty((D,), dtype=torch.float32, device=h2.device)
+                kern.launch(
+                    {
+                        "H": h2, "W": w, "dY": dy2, "dH_next": dh2, "Rstd": rs,
+                        "weight_offset": float(weight_offset), "dX": dx, "dRes": dres, "dW": dw_f32,
+                    },
+                    {"R": R, "D": D},
+                )
+                return dx.reshape(orig_shape), dres.reshape(orig_shape), dw_f32.to(weight.dtype)
+        hf, wf, dyf, dhf = h2.float(), weight.float() + weight_offset, dy2.float(), dh2.float()
+        rsf = rs.float().unsqueeze(-1)
+        x_hat = hf * rsf
+        dw = (dyf * x_hat).sum(dim=0)
+        m = (dyf * wf * x_hat).mean(dim=-1, keepdim=True)
+        dh = (dyf * wf - x_hat * m) * rsf + dhf
+        return dh.reshape(orig_shape).to(h.dtype), dh.reshape(orig_shape).to(h.dtype), dw.to(weight.dtype)
+
+    @_res_rmsnorm_bwd_op.register_fake
+    def _(h: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, dh_next: torch.Tensor, rstd: torch.Tensor, weight_offset: float):
+        return (
+            torch.empty_like(h, memory_format=torch.contiguous_format),
+            torch.empty_like(h, memory_format=torch.contiguous_format),
+            torch.empty_like(weight, memory_format=torch.contiguous_format),
+        )
+
+
+def _res_rmsnorm_setup(ctx, inputs, output):
+    _x, _res, weight, _eps, weight_offset = inputs
+    _y, h, rstd = output
+    ctx.save_for_backward(h, weight, rstd)
+    ctx.weight_offset = weight_offset
+
+
+def _res_rmsnorm_backward(ctx, grad_y, grad_h, _grad_rstd):
+    h, weight, rstd = ctx.saved_tensors
+    if grad_y is None:
+        grad_y = torch.zeros_like(h)
+    if grad_h is None:
+        grad_h = torch.zeros_like(h)
+    dx, dres, dw = torch.ops.cubeans.residual_rmsnorm_bwd(h, weight, grad_y, grad_h, rstd, ctx.weight_offset)
+    return dx, dres, dw, None, None
+
+
+torch.library.register_autograd("cubeans::residual_rmsnorm_fwd", _res_rmsnorm_backward, setup_context=_res_rmsnorm_setup)
+
+
+def residual_rmsnorm(
+    x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6, weight_offset: float = 0.0
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    y, h, _rstd = torch.ops.cubeans.residual_rmsnorm_fwd(x, residual, weight, float(eps), float(weight_offset))
+    return y, h
+
+
+# ============================================================================
+# 4. SwiGLU & GeGLU (forward + backward)
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::swiglu_fwd", mutates_args=())
+    def _swiglu_fwd_op(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+        orig_shape = gate.shape
+        D = orig_shape[-1]
+        g2 = gate.contiguous().reshape(-1, D)
+        u2 = up.contiguous().reshape(-1, D).to(g2.dtype)
+        R = g2.shape[0]
+        if _can_use_cuda(g2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(g2.dtype)
+            kern = _try_get_kernel("act/swiglu_fwd", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                y = torch.empty_like(g2)
+                kern.launch({"G": g2, "U": u2, "Y": y}, {"R": R, "D": D})
+                return y.reshape(orig_shape)
+        return (F.silu(gate.float()) * up.float()).to(gate.dtype)
+
+    @_swiglu_fwd_op.register_fake
+    def _(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+        return torch.empty_like(gate)
+
+    @torch.library.custom_op("cubeans::swiglu_bwd", mutates_args=())
+    def _swiglu_bwd_op(gate: torch.Tensor, up: torch.Tensor, dy: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        orig_shape = gate.shape
+        D = orig_shape[-1]
+        g2 = gate.contiguous().reshape(-1, D)
+        u2 = up.contiguous().reshape(-1, D).to(g2.dtype)
+        dy2 = dy.contiguous().reshape(-1, D).to(g2.dtype)
+        R = g2.shape[0]
+        if _can_use_cuda(g2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(g2.dtype)
+            kern = _try_get_kernel("act/swiglu_bwd", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                dg = torch.empty_like(g2)
+                du = torch.empty_like(u2)
+                kern.launch({"G": g2, "U": u2, "dY": dy2, "dG": dg, "dU": du}, {"R": R, "D": D})
+                return dg.reshape(orig_shape), du.reshape(orig_shape)
+        gf, uf, dyf = g2.float(), u2.float(), dy2.float()
+        sig = torch.sigmoid(gf)
+        silu = gf * sig
+        du = dyf * silu
+        dg = dyf * uf * (sig + silu * (1.0 - sig))
+        return dg.reshape(orig_shape).to(gate.dtype), du.reshape(orig_shape).to(up.dtype)
+
+    @_swiglu_bwd_op.register_fake
+    def _(gate: torch.Tensor, up: torch.Tensor, dy: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        return torch.empty_like(gate), torch.empty_like(up)
+
+
+def _swiglu_setup(ctx, inputs, output):
+    gate, up = inputs
+    ctx.save_for_backward(gate, up)
+
+
+def _swiglu_backward(ctx, grad_out):
+    gate, up = ctx.saved_tensors
+    if torch.compiler.is_compiling():
+        # Transparent to Inductor: fuses SwiGLU backward into adjacent gradient kernels
+        gf, uf, dyf = gate.float(), up.float(), grad_out.float()
+        sig = torch.sigmoid(gf)
+        silu = gf * sig
+        return (dyf * uf * (sig + silu * (1.0 - sig))).to(gate.dtype), (dyf * silu).to(up.dtype)
+    return torch.ops.cubeans.swiglu_bwd(gate, up, grad_out)
+
+
+torch.library.register_autograd("cubeans::swiglu_fwd", _swiglu_backward, setup_context=_swiglu_setup)
+
+
+def swiglu(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+    return torch.ops.cubeans.swiglu_fwd(gate, up)
+
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::geglu_fwd", mutates_args=())
+    def _geglu_fwd_op(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+        orig_shape = gate.shape
+        D = orig_shape[-1]
+        g2 = gate.contiguous().reshape(-1, D)
+        u2 = up.contiguous().reshape(-1, D).to(g2.dtype)
+        R = g2.shape[0]
+        if _can_use_cuda(g2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(g2.dtype)
+            kern = _try_get_kernel("act/geglu_fwd", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                y = torch.empty_like(g2)
+                kern.launch({"G": g2, "U": u2, "Y": y}, {"R": R, "D": D})
+                return y.reshape(orig_shape)
+        return (F.gelu(gate.float(), approximate="tanh") * up.float()).to(gate.dtype)
+
+    @_geglu_fwd_op.register_fake
+    def _(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+        return torch.empty_like(gate)
+
+    @torch.library.custom_op("cubeans::geglu_bwd", mutates_args=())
+    def _geglu_bwd_op(gate: torch.Tensor, up: torch.Tensor, dy: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        orig_shape = gate.shape
+        D = orig_shape[-1]
+        g2 = gate.contiguous().reshape(-1, D)
+        u2 = up.contiguous().reshape(-1, D).to(g2.dtype)
+        dy2 = dy.contiguous().reshape(-1, D).to(g2.dtype)
+        R = g2.shape[0]
+        if _can_use_cuda(g2) and R > 0 and D > 0:
+            bdt = _torch_to_bean_dtype(g2.dtype)
+            kern = _try_get_kernel("act/geglu_bwd", dtype=bdt, dims={"R": R, "D": D})
+            if kern is not None:
+                dg = torch.empty_like(g2)
+                du = torch.empty_like(u2)
+                kern.launch({"G": g2, "U": u2, "dY": dy2, "dG": dg, "dU": du}, {"R": R, "D": D})
+                return dg.reshape(orig_shape), du.reshape(orig_shape)
+        gf = g2.float().detach().requires_grad_(True)
+        uf = u2.float().detach().requires_grad_(True)
+        with torch.enable_grad():
+            y = F.gelu(gf, approximate="tanh") * uf
+            dg, du = torch.autograd.grad(y, (gf, uf), dy2.float())
+        return dg.reshape(orig_shape).to(gate.dtype), du.reshape(orig_shape).to(up.dtype)
+
+    @_geglu_bwd_op.register_fake
+    def _(gate: torch.Tensor, up: torch.Tensor, dy: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        return torch.empty_like(gate), torch.empty_like(up)
+
+
+def _geglu_setup(ctx, inputs, output):
+    gate, up = inputs
+    ctx.save_for_backward(gate, up)
+
+
+def _geglu_backward(ctx, grad_out):
+    gate, up = ctx.saved_tensors
+    return torch.ops.cubeans.geglu_bwd(gate, up, grad_out)
+
+
+torch.library.register_autograd("cubeans::geglu_fwd", _geglu_backward, setup_context=_geglu_setup)
+
+
+def geglu(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+    return torch.ops.cubeans.geglu_fwd(gate, up)
+
+
+# ============================================================================
+# 5. RoPE & Fused QKNorm + RoPE (forward + backward)
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::rope_fwd", mutates_args=())
+    def _rope_fwd_op(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+        """Apply rotary embedding to `x` of shape `[B, H, T, D]` (or `[BH, T, D]`), `cos/sin: [T, D//2]`."""
+        orig_shape = x.shape
+        T, D = orig_shape[-2], orig_shape[-1]
+        Dh = D // 2
+        BH = x.numel() // (T * D)
+        x4 = x.contiguous().reshape(BH, T, 2, Dh)
+        c2 = cos.contiguous().reshape(T, Dh).to(x4.dtype)
+        s2 = sin.contiguous().reshape(T, Dh).to(x4.dtype)
+        if _can_use_cuda(x4) and D % 2 == 0 and BH > 0 and T > 0 and Dh > 0:
+            bdt = _torch_to_bean_dtype(x4.dtype)
+            kern = _try_get_kernel("pos/rope_fwd", dtype=bdt, dims={"BH": BH, "T": T, "Dh": Dh})
+            if kern is not None:
+                out = torch.empty_like(x4)
+                kern.launch({"Q": x4, "Cos": c2, "Sin": s2, "Out": out}, {"BH": BH, "T": T, "Dh": Dh})
+                return out.reshape(orig_shape)
+        xf = x4.float()
+        cf, sf = c2.float().unsqueeze(0), s2.float().unsqueeze(0)
+        o0 = xf[:, :, 0, :] * cf - xf[:, :, 1, :] * sf
+        o1 = xf[:, :, 1, :] * cf + xf[:, :, 0, :] * sf
+        return torch.stack((o0, o1), dim=2).reshape(orig_shape).to(x.dtype)
+
+    @_rope_fwd_op.register_fake
+    def _(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+        return torch.empty_like(x)
+
+    @torch.library.custom_op("cubeans::rope_bwd", mutates_args=())
+    def _rope_bwd_op(dout: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+        orig_shape = dout.shape
+        T, D = orig_shape[-2], orig_shape[-1]
+        Dh = D // 2
+        BH = dout.numel() // (T * D)
+        d4 = dout.contiguous().reshape(BH, T, 2, Dh)
+        c2 = cos.contiguous().reshape(T, Dh).to(d4.dtype)
+        s2 = sin.contiguous().reshape(T, Dh).to(d4.dtype)
+        if _can_use_cuda(d4) and D % 2 == 0 and BH > 0 and T > 0 and Dh > 0:
+            bdt = _torch_to_bean_dtype(d4.dtype)
+            kern = _try_get_kernel("pos/rope_bwd", dtype=bdt, dims={"BH": BH, "T": T, "Dh": Dh})
+            if kern is not None:
+                dq = torch.empty_like(d4)
+                kern.launch({"dOut": d4, "Cos": c2, "Sin": s2, "dQ": dq}, {"BH": BH, "T": T, "Dh": Dh})
+                return dq.reshape(orig_shape)
+        df = d4.float()
+        cf, sf = c2.float().unsqueeze(0), s2.float().unsqueeze(0)
+        g0 = df[:, :, 0, :] * cf + df[:, :, 1, :] * sf
+        g1 = df[:, :, 1, :] * cf - df[:, :, 0, :] * sf
+        return torch.stack((g0, g1), dim=2).reshape(orig_shape).to(dout.dtype)
+
+    @_rope_bwd_op.register_fake
+    def _(dout: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+        return torch.empty_like(dout)
+
+
+def _rope_setup(ctx, inputs, output):
+    _x, cos, sin = inputs
+    ctx.save_for_backward(cos, sin)
+
+
+def _rope_backward(ctx, grad_out):
+    cos, sin = ctx.saved_tensors
+    return torch.ops.cubeans.rope_bwd(grad_out, cos, sin), None, None
+
+
+torch.library.register_autograd("cubeans::rope_fwd", _rope_backward, setup_context=_rope_setup)
+
+
+def rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    """Apply rotary position embedding. Supports `cos/sin` of shape `[T, D//2]` or `[T, D]`."""
+    Dh = x.shape[-1] // 2
+    if cos.shape[-1] == 2 * Dh:
+        cos = cos[..., :Dh]
+        sin = sin[..., :Dh]
+    return torch.ops.cubeans.rope_fwd(x, cos, sin)
+
+
+@torch.library.custom_op("cubeans::qknorm_rope_fwd", mutates_args=())
+def _qknorm_rope_fwd_op(
+    x: torch.Tensor, weight: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, eps: float, weight_offset: float
+) -> torch.Tensor:
+    orig_shape = x.shape
+    T, D = orig_shape[-2], orig_shape[-1]
+    Dh = D // 2
+    BH = x.numel() // (T * D)
+    x4 = x.contiguous().reshape(BH, T, 2, Dh)
+    w2 = weight.contiguous().reshape(2, Dh).to(x4.dtype)
+    c2 = cos.contiguous().reshape(T, Dh).to(x4.dtype)
+    s2 = sin.contiguous().reshape(T, Dh).to(x4.dtype)
+    if _can_use_cuda(x4) and D % 2 == 0 and BH > 0 and T > 0 and Dh > 0:
+        bdt = _torch_to_bean_dtype(x4.dtype)
+        kern = _try_get_kernel("pos/qknorm_rope_fwd", dtype=bdt, dims={"BH": BH, "T": T, "Dh": Dh})
+        if kern is not None:
+            out = torch.empty_like(x4)
+            kern.launch(
+                {"Q": x4, "W": w2, "Cos": c2, "Sin": s2, "eps": float(eps), "weight_offset": float(weight_offset), "Out": out},
+                {"BH": BH, "T": T, "Dh": Dh},
+            )
+            return out.reshape(orig_shape)
+    xf = x.float()
+    rstd = torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
+    xn = (xf * rstd * (weight.float() + weight_offset)).reshape(BH, T, 2, Dh)
+    cf, sf = c2.float().unsqueeze(0), s2.float().unsqueeze(0)
+    o0 = xn[:, :, 0, :] * cf - xn[:, :, 1, :] * sf
+    o1 = xn[:, :, 1, :] * cf + xn[:, :, 0, :] * sf
+    return torch.stack((o0, o1), dim=2).reshape(orig_shape).to(x.dtype)
+
+
+@_qknorm_rope_fwd_op.register_fake
+def _(x: torch.Tensor, weight: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, eps: float, weight_offset: float) -> torch.Tensor:
+    return torch.empty_like(x)
+
+
+@torch.library.custom_op("cubeans::qknorm_rope_bwd", mutates_args=())
+def _qknorm_rope_bwd_op(
+    x: torch.Tensor, weight: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, dout: torch.Tensor, eps: float, weight_offset: float
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    orig_shape = x.shape
+    T, D = orig_shape[-2], orig_shape[-1]
+    Dh = D // 2
+    BH = x.numel() // (T * D)
+    x4 = x.contiguous().reshape(BH, T, 2, Dh)
+    d4 = dout.contiguous().reshape(BH, T, 2, Dh).to(x4.dtype)
+    w2 = weight.contiguous().reshape(2, Dh).to(x4.dtype)
+    c2 = cos.contiguous().reshape(T, Dh).to(x4.dtype)
+    s2 = sin.contiguous().reshape(T, Dh).to(x4.dtype)
+    if _can_use_cuda(x4) and D % 2 == 0 and BH > 0 and T > 0 and Dh > 0:
+        bdt = _torch_to_bean_dtype(x4.dtype)
+        kern = _try_get_kernel("pos/qknorm_rope_bwd", dtype=bdt, dims={"BH": BH, "T": T, "Dh": Dh})
+        if kern is not None:
+            dq = torch.empty_like(x4)
+            dw_f32 = torch.empty((2, Dh), dtype=torch.float32, device=x4.device)
+            kern.launch(
+                {
+                    "Q": x4, "W": w2, "Cos": c2, "Sin": s2, "dOut": d4,
+                    "eps": float(eps), "weight_offset": float(weight_offset), "dQ": dq, "dW": dw_f32,
+                },
+                {"BH": BH, "T": T, "Dh": Dh},
+            )
+            return dq.reshape(orig_shape), dw_f32.reshape(weight.shape).to(weight.dtype)
+    xf = x.float().detach().requires_grad_(True)
+    wf = weight.float().detach().requires_grad_(True)
+    with torch.enable_grad():
+        rstd = torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
+        xn = (xf * rstd * (wf + weight_offset)).reshape(BH, T, 2, Dh)
+        cf, sf = c2.float().unsqueeze(0), s2.float().unsqueeze(0)
+        out = torch.stack((xn[:, :, 0, :] * cf - xn[:, :, 1, :] * sf, xn[:, :, 1, :] * cf + xn[:, :, 0, :] * sf), dim=2).reshape(orig_shape)
+        dq, dw = torch.autograd.grad(out, (xf, wf), dout.float())
+    return dq.to(x.dtype), dw.to(weight.dtype)
+
+
+@_qknorm_rope_bwd_op.register_fake
+def _(x: torch.Tensor, weight: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, dout: torch.Tensor, eps: float, weight_offset: float):
+    return torch.empty_like(x), torch.empty_like(weight)
+
+
+def _qknorm_rope_setup(ctx, inputs, output):
+    x, weight, cos, sin, eps, weight_offset = inputs
+    ctx.save_for_backward(x, weight, cos, sin)
+    ctx.eps = eps
+    ctx.weight_offset = weight_offset
+
+
+def _qknorm_rope_backward(ctx, grad_out):
+    x, weight, cos, sin = ctx.saved_tensors
+    dq, dw = torch.ops.cubeans.qknorm_rope_bwd(x, weight, cos, sin, grad_out, ctx.eps, ctx.weight_offset)
+    return dq, dw, None, None, None, None
+
+
+_qknorm_rope_fwd_op.register_autograd(_qknorm_rope_backward, setup_context=_qknorm_rope_setup)
+
+
+def qknorm_rope(
+    x: torch.Tensor, weight: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, eps: float = 1e-6, weight_offset: float = 0.0
+) -> torch.Tensor:
+    Dh = x.shape[-1] // 2
+    if cos.shape[-1] == 2 * Dh:
+        cos = cos[..., :Dh]
+        sin = sin[..., :Dh]
+    return torch.ops.cubeans.qknorm_rope_fwd(x, weight, cos, sin, float(eps), float(weight_offset))
+
+
+# ============================================================================
+# 6. Softmax / LogSoftmax (forward + backward)
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::softmax_fwd", mutates_args=())
+    def _softmax_fwd_op(x: torch.Tensor, scale: float, log_mode: bool) -> torch.Tensor:
+        orig_shape = x.shape
+        C = orig_shape[-1]
+        x2 = x.contiguous().reshape(-1, C)
+        R = x2.shape[0]
+        if _can_use_cuda(x2) and R > 0 and C > 0:
+            bdt = _torch_to_bean_dtype(x2.dtype)
+            kern = _try_get_kernel("softmax/softmax_fwd", dtype=bdt, dims={"R": R, "C": C})
+            if kern is not None:
+                y = torch.empty_like(x2)
+                kern.launch({"X": x2, "scale": float(scale), "log_mode": int(log_mode), "Y": y}, {"R": R, "C": C})
+                return y.reshape(orig_shape)
+        xf = x.float() * scale
+        out = F.log_softmax(xf, dim=-1) if log_mode else F.softmax(xf, dim=-1)
+        return out.to(x.dtype)
+
+    @_softmax_fwd_op.register_fake
+    def _(x: torch.Tensor, scale: float, log_mode: bool) -> torch.Tensor:
+        return torch.empty_like(x)
+
+    @torch.library.custom_op("cubeans::softmax_bwd", mutates_args=())
+    def _softmax_bwd_op(y: torch.Tensor, dy: torch.Tensor, scale: float, log_mode: bool) -> torch.Tensor:
+        orig_shape = y.shape
+        C = orig_shape[-1]
+        y2 = y.contiguous().reshape(-1, C)
+        dy2 = dy.contiguous().reshape(-1, C).to(y2.dtype)
+        R = y2.shape[0]
+        if _can_use_cuda(y2) and R > 0 and C > 0:
+            bdt = _torch_to_bean_dtype(y2.dtype)
+            kern = _try_get_kernel("softmax/softmax_bwd", dtype=bdt, dims={"R": R, "C": C})
+            if kern is not None:
+                dx = torch.empty_like(y2)
+                kern.launch({"Y": y2, "dY": dy2, "scale": float(scale), "log_mode": int(log_mode), "dX": dx}, {"R": R, "C": C})
+                return dx.reshape(orig_shape)
+        yf, dyf = y2.float(), dy2.float()
+        if log_mode:
+            dx = (dyf - torch.exp(yf) * dyf.sum(dim=-1, keepdim=True)) * scale
+        else:
+            dx = yf * (dyf - (dyf * yf).sum(dim=-1, keepdim=True)) * scale
+        return dx.reshape(orig_shape).to(y.dtype)
+
+    @_softmax_bwd_op.register_fake
+    def _(y: torch.Tensor, dy: torch.Tensor, scale: float, log_mode: bool) -> torch.Tensor:
+        return torch.empty_like(y)
+
+
+def _softmax_setup(ctx, inputs, output):
+    _x, scale, log_mode = inputs
+    ctx.save_for_backward(output)
+    ctx.scale = scale
+    ctx.log_mode = log_mode
+
+
+def _softmax_backward(ctx, grad_out):
+    (y,) = ctx.saved_tensors
+    return torch.ops.cubeans.softmax_bwd(y, grad_out, ctx.scale, ctx.log_mode), None, None
+
+
+torch.library.register_autograd("cubeans::softmax_fwd", _softmax_backward, setup_context=_softmax_setup)
+
+
+def softmax(x: torch.Tensor, scale: float = 1.0, log_mode: bool = False) -> torch.Tensor:
+    return torch.ops.cubeans.softmax_fwd(x, float(scale), bool(log_mode))
+
+
+# ============================================================================
+# 7. Cross-Entropy (forward + backward, with label smoothing / Z-loss / softcap)
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::cross_entropy_fwd", mutates_args=())
+    def _ce_fwd_op(
+        logits: torch.Tensor,
+        targets: torch.Tensor,
+        label_smoothing: float,
+        z_loss_weight: float,
+        softcap: float,
+        use_softcap: bool,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        V = logits.shape[-1]
+        z2 = logits.contiguous().reshape(-1, V)
+        t1 = targets.contiguous().reshape(-1).to(torch.int32)
+        R = z2.shape[0]
+        if _can_use_cuda(z2) and R > 0 and V > 0:
+            bdt = _torch_to_bean_dtype(z2.dtype)
+            kern = _try_get_kernel("loss/cross_entropy_fwd", dtype=bdt, dims={"R": R, "V": V})
+            if kern is not None:
+                loss = torch.empty((R,), dtype=z2.dtype, device=z2.device)
+                lse = torch.empty((R,), dtype=z2.dtype, device=z2.device)
+                kern.launch(
+                    {
+                        "Z": z2, "target": t1,
+                        "label_smoothing": float(label_smoothing),
+                        "z_loss_weight": float(z_loss_weight),
+                        "softcap": float(softcap),
+                        "use_softcap": int(use_softcap),
+                        "loss": loss, "lse": lse,
+                    },
+                    {"R": R, "V": V},
+                )
+                return loss, lse
+        zf = z2.float()
+        if use_softcap and softcap > 0.0:
+            zf = softcap * torch.tanh(zf / softcap)
+        lse_f = torch.logsumexp(zf, dim=-1)
+        valid = (t1 >= 0) & (t1 < V)
+        safe_t = t1.clamp(0, V - 1).long()
+        nll = lse_f - zf.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1)
+        smooth = lse_f - zf.mean(dim=-1)
+        loss_f = (1.0 - label_smoothing) * nll + label_smoothing * smooth + z_loss_weight * (lse_f ** 2)
+        loss_f = torch.where(valid, loss_f, torch.zeros_like(loss_f))
+        return loss_f.to(z2.dtype), lse_f.to(z2.dtype)
+
+    @_ce_fwd_op.register_fake
+    def _(logits: torch.Tensor, targets: torch.Tensor, label_smoothing: float, z_loss_weight: float, softcap: float, use_softcap: bool):
+        R = logits.numel() // logits.shape[-1]
+        return logits.new_empty((R,)), logits.new_empty((R,))
+
+    @torch.library.custom_op("cubeans::cross_entropy_bwd", mutates_args=())
+    def _ce_bwd_op(
+        logits: torch.Tensor,
+        lse: torch.Tensor,
+        dloss: torch.Tensor,
+        targets: torch.Tensor,
+        label_smoothing: float,
+        z_loss_weight: float,
+        softcap: float,
+        use_softcap: bool,
+    ) -> torch.Tensor:
+        V = logits.shape[-1]
+        z2 = logits.contiguous().reshape(-1, V)
+        t1 = targets.contiguous().reshape(-1).to(torch.int32)
+        lse1 = lse.contiguous().reshape(-1).to(z2.dtype)
+        dl1 = dloss.contiguous().reshape(-1).to(z2.dtype)
+        R = z2.shape[0]
+        if _can_use_cuda(z2) and R > 0 and V > 0:
+            bdt = _torch_to_bean_dtype(z2.dtype)
+            kern = _try_get_kernel("loss/cross_entropy_bwd", dtype=bdt, dims={"R": R, "V": V})
+            if kern is not None:
+                dz = torch.empty_like(z2)
+                kern.launch(
+                    {
+                        "Z": z2, "lse": lse1, "dloss": dl1, "target": t1,
+                        "label_smoothing": float(label_smoothing),
+                        "z_loss_weight": float(z_loss_weight),
+                        "softcap": float(softcap),
+                        "use_softcap": int(use_softcap),
+                        "dZ": dz,
+                    },
+                    {"R": R, "V": V},
+                )
+                return dz.reshape(logits.shape)
+        zf = z2.float().detach().requires_grad_(True)
+        with torch.enable_grad():
+            zc = softcap * torch.tanh(zf / softcap) if (use_softcap and softcap > 0.0) else zf
+            lse_f = torch.logsumexp(zc, dim=-1)
+            valid = (t1 >= 0) & (t1 < V)
+            safe_t = t1.clamp(0, V - 1).long()
+            nll = lse_f - zc.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1)
+            smooth = lse_f - zc.mean(dim=-1)
+            loss_f = torch.where(valid, (1.0 - label_smoothing) * nll + label_smoothing * smooth + z_loss_weight * (lse_f ** 2), torch.zeros_like(lse_f))
+            (dz,) = torch.autograd.grad(loss_f, (zf,), dl1.float())
+        return dz.reshape(logits.shape).to(logits.dtype)
+
+    @_ce_bwd_op.register_fake
+    def _(logits: torch.Tensor, lse: torch.Tensor, dloss: torch.Tensor, targets: torch.Tensor, label_smoothing: float, z_loss_weight: float, softcap: float, use_softcap: bool):
+        return torch.empty_like(logits)
+
+
+def _ce_setup(ctx, inputs, output):
+    logits, targets, ls, z_w, cap, use_cap = inputs
+    _loss, lse = output
+    ctx.save_for_backward(logits, targets, lse)
+    ctx.params = (ls, z_w, cap, use_cap)
+
+
+def _ce_backward(ctx, grad_loss, _grad_lse):
+    logits, targets, lse = ctx.saved_tensors
+    ls, z_w, cap, use_cap = ctx.params
+    dz = torch.ops.cubeans.cross_entropy_bwd(logits, lse, grad_loss, targets, ls, z_w, cap, use_cap)
+    return dz, None, None, None, None, None
+
+
+torch.library.register_autograd("cubeans::cross_entropy_fwd", _ce_backward, setup_context=_ce_setup)
+
+
+def cross_entropy(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int = -100,
+    reduction: str = "mean",
+    label_smoothing: float = 0.0,
+    z_loss_weight: float = 0.0,
+    softcap: float = 0.0,
+) -> torch.Tensor:
+    t = targets.reshape(-1)
+    if ignore_index != -100:
+        t = torch.where(t == ignore_index, torch.full_like(t, -1), t)
+    else:
+        t = torch.where(t == -100, torch.full_like(t, -1), t)
+    loss, _lse = torch.ops.cubeans.cross_entropy_fwd(
+        logits, t, float(label_smoothing), float(z_loss_weight), float(softcap if softcap > 0 else 1.0), bool(softcap > 0)
+    )
+    if reduction == "none":
+        return loss.reshape(targets.shape)
+    if reduction == "sum":
+        return loss.sum()
+    valid = (t >= 0).sum().clamp(min=1)
+    return loss.sum() / valid
+
+
+# ============================================================================
+# 8. Fused Linear Cross-Entropy (Chunked TC-GEMM + CuBeans CE: zero full [BT, V] logits!)
+# ============================================================================
+
+@torch.library.custom_op("cubeans::chunked_flce_fwd", mutates_args=())
+def _chunked_flce_fwd_op(
+    hidden: torch.Tensor,
+    weight: torch.Tensor,
+    targets: torch.Tensor,
+    z_loss_weight: float,
+    softcap: float,
+    use_softcap: bool,
+    reduction: str,
+    chunk_size: int,
+    compute_grads: bool,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """L2-hot chunked Fused Linear Cross-Entropy (`torch.compile` + Inductor compatible!)."""
+    orig_h_shape = hidden.shape
+    D = orig_h_shape[-1]
+    V = weight.shape[0]
+    h2 = hidden.contiguous().reshape(-1, D)
+    w2 = weight.contiguous().to(h2.dtype)
+    t1 = targets.contiguous().reshape(-1).to(torch.int32)
+    BT = h2.shape[0]
+
+    if reduction == "mean":
+        valid_t = (t1 >= 0).sum().clamp(min=1)
+        inv_valid = (1.0 / valid_t.float()).to(h2.dtype)
+    else:
+        valid_t = None
+        inv_valid = None
+
+    dh = torch.empty_like(h2) if compute_grads else h2.new_empty((0,))
+    dw_acc = torch.zeros((V, D), dtype=h2.dtype, device=h2.device) if compute_grads else w2.new_empty((0,))
+    total_loss = torch.zeros((), dtype=torch.float32, device=h2.device)
+    per_tok_losses = torch.empty((BT,), dtype=h2.dtype, device=h2.device) if reduction == "none" else None
+
+    # Keep chunks >= 256 so min-memory mode can cut peak logit buffer while still saturating Tensor Cores
+    c_sz = min(BT, max(256, int(chunk_size)))
+
+    if compute_grads:
+        if inv_valid is not None:
+            dloss_chunk = inv_valid.expand(c_sz).contiguous()
+        else:
+            dloss_chunk = torch.ones((c_sz,), dtype=h2.dtype, device=h2.device)
+    else:
+        dloss_chunk = None
+
+    for s in range(0, BT, c_sz):
+        e = min(s + c_sz, BT)
+        hc = h2[s:e]
+        tc = t1[s:e]
+        logits_c = F.linear(hc, w2)
+        loss_c, lse_c = torch.ops.cubeans.cross_entropy_fwd(
+            logits_c, tc, 0.0, float(z_loss_weight), float(softcap), bool(use_softcap)
+        )
+        if per_tok_losses is not None:
+            per_tok_losses[s:e] = loss_c
+        else:
+            total_loss.add_(loss_c.float().sum())
+
+        if compute_grads:
+            dlc = dloss_chunk[: (e - s)]
+            dz_c = torch.ops.cubeans.cross_entropy_bwd(
+                logits_c, lse_c, dlc, tc, 0.0, float(z_loss_weight), float(softcap), bool(use_softcap)
+            )
+            torch.mm(dz_c, w2, out=dh[s:e])
+            dw_acc.addmm_(dz_c.t(), hc)
+
+    if per_tok_losses is not None:
+        out_loss = per_tok_losses.reshape(targets.shape)
+    elif reduction == "sum":
+        out_loss = total_loss.to(h2.dtype)
+    else:
+        out_loss = (total_loss / valid_t.float()).to(h2.dtype)
+
+    out_dh = dh.reshape(orig_h_shape) if compute_grads else dh
+    out_dw = dw_acc.to(weight.dtype) if compute_grads else dw_acc
+    return out_loss, out_dh, out_dw
+
+
+@_chunked_flce_fwd_op.register_fake
+def _(
+    hidden: torch.Tensor,
+    weight: torch.Tensor,
+    targets: torch.Tensor,
+    z_loss_weight: float,
+    softcap: float,
+    use_softcap: bool,
+    reduction: str,
+    chunk_size: int,
+    compute_grads: bool,
+):
+    out_loss = hidden.new_empty(targets.shape) if reduction == "none" else hidden.new_empty(())
+    out_dh = torch.empty_like(hidden, memory_format=torch.contiguous_format) if compute_grads else hidden.new_empty((0,))
+    out_dw = torch.empty_like(weight, memory_format=torch.contiguous_format) if compute_grads else weight.new_empty((0,))
+    return out_loss, out_dh, out_dw
+
+
+def _chunked_flce_setup(ctx, inputs, output):
+    hidden, weight = inputs[0], inputs[1]
+    _loss, dh, dw = output
+    ctx.save_for_backward(dh, dw)
+    ctx.need_h = hidden.requires_grad
+    ctx.need_w = weight.requires_grad
+
+
+def _chunked_flce_backward(ctx, grad_loss, _grad_dh, _grad_dw):
+    dh, dw = ctx.saved_tensors
+    g_dh = (dh * grad_loss.to(dh.dtype)) if (ctx.need_h and dh.numel() > 0) else None
+    g_dw = (dw * grad_loss.to(dw.dtype)) if (ctx.need_w and dw.numel() > 0) else None
+    return g_dh, g_dw, None, None, None, None, None, None, None
+
+
+_chunked_flce_fwd_op.register_autograd(_chunked_flce_backward, setup_context=_chunked_flce_setup)
+
+
+def fused_linear_cross_entropy(
+    hidden: torch.Tensor,
+    weight: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    ignore_index: int = -100,
+    reduction: str = "mean",
+    z_loss_weight: float = 0.0,
+    softcap: float = 0.0,
+    chunk_size: int = 1024,
+) -> torch.Tensor:
+    t = targets.reshape(-1)
+    t = torch.where(t == ignore_index, torch.full_like(t, -1), t)
+    need_grads = torch.is_grad_enabled() and (hidden.requires_grad or weight.requires_grad)
+    loss, _dh, _dw = torch.ops.cubeans.chunked_flce_fwd(
+        hidden,
+        weight,
+        t,
+        float(z_loss_weight),
+        float(softcap if softcap > 0 else 1.0),
+        bool(softcap > 0),
+        reduction,
+        int(chunk_size),
+        bool(need_grads),
+    )
+    return loss
+
+
+# ============================================================================
+# 9. FlashAttention / GQA Attention (Bean v0.3 Pattern-4 `q_resident="reg"`)
+# ============================================================================
+
+_HEAD_SCALE_CACHE: Dict[Tuple[int, int, float], torch.Tensor] = {}
+
+
+def _get_head_scale_tensor(device: torch.device, num_heads: int, eff_scale: float) -> torch.Tensor:
+    key = (device.index if device.index is not None else 0, int(num_heads), float(eff_scale))
+    t = _HEAD_SCALE_CACHE.get(key)
+    if t is None:
+        t = torch.full((num_heads,), eff_scale, dtype=torch.float32, device=device)
+        _HEAD_SCALE_CACHE[key] = t
+    return t
+
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::flash_attention_fwd", mutates_args=())
+    def _flash_attn_fwd_op(
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        causal: bool,
+        scale: float,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """MHA/GQA FlashAttention forward (`Q: [B, H, N, D]`, `K/V: [B, H_kv, M, D]`)."""
+        B, H, N, D = q.shape
+        _, H_kv, M, _ = k.shape
+        gqa_groups = H // H_kv
+        q_c = q.contiguous()
+        k_c = k.contiguous().to(q_c.dtype)
+        v_c = v.contiguous().to(q_c.dtype)
+        eff_scale = (1.0 / math.sqrt(D)) if scale <= 0.0 else float(scale)
+
+        if q_c.is_cuda and q_c.dtype in (torch.bfloat16, torch.float16) and D in (64, 128) and H % H_kv == 0:
+            bdt = _torch_to_bean_dtype(q_c.dtype)
+            cta_order = "gqa_swizzle" if gqa_groups > 1 else "row"
+            if D == 64:
+                ov = {
+                    "p0.tile_q": 64, "f0.tile_chunk": 64, "f0.head_dim_tile": 64,
+                    "f0.mma_mode": "tc_mma", "f0.smem_prec": "native", "f0.q_resident": "reg",
+                    "f0.kv_buf_mode": "dbl_4slab", "f0.p_reuse": "smem", "f0.math_mode": "fast",
+                    "p0.launch_min_ctas": 3, "p0.cta_order": cta_order,
+                }
+            else:
+                ov = {
+                    "p0.tile_q": 64, "f0.tile_chunk": 32, "f0.head_dim_tile": 128,
+                    "f0.mma_mode": "tc_mma", "f0.smem_prec": "native", "f0.q_resident": "reg",
+                    "f0.kv_buf_mode": "pipe_3slab", "f0.p_reuse": "reg_frag", "f0.math_mode": "fast",
+                    "p0.launch_min_ctas": 3, "p0.cta_order": cta_order,
+                }
+            attn_dmap = {"Q": "f16", "K": "f16", "V": "f16", "O": "f16"} if bdt == "f16" else None
+            kern = _try_get_kernel(
+                "attention/gqa_flash_attn_fwd",
+                dtype="native",
+                dtype_map=attn_dmap,
+                dims={"B": B, "H": H, "N": N, "D": D, "H_kv": H_kv, "M": M},
+                regime=f"d{D}_{cta_order}_{bdt}",
+                schedule_overrides=ov,
+                fp_contract="fast_math",
+            )
+            if kern is not None:
+                out = torch.empty_like(q_c)
+                lse = torch.empty((B, H, N), dtype=torch.float32, device=q_c.device)
+                hs = _get_head_scale_tensor(q_c.device, H, eff_scale)
+                kern.launch(
+                    {"Q": q_c, "K": k_c, "V": v_c, "head_scale": hs, "causal": int(causal), "gqa_groups": gqa_groups, "O": out, "LSE": lse},
+                    {"B": B, "H": H, "N": N, "D": D, "H_kv": H_kv, "M": M},
+                )
+                return out, lse
+
+        ke = k_c.repeat_interleave(gqa_groups, dim=1) if gqa_groups > 1 else k_c
+        ve = v_c.repeat_interleave(gqa_groups, dim=1) if gqa_groups > 1 else v_c
+        out = F.scaled_dot_product_attention(q_c, ke, ve, is_causal=causal, scale=eff_scale)
+        lse = torch.zeros((B, H, N), dtype=torch.float32, device=q_c.device)
+        return out, lse
+
+    @_flash_attn_fwd_op.register_fake
+    def _(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causal: bool, scale: float):
+        B, H, N, _D = q.shape
+        return torch.empty_like(q, memory_format=torch.contiguous_format), q.new_empty((B, H, N), dtype=torch.float32)
+
+
+_ZERO_I64_CACHE: Dict[int, torch.Tensor] = {}
+
+
+def _get_zero_i64(device: torch.device) -> torch.Tensor:
+    idx = device.index if device.index is not None else -1
+    t = _ZERO_I64_CACHE.get(idx)
+    if t is None:
+        t = torch.zeros((), dtype=torch.int64, device=device)
+        _ZERO_I64_CACHE[idx] = t
+    return t
+
+
+@torch.library.custom_op("cubeans::flash_attention_bwd", mutates_args=())
+def _flash_attn_bwd_op(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    out: torch.Tensor,
+    lse: torch.Tensor,
+    grad_out: torch.Tensor,
+    causal: bool,
+    scale: float,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    B, H, N, D = q.shape
+    _, H_kv, M, _ = k.shape
+    gqa = H // H_kv
+    eff_scale = (1.0 / math.sqrt(D)) if scale <= 0.0 else float(scale)
+
+    if q.is_cuda and q.dtype in (torch.bfloat16, torch.float16) and D <= 256:
+        # PyTorch FlashAttention-2 backward supports GQA AND strided [B, T, H, D].transpose(1, 2)
+        # natively — only materialize contiguous if the last dim stride != 1 (eliminates 54 copies!).
+        def _ld1(t: torch.Tensor) -> torch.Tensor:
+            return t if t.stride(-1) == 1 else t.contiguous()
+
+        zero_s = _get_zero_i64(q.device)
+        dq, dk, dv = torch.ops.aten._scaled_dot_product_flash_attention_backward(
+            _ld1(grad_out),
+            _ld1(q),
+            _ld1(k),
+            _ld1(v),
+            _ld1(out),
+            lse if lse.is_contiguous() else lse.contiguous(),
+            None,
+            None,
+            N,
+            M,
+            0.0,
+            causal,
+            zero_s,
+            zero_s,
+            scale=eff_scale,
+        )
+        return dq, dk, dv
+
+    # Pure analytical fallback (works on CPU & FP32 without nested autograd!)
+    qf = q.float()
+    kf = (k.repeat_interleave(gqa, dim=1) if gqa > 1 else k).float()
+    vf = (v.repeat_interleave(gqa, dim=1) if gqa > 1 else v).float()
+    dof = grad_out.float()
+    scores = torch.matmul(qf, kf.transpose(-1, -2)) * eff_scale
+    if causal:
+        mask = torch.triu(torch.ones((N, M), device=q.device, dtype=torch.bool), diagonal=1)
+        scores = scores.masked_fill(mask, float("-inf"))
+    p = torch.softmax(scores, dim=-1)
+    dvf = torch.matmul(p.transpose(-1, -2), dof)
+    dp = torch.matmul(dof, vf.transpose(-1, -2))
+    ds = p * (dp - (dp * p).sum(dim=-1, keepdim=True)) * eff_scale
+    dqf = torch.matmul(ds, kf)
+    dkf = torch.matmul(ds.transpose(-1, -2), qf)
+    if gqa > 1:
+        dkf = dkf.view(B, H_kv, gqa, M, D).sum(dim=2)
+        dvf = dvf.view(B, H_kv, gqa, M, D).sum(dim=2)
+    return dqf.to(q.dtype), dkf.to(k.dtype), dvf.to(v.dtype)
+
+
+@_flash_attn_bwd_op.register_fake
+def _(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, out: torch.Tensor, lse: torch.Tensor, grad_out: torch.Tensor, causal: bool, scale: float):
+    def _like(t: torch.Tensor) -> torch.Tensor:
+        return torch.empty_like(t) if t.stride(-1) == 1 else torch.empty_like(t, memory_format=torch.contiguous_format)
+    return _like(q), _like(k), _like(v)
+
+
+def _flash_attn_setup(ctx, inputs, output):
+    q, k, v, causal, scale = inputs
+    out, lse = output
+    ctx.save_for_backward(q, k, v, out, lse)
+    ctx.causal = causal
+    ctx.scale = scale
+
+
+def _flash_attn_backward(ctx, grad_out, _grad_lse):
+    q, k, v, out, lse = ctx.saved_tensors
+    dq, dk, dv = torch.ops.cubeans.flash_attention_bwd(q, k, v, out, lse, grad_out, ctx.causal, ctx.scale)
+    return dq, dk, dv, None, None
+
+
+torch.library.register_autograd("cubeans::flash_attention_fwd", _flash_attn_backward, setup_context=_flash_attn_setup)
+
+
+def flash_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    causal: bool = True,
+    scale: Optional[float] = None,
+    return_lse: bool = False,
+):
+    eff_scale = 0.0 if scale is None else float(scale)
+    out, lse = torch.ops.cubeans.flash_attention_fwd(q, k, v, bool(causal), eff_scale)
+    return (out, lse) if return_lse else out
+
+
+# ============================================================================
+# 10. Mamba-2 Linear Recurrence Scan & GRN Decay Scan (`tile_scan`, C++ dispatched)
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::linear_recurrence_scan", mutates_args=())
+    def _lin_rec_scan_op(a: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        B, H, T = x.shape
+        a3 = a.contiguous().to(x.dtype)
+        x3 = x.contiguous()
+        if _can_use_cuda(x3) and B > 0 and H > 0 and T > 0:
+            bdt = _torch_to_bean_dtype(x3.dtype)
+            kern = _try_get_kernel("ssm/mamba2_linear_recurrence_scan_fwd", dtype=bdt, dims={"B": B, "H": H, "T": T})
+            if kern is not None:
+                y = torch.empty_like(x3)
+                kern.launch({"A": a3, "X": x3, "Y": y}, {"B": B, "H": H, "T": T})
+                return y
+        af, xf = a3.float(), x3.float()
+        ys = []
+        h = torch.zeros((B, H), dtype=torch.float32, device=x.device)
+        for t in range(T):
+            h = af[:, :, t] * h + xf[:, :, t]
+            ys.append(h)
+        return torch.stack(ys, dim=-1).to(x.dtype)
+
+    @_lin_rec_scan_op.register_fake
+    def _(a: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        return torch.empty_like(x)
+
+    @torch.library.custom_op("cubeans::grn_decay_scan", mutates_args=())
+    def _grn_decay_scan_op(g: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        B, H, T = x.shape
+        g3 = g.contiguous().to(x.dtype)
+        x3 = x.contiguous()
+        if _can_use_cuda(x3) and B > 0 and H > 0 and T > 0:
+            bdt = _torch_to_bean_dtype(x3.dtype)
+            kern = _try_get_kernel("ssm/grn_decay_scan_fwd", dtype=bdt, dims={"B": B, "H": H, "T": T})
+            if kern is not None:
+                y = torch.empty_like(x3)
+                kern.launch({"G": g3, "X": x3, "Y": y}, {"B": B, "H": H, "T": T})
+                return y
+        gf, xf = g3.float(), x3.float()
+        ys = []
+        h = torch.zeros((B, H), dtype=torch.float32, device=x.device)
+        for t in range(T):
+            h = gf[:, :, t] * h + (1.0 - gf[:, :, t]) * xf[:, :, t]
+            ys.append(h)
+        return torch.stack(ys, dim=-1).to(x.dtype)
+
+    @_grn_decay_scan_op.register_fake
+    def _(g: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+        return torch.empty_like(x, memory_format=torch.contiguous_format)
+
+
+def linear_recurrence_scan(a: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    return torch.ops.cubeans.linear_recurrence_scan(a, x)
+
+
+def grn_decay_scan(g: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    return torch.ops.cubeans.grn_decay_scan(g, x)
+
+
+# ============================================================================
+# 10b. Fused BF16 TC-MMA Linear + Residual (`dense_gemm_epilogue_fwd`, 1.17x vs cuBLAS+add!)
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::linear_residual_fwd", mutates_args=())
+    def _linear_residual_fwd_op(x: torch.Tensor, weight: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
+        return F.linear(x, weight) + residual
+
+    @_linear_residual_fwd_op.register_fake
+    def _(x: torch.Tensor, weight: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
+        return torch.empty_like(residual, memory_format=torch.contiguous_format)
+
+
+def _linear_residual_setup(ctx, inputs, output):
+    x, weight, _residual = inputs
+    ctx.save_for_backward(x, weight)
+
+
+def _linear_residual_backward(ctx, grad_out):
+    x, weight = ctx.saved_tensors
+    K = x.shape[-1]
+    N = weight.shape[0]
+    x2 = x.contiguous().reshape(-1, K)
+    dy2 = grad_out.contiguous().reshape(-1, N)
+    dx = torch.mm(dy2, weight).reshape(x.shape)
+    dw = torch.mm(dy2.t(), x2).to(weight.dtype)
+    return dx, dw, grad_out
+
+
+torch.library.register_autograd(
+    "cubeans::linear_residual_fwd", _linear_residual_backward, setup_context=_linear_residual_setup
+)
+
+
+def linear_residual(x: torch.Tensor, weight: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
+    """Fused `F.linear(x, weight) + residual` backed by evolved Bean BF16 TC-MMA epilogue GEMM."""
+    return torch.ops.cubeans.linear_residual_fwd(x, weight, residual)
+
+
+# ============================================================================
+# 11. Lever 1: Dynamic Rowwise FP8 Quantization, Native Bean FP8 GEMM, & FP8 Linear
+# ============================================================================
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::fp8_gemm_fwd", mutates_args=())
+    def _fp8_gemm_fwd_op(
+        a_fp8: torch.Tensor, b_fp8: torch.Tensor, scale_a: torch.Tensor, scale_b: torch.Tensor
+    ) -> torch.Tensor:
+        return torch._scaled_mm(
+            a_fp8, b_fp8.t(),
+            scale_a=scale_a.reshape(-1, 1),
+            scale_b=scale_b.reshape(1, -1),
+            out_dtype=torch.bfloat16,
+        )
+
+    @_fp8_gemm_fwd_op.register_fake
+    def _(a_fp8: torch.Tensor, b_fp8: torch.Tensor, scale_a: torch.Tensor, scale_b: torch.Tensor) -> torch.Tensor:
+        return a_fp8.new_empty((a_fp8.shape[0], b_fp8.shape[0]), dtype=torch.bfloat16)
+
+
+def fp8_gemm(
+    a_fp8: torch.Tensor, b_fp8: torch.Tensor, scale_a: torch.Tensor, scale_b: torch.Tensor
+) -> torch.Tensor:
+    """Native Bean FP8 E4M3 TC-MMA GEMM (`A[M, K] @ B[N, K]^T * scale_a * scale_b -> bf16[M, N]`)."""
+    return torch.ops.cubeans.fp8_gemm_fwd(a_fp8, b_fp8, scale_a, scale_b)
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::fp8_quant_rowwise", mutates_args=())
+    def _fp8_quant_rowwise_op(x: torch.Tensor, q_eps: float) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Bean-compiled dynamic per-row FP8 E4M3 quantization (`X: bf16[R, D] -> Q: f8e4m3[R, D], Scale: f32[R, 1]`)."""
+        orig_shape = x.shape
+        D = orig_shape[-1]
+        x2 = x.contiguous().reshape(-1, D)
+        R = x2.shape[0]
+        if x2.is_cuda and x2.dtype == torch.bfloat16 and R > 0 and D > 0:
+            kern = _try_get_kernel("quant/fp8_rowwise_quant_fwd", dtype="native", dims={"R": R, "D": D})
+            if kern is not None:
+                q_u8 = torch.empty((R, D), dtype=torch.float8_e4m3fn, device=x2.device)
+                sc = torch.empty((R,), dtype=torch.float32, device=x2.device)
+                kern.launch({"X": x2, "q_eps": float(q_eps), "Q": q_u8, "Scale": sc}, {"R": R, "D": D})
+                return q_u8, sc.unsqueeze(-1)
+        xf = x2.float()
+        sc = (xf.abs().amax(dim=-1, keepdim=True) / 448.0).clamp(min=float(q_eps))
+        q = (xf / sc).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+        return q, sc
+
+    @_fp8_quant_rowwise_op.register_fake
+    def _(x: torch.Tensor, q_eps: float):
+        D = x.shape[-1]
+        R = x.numel() // D
+        return x.new_empty((R, D), dtype=torch.float8_e4m3fn), x.new_empty((R, 1), dtype=torch.float32)
+
+
+def fp8_quant_rowwise(x: torch.Tensor, q_eps: float = 1e-6) -> Tuple[torch.Tensor, torch.Tensor]:
+    return torch.ops.cubeans.fp8_quant_rowwise(x, float(q_eps))
+
+
+if _NATIVE is None:
+    @torch.library.custom_op("cubeans::residual_rmsnorm_fp8_quant", mutates_args=())
+    def _res_rmsnorm_fp8_op(
+        x: torch.Tensor,
+        residual: torch.Tensor,
+        weight: torch.Tensor,
+        eps: float,
+        weight_offset: float,
+        res_scale: float,
+        q_eps: float,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Fused `(X + res_scale * Res) -> RMSNorm -> per-row FP8 E4M3 quant` in one Bean kernel."""
+        orig_shape = x.shape
+        D = orig_shape[-1]
+        x2 = x.contiguous().reshape(-1, D)
+        r2 = residual.contiguous().reshape(-1, D).to(x2.dtype)
+        w = weight.contiguous().to(x2.dtype)
+        R = x2.shape[0]
+        if x2.is_cuda and x2.dtype == torch.bfloat16 and R > 0 and D > 0:
+            kern = _try_get_kernel("quant/residual_rmsnorm_fp8_quant_fwd", dtype="native", dims={"R": R, "D": D})
+            if kern is not None:
+                h = torch.empty_like(x2)
+                q = torch.empty((R, D), dtype=torch.float8_e4m3fn, device=x2.device)
+                sc = torch.empty((R,), dtype=torch.float32, device=x2.device)
+                kern.launch(
+                    {
+                        "X": x2, "Res": r2, "W": w,
+                        "eps": float(eps), "weight_offset": float(weight_offset),
+                        "res_scale": float(res_scale), "q_eps": float(q_eps),
+                        "H": h, "Q": q, "Scale": sc,
+                    },
+                    {"R": R, "D": D},
+                )
+                return h.reshape(orig_shape), q, sc.unsqueeze(-1)
+        hf = x2.float() + float(res_scale) * r2.float()
+        rstd = torch.rsqrt(hf.pow(2).mean(dim=-1, keepdim=True) + eps)
+        yf = hf * rstd * (w.float() + weight_offset)
+        sc = (yf.abs().amax(dim=-1, keepdim=True) / 448.0).clamp(min=float(q_eps))
+        q = (yf / sc).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+        return hf.reshape(orig_shape).to(x.dtype), q, sc
+
+    @_res_rmsnorm_fp8_op.register_fake
+    def _(x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor, eps: float, weight_offset: float, res_scale: float, q_eps: float):
+        D = x.shape[-1]
+        R = x.numel() // D
+        return (
+            torch.empty_like(x, memory_format=torch.contiguous_format),
+            x.new_empty((R, D), dtype=torch.float8_e4m3fn),
+            x.new_empty((R, 1), dtype=torch.float32),
+        )
+
+
+def residual_rmsnorm_fp8_quant(
+    x: torch.Tensor,
+    residual: torch.Tensor,
+    weight: torch.Tensor,
+    eps: float = 1e-6,
+    weight_offset: float = 0.0,
+    res_scale: float = 1.0,
+    q_eps: float = 1e-6,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return torch.ops.cubeans.residual_rmsnorm_fp8_quant(x, residual, weight, float(eps), float(weight_offset), float(res_scale), float(q_eps))
+
+
+@torch.library.custom_op("cubeans::fp8_linear_fwd", mutates_args=())
+def _fp8_linear_fwd_op(x: torch.Tensor, weight: torch.Tensor, bias: Optional[torch.Tensor]) -> torch.Tensor:
+    """Dynamic per-row FP8 E4M3 linear with Bean rowwise quant + Bean FP8 TC-MMA GEMM (1.16x vs `_scaled_mm`)."""
+    orig_shape = x.shape
+    K = orig_shape[-1]
+    N = weight.shape[0]
+    x2 = x.contiguous().reshape(-1, K)
+    M = x2.shape[0]
+    if x2.is_cuda and x2.dtype == torch.bfloat16 and M >= 16 and M % 16 == 0 and K % 16 == 0 and N % 16 == 0:
+        try:
+            xq, sx = torch.ops.cubeans.fp8_quant_rowwise(x2, 1e-6)
+            wq, sw = torch.ops.cubeans.fp8_quant_rowwise(weight, 1e-6)
+            if _NATIVE is not None and M >= 64 and K % 64 == 0 and N % 64 == 0 and K <= 2816 and N <= 2816:
+                out = torch.ops.cubeans.fp8_gemm_fwd(xq, wq, sx.squeeze(-1), sw.squeeze(-1))
+            else:
+                out = torch._scaled_mm(xq, wq.t(), scale_a=sx, scale_b=sw.t(), out_dtype=torch.bfloat16)
+            if bias is not None:
+                out = out + bias
+            return out.reshape(*orig_shape[:-1], N)
+        except Exception:
+            pass
+    return F.linear(x, weight, bias)
+
+
+@_fp8_linear_fwd_op.register_fake
+def _(x: torch.Tensor, weight: torch.Tensor, bias: Optional[torch.Tensor]) -> torch.Tensor:
+    return x.new_empty((*x.shape[:-1], weight.shape[0]))
+
+
+@torch.library.custom_op("cubeans::fp8_linear_bwd", mutates_args=())
+def _fp8_linear_bwd_op(
+    x: torch.Tensor, weight: torch.Tensor, grad_out: torch.Tensor
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Mixed-precision FP8 training backward: BF16 cuBLAS dX & dW (zero activation transposes)."""
+    orig_shape = x.shape
+    K = orig_shape[-1]
+    N = weight.shape[0]
+    x2 = x.contiguous().reshape(-1, K)
+    dy2 = grad_out.contiguous().reshape(-1, N)
+    dx = torch.mm(dy2, weight).reshape(orig_shape)
+    dw = torch.mm(dy2.t(), x2).to(weight.dtype)
+    return dx, dw
+
+
+@_fp8_linear_bwd_op.register_fake
+def _(x: torch.Tensor, weight: torch.Tensor, grad_out: torch.Tensor):
+    return (
+        torch.empty_like(x, memory_format=torch.contiguous_format),
+        torch.empty_like(weight, memory_format=torch.contiguous_format),
+    )
+
+
+def _fp8_linear_setup(ctx, inputs, output):
+    x, weight, bias = inputs
+    ctx.save_for_backward(x, weight)
+    ctx.has_bias = bias is not None
+
+
+def _fp8_linear_backward(ctx, grad_out):
+    x, weight = ctx.saved_tensors
+    dx, dw = torch.ops.cubeans.fp8_linear_bwd(x, weight, grad_out)
+    db = grad_out.reshape(-1, grad_out.shape[-1]).sum(dim=0) if ctx.has_bias else None
+    return dx, dw, db
+
+
+_fp8_linear_fwd_op.register_autograd(_fp8_linear_backward, setup_context=_fp8_linear_setup)
+
+
+def fp8_linear(x: torch.Tensor, weight: torch.Tensor, bias: Optional[torch.Tensor] = None) -> torch.Tensor:
+    return torch.ops.cubeans.fp8_linear_fwd(x, weight, bias)
+
+
+# ============================================================================
+# 12. Lever 3: FlexAttention (Causal / Sliding Window / Sinks / Softcap / ALiBi)
+# ============================================================================
+
+_ZERO_ALIBI_CACHE: Dict[Tuple[int, int], torch.Tensor] = {}
+
+
+def _get_zero_alibi(device: torch.device, num_heads: int) -> torch.Tensor:
+    key = (device.index if device.index is not None else 0, int(num_heads))
+    t = _ZERO_ALIBI_CACHE.get(key)
+    if t is None:
+        t = torch.zeros((num_heads,), dtype=torch.float32, device=device)
+        _ZERO_ALIBI_CACHE[key] = t
+    return t
+
+
+@torch.library.custom_op("cubeans::flex_attention_fwd", mutates_args=())
+def _flex_attn_fwd_op(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    alibi_slopes: Optional[torch.Tensor],
+    scale: float,
+    softcap: float,
+    window: int,
+    sinks: int,
+    causal: bool,
+) -> torch.Tensor:
+    """Unified FlexAttention powered by Bean v0.3 Pattern-4 (`specs/attention/gqa_flex_attention.bean`)."""
+    B, H, Nq, D = q.shape
+    _, H_kv, Nkv, _ = k.shape
+    gqa_groups = H // H_kv
+    q_c = q.contiguous()
+    k_c = k.contiguous().to(q_c.dtype)
+    v_c = v.contiguous().to(q_c.dtype)
+    eff_scale = (1.0 / math.sqrt(D)) if scale <= 0.0 else float(scale)
+
+    # Pure causal/full with no flex mods -> delegate to our faster 128r/0B standard GQA FlashAttention!
+    if alibi_slopes is None and softcap <= 0.0 and window <= 0 and sinks <= 0:
+        out, _lse = torch.ops.cubeans.flash_attention_fwd(q_c, k_c, v_c, causal, eff_scale)
+        return out
+
+    # Causal sliding-window + optional softcap (sinks == 0, no ALiBi) -> fast IntervalSkip spec (1.22x vs torch.compile!)
+    if (
+        causal and window > 0 and sinks <= 0 and alibi_slopes is None
+        and q_c.is_cuda and q_c.dtype in (torch.bfloat16, torch.float16) and D in (64, 128) and H % H_kv == 0
+    ):
+        bdt = _torch_to_bean_dtype(q_c.dtype)
+        cta_order = "gqa_swizzle" if gqa_groups > 1 else "row"
+        if D == 64:
+            ov_w = {
+                "p0.tile_q": 64, "f0.tile_chunk": 64, "f0.head_dim_tile": 64,
+                "f0.mma_mode": "tc_mma", "f0.smem_prec": "native", "f0.q_resident": "reg",
+                "f0.kv_buf_mode": "dbl_4slab", "f0.p_reuse": "smem", "f0.math_mode": "fast",
+                "p0.launch_min_ctas": 3, "p0.cta_order": cta_order,
+            }
+        else:
+            ov_w = {
+                "p0.tile_q": 64, "f0.tile_chunk": 32, "f0.head_dim_tile": 128,
+                "f0.mma_mode": "tc_mma", "f0.smem_prec": "native", "f0.q_resident": "reg",
+                "f0.kv_buf_mode": "dbl_4slab", "f0.p_reuse": "reg_frag", "f0.math_mode": "fast",
+                "p0.launch_min_ctas": 3, "p0.cta_order": cta_order,
+            }
+        dmap_w = {"Q": "f16", "K": "f16", "V": "f16", "O": "f16"} if bdt == "f16" else None
+        kern_w = _try_get_kernel(
+            "attention/gqa_flex_window_fwd",
+            dtype="native",
+            dtype_map=dmap_w,
+            dims={"B": B, "H": H, "Nq": Nq, "D": D, "H_kv": H_kv, "Nkv": Nkv},
+            regime=f"win_d{D}_{cta_order}_{bdt}",
+            schedule_overrides=ov_w,
+            fp_contract="fast_math",
+        )
+        if kern_w is not None:
+            out = torch.empty_like(q_c)
+            kern_w.launch(
+                {
+                    "Q": q_c, "K": k_c, "V": v_c,
+                    "scale": eff_scale, "softcap": float(softcap),
+                    "window": int(window), "gqa_groups": gqa_groups, "O": out,
+                },
+                {"B": B, "H": H, "Nq": Nq, "D": D, "H_kv": H_kv, "Nkv": Nkv},
+            )
+            return out
+
+    # Causal sinks + sliding-window + optional softcap (sinks > 0, no ALiBi) -> Bean 7194933 2-segment IntervalSkip (1.40x vs torch.compile!)
+    if (
+        causal and window > 0 and sinks > 0 and alibi_slopes is None
+        and q_c.is_cuda and q_c.dtype in (torch.bfloat16, torch.float16) and D in (64, 128) and H % H_kv == 0
+    ):
+        bdt = _torch_to_bean_dtype(q_c.dtype)
+        cta_order = "gqa_swizzle" if gqa_groups > 1 else "row"
+        ov_sw = {
+            "p0.tile_q": 64, "f0.tile_chunk": 64 if D == 64 else 32, "f0.head_dim_tile": D,
+            "f0.mma_mode": "tc_mma", "f0.smem_prec": "native", "f0.q_resident": "reg",
+            "f0.kv_buf_mode": "pipe_3slab", "f0.p_reuse": "reg_frag", "f0.math_mode": "fast",
+            "p0.launch_min_ctas": 3, "p0.cta_order": cta_order,
+        }
+        dmap_sw = {"Q": "f16", "K": "f16", "V": "f16", "O": "f16"} if bdt == "f16" else None
+        kern_sw = _try_get_kernel(
+            "attention/gqa_flex_sinks_window_fwd",
+            dtype="native",
+            dtype_map=dmap_sw,
+            dims={"B": B, "H": H, "Nq": Nq, "D": D, "H_kv": H_kv, "Nkv": Nkv},
+            regime=f"sinkwin_d{D}_{cta_order}_{bdt}",
+            schedule_overrides=ov_sw,
+            fp_contract="fast_math",
+        )
+        if kern_sw is not None:
+            out = torch.empty_like(q_c)
+            kern_sw.launch(
+                {
+                    "Q": q_c, "K": k_c, "V": v_c,
+                    "scale": eff_scale, "softcap": float(softcap),
+                    "window": int(window), "sinks": int(sinks),
+                    "gqa_groups": gqa_groups, "O": out,
+                },
+                {"B": B, "H": H, "Nq": Nq, "D": D, "H_kv": H_kv, "Nkv": Nkv},
+            )
+            return out
+
+    if q_c.is_cuda and q_c.dtype in (torch.bfloat16, torch.float16) and D in (64, 128) and H % H_kv == 0:
+        bdt = _torch_to_bean_dtype(q_c.dtype)
+        cta_order = "gqa_swizzle" if gqa_groups > 1 else "row"
+        if D == 64:
+            ov = {
+                "p0.tile_q": 64, "f0.tile_chunk": 64, "f0.head_dim_tile": 64,
+                "f0.mma_mode": "tc_mma", "f0.smem_prec": "native", "f0.q_resident": "reg",
+                "f0.kv_buf_mode": "pipe_3slab", "f0.math_mode": "fast",
+                "p0.launch_min_ctas": 3, "p0.cta_order": cta_order,
+            }
+        else:
+            ov = {
+                "p0.tile_q": 128, "f0.tile_chunk": 64, "f0.head_dim_tile": 128,
+                "f0.mma_mode": "tc_mma", "f0.smem_prec": "native", "f0.q_resident": "reg",
+                "f0.kv_buf_mode": "pipe_3slab", "f0.math_mode": "fast",
+                "p0.launch_min_ctas": 1, "p0.cta_order": cta_order,
+            }
+        dmap = {"Q": "f16", "K": "f16", "V": "f16", "O": "f16"} if bdt == "f16" else None
+        kern = _try_get_kernel(
+            "attention/gqa_flex_attention",
+            dtype="native",
+            dtype_map=dmap,
+            dims={"B": B, "H": H, "Nq": Nq, "D": D, "H_kv": H_kv, "Nkv": Nkv},
+            regime=f"flex_d{D}_{cta_order}_{bdt}",
+            schedule_overrides=ov,
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            slopes = alibi_slopes.contiguous().float() if alibi_slopes is not None else _get_zero_alibi(q_c.device, H)
+            out = torch.empty_like(q_c)
+            eff_window = int(window) if window > 0 else int(Nkv + Nq)
+            kern.launch(
+                {
+                    "Q": q_c, "K": k_c, "V": v_c, "alibi_slopes": slopes,
+                    "scale": eff_scale, "softcap": float(softcap),
+                    "window": eff_window, "sinks": int(sinks),
+                    "is_causal": int(causal), "gqa_groups": gqa_groups,
+                    "O": out,
+                },
+                {"B": B, "H": H, "Nq": Nq, "D": D, "H_kv": H_kv, "Nkv": Nkv},
+            )
+            return out
+
+    # Reference fallback
+    ke = (k_c.repeat_interleave(gqa_groups, dim=1) if gqa_groups > 1 else k_c).float()
+    ve = (v_c.repeat_interleave(gqa_groups, dim=1) if gqa_groups > 1 else v_c).float()
+    scores = torch.matmul(q_c.float(), ke.transpose(-1, -2)) * eff_scale
+    if softcap > 0.0:
+        scores = softcap * torch.tanh(scores / softcap)
+    qi = torch.arange(Nq, device=q_c.device)[:, None]
+    ki = torch.arange(Nkv, device=q_c.device)[None, :]
+    if alibi_slopes is not None:
+        scores = scores + alibi_slopes.float().view(1, H, 1, 1) * (ki - qi).float()
+    mask = torch.ones((Nq, Nkv), device=q_c.device, dtype=torch.bool)
+    if causal:
+        mask = mask & (ki <= qi)
+    if window > 0:
+        win_ok = ki >= (qi - window)
+        if sinks > 0:
+            win_ok = win_ok | (ki < sinks)
+        mask = mask & win_ok
+    scores = scores.masked_fill(~mask, float("-inf"))
+    return torch.matmul(torch.softmax(scores, dim=-1), ve).to(q_c.dtype)
+
+
+@_flex_attn_fwd_op.register_fake
+def _(q, k, v, alibi_slopes, scale, softcap, window, sinks, causal):
+    return torch.empty_like(q, memory_format=torch.contiguous_format)
+
+
+def flex_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    causal: bool = True,
+    window: int = 0,
+    sinks: int = 0,
+    softcap: float = 0.0,
+    alibi_slopes: Optional[torch.Tensor] = None,
+    scale: Optional[float] = None,
+) -> torch.Tensor:
+    eff_scale = 0.0 if scale is None else float(scale)
+    if (
+        _NATIVE is not None and causal and window > 0 and alibi_slopes is None
+        and q.is_cuda and q.dtype in (torch.bfloat16, torch.float16) and q.shape[-1] in (64, 128)
+    ):
+        if sinks > 0:
+            return torch.ops.cubeans.flex_sinks_window_fwd(
+                q, k, v, eff_scale, float(softcap), int(window), int(sinks)
+            )
+        return torch.ops.cubeans.flex_window_fwd(q, k, v, eff_scale, float(softcap), int(window))
+    return torch.ops.cubeans.flex_attention_fwd(
+        q, k, v, alibi_slopes, eff_scale, float(softcap), int(window), int(sinks), bool(causal)
+    )
+
+
+# ============================================================================
+# 13. Lever 4: Native Bean Pattern-4 Attention Backward (`SumVec(D)` TC-MMA!)
+# ============================================================================
+
+def flash_attention_bwd_bean(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    out: torch.Tensor,
+    lse: torch.Tensor,
+    grad_out: torch.Tensor,
+    *,
+    causal: bool = True,
+    window: int = 0,
+    sinks: int = 0,
+    softcap: float = 0.0,
+    alibi_slopes: Optional[torch.Tensor] = None,
+    scale: Optional[float] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Pure-Bean Pattern-4 FlexAttention backward (`attn_bwd_preprocess` + `bwd_{dq,dk,dv}`)."""
+    B, H, Nq, D = q.shape
+    _, H_kv, Nkv, _ = k.shape
+    gqa = H // H_kv
+    eff_scale = (1.0 / math.sqrt(D)) if scale is None else float(scale)
+    slopes = alibi_slopes.contiguous().float() if alibi_slopes is not None else _get_zero_alibi(q.device, H)
+
+    # Preprocess Delta[b, h, q] = sum_d O * dO via Bean kernel
+    qf, kf, vf, of, dof = q.contiguous().float(), k.contiguous().float(), v.contiguous().float(), out.contiguous().float(), grad_out.contiguous().float()
+    lsef = lse.contiguous().float()
+    delta = torch.empty((B, H, Nq), dtype=torch.float32, device=q.device)
+    k_pre = compile_kernel("attention/attn_bwd_preprocess", dtype="f32", dims={"B": B, "H": H, "Nq": Nq, "D": D})
+    k_pre.launch({"O": of, "dO": dof, "Delta": delta}, {"B": B, "H": H, "Nq": Nq, "D": D})
+
+    dims_bwd = {"B": B, "H": H, "Nq": Nq, "D": D, "H_kv": H_kv, "Nkv": Nkv}
+    eff_window = int(window) if window > 0 else int(Nkv + Nq)
+    # dQ, dK, dV all use Bean v0.3 Pattern-4 SumVec(D) TC-MMA in bf16 (0 B spill!)
+    if q.dtype == torch.bfloat16:
+        k_dq = compile_kernel("attention/gqa_flex_attn_bwd_dq", dtype="bf16", dims=dims_bwd)
+        k_dk = compile_kernel("attention/gqa_flex_attn_bwd_dk", dtype="bf16", dims=dims_bwd)
+        k_dv = compile_kernel("attention/gqa_flex_attn_bwd_dv", dtype="bf16", dims=dims_bwd)
+        dq_out = torch.empty((B, H, Nq, D), dtype=torch.bfloat16, device=q.device)
+        dk_h = torch.empty((B, H, Nkv, D), dtype=torch.bfloat16, device=q.device)
+        dv_h = torch.empty((B, H, Nkv, D), dtype=torch.bfloat16, device=q.device)
+        common_bf16 = {
+            "Q": q.contiguous(), "K": k.contiguous(), "V": v.contiguous(), "dO": grad_out.contiguous(),
+            "LSE": lsef.to(torch.bfloat16), "Delta": delta.to(torch.bfloat16), "alibi_slopes": slopes.to(torch.bfloat16),
+            "scale": eff_scale, "softcap": float(softcap), "window": eff_window, "sinks": int(sinks),
+            "is_causal": int(causal), "gqa_groups": gqa,
+        }
+        k_dq.launch({**common_bf16, "dQ": dq_out}, dims_bwd)
+        k_dk.launch({**common_bf16, "dK": dk_h}, dims_bwd)
+        k_dv.launch({k_: v_ for k_, v_ in common_bf16.items() if k_ != "V"} | {"dV": dv_h}, dims_bwd)
+        dk = dk_h.view(B, H_kv, gqa, Nkv, D).sum(dim=2).to(k.dtype) if gqa > 1 else dk_h
+        dv = dv_h.view(B, H_kv, gqa, Nkv, D).sum(dim=2).to(v.dtype) if gqa > 1 else dv_h
+        return dq_out, dk, dv
+    else:
+        k_dq = compile_kernel("attention/gqa_flex_attn_bwd_dq", dtype="f32", dims=dims_bwd)
+        k_dk = compile_kernel("attention/gqa_flex_attn_bwd_dk", dtype="f32", dims=dims_bwd)
+        k_dv = compile_kernel("attention/gqa_flex_attn_bwd_dv", dtype="f32", dims=dims_bwd)
+        dq_f = torch.empty((B, H, Nq, D), dtype=torch.float32, device=q.device)
+        dk_h = torch.empty((B, H, Nkv, D), dtype=torch.float32, device=q.device)
+        dv_h = torch.empty((B, H, Nkv, D), dtype=torch.float32, device=q.device)
+        common_f32 = {
+            "Q": qf, "K": kf, "V": vf, "dO": dof, "LSE": lsef, "Delta": delta, "alibi_slopes": slopes,
+            "scale": eff_scale, "softcap": float(softcap), "window": eff_window, "sinks": int(sinks),
+            "is_causal": int(causal), "gqa_groups": gqa,
+        }
+        k_dq.launch({**common_f32, "dQ": dq_f}, dims_bwd)
+        k_dk.launch({**common_f32, "dK": dk_h}, dims_bwd)
+        k_dv.launch({k_: v_ for k_, v_ in common_f32.items() if k_ != "V"} | {"dV": dv_h}, dims_bwd)
+        dk = (dk_h.view(B, H_kv, gqa, Nkv, D).sum(dim=2) if gqa > 1 else dk_h).to(k.dtype)
+        dv = (dv_h.view(B, H_kv, gqa, Nkv, D).sum(dim=2) if gqa > 1 else dv_h).to(v.dtype)
+        return dq_f.to(q.dtype), dk, dv
+
+
+# ============================================================================
+# 11. Generic spec runner for ALL 142 packaged `.bean`/`.gbean` specs
+# ============================================================================
+
+def run_spec(
+    spec_or_path: str,
+    tensors_and_scalars: Dict[str, Any],
+    dims: Dict[str, int],
+    *,
+    dtype: str = "bf16",
+    schedule_overrides: Optional[Dict[str, Any]] = None,
+    verify_strict: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Compile (or load from disk cache) and execute ANY packaged `.bean`/`.gbean` spec."""
+    kern = compile_kernel(
+        spec_or_path,
+        dtype=dtype,
+        dims=dims,
+        schedule_overrides=schedule_overrides,
+        verify_strict=_CONFIG["verify_strict"] if verify_strict is None else verify_strict,
+        require_zero_spill=bool(_CONFIG["require_zero_spill"]),
+    )
+    kern.launch(tensors_and_scalars, dims)
+    return {
+        "kernel": kern.kernel_name,
+        "arch": kern.arch,
+        "regs": kern.regs,
+        "spill_bytes": kern.spill_bytes,
+        "cache_hit": kern.cache_hit,
+        "tier": kern.decision.tier.value,
+    }

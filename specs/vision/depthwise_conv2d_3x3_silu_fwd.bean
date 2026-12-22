@@ -1,0 +1,37 @@
+// 3x3 Depthwise Conv2D (same-padding=1, stride=1) + Bias + Optional SiLU Forward (ConvNeXt / VAE / MambaVision)
+// X: [N, C, H, W], Kernel: [C, 3, 3], Bias: [C]. Set use_silu = 1 for SiLU activation, 0 for linear.
+bean depthwise_conv2d_3x3_silu_fwd(
+    X: bf16[N, C, H, W],
+    Kernel: bf16[C, 3, 3],
+    Bias: f32[C],
+    use_silu: i32
+) -> (Y: bf16[N, C, H, W]) {
+  par n in 0..N {
+    par c in 0..C {
+      par y in 0..H {
+        par x in 0..W {
+          let b_val = Bias[c]
+          let ym = clamp_idx(y - 1, H)
+          let yp = clamp_idx(y + 1, H)
+          let xm = clamp_idx(x - 1, W)
+          let xp = clamp_idx(x + 1, W)
+          let ok_ym = y > 0
+          let ok_yp = y + 1 < H
+          let ok_xm = x > 0
+          let ok_xp = x + 1 < W
+          let s00 = mask(ok_ym && ok_xm, X[n, c, ym, xm] * Kernel[c, 0, 0], 0.0)
+          let s01 = mask(ok_ym,          X[n, c, ym, x ] * Kernel[c, 0, 1], 0.0)
+          let s02 = mask(ok_ym && ok_xp, X[n, c, ym, xp] * Kernel[c, 0, 2], 0.0)
+          let s10 = mask(ok_xm,          X[n, c, y,  xm] * Kernel[c, 1, 0], 0.0)
+          let s11 =                      X[n, c, y,  x ] * Kernel[c, 1, 1]
+          let s12 = mask(ok_xp,          X[n, c, y,  xp] * Kernel[c, 1, 2], 0.0)
+          let s20 = mask(ok_yp && ok_xm, X[n, c, yp, xm] * Kernel[c, 2, 0], 0.0)
+          let s21 = mask(ok_yp,          X[n, c, yp, x ] * Kernel[c, 2, 1], 0.0)
+          let s22 = mask(ok_yp && ok_xp, X[n, c, yp, xp] * Kernel[c, 2, 2], 0.0)
+          let acc = ((s00 + s01 + s02) + (s10 + s11 + s12) + (s20 + s21 + s22)) + b_val
+          Y[n, c, y, x] := mask(use_silu == 0, acc, acc / (1.0 + exp(-acc)))
+        }
+      }
+    }
+  }
+}

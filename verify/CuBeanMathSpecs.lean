@@ -1157,6 +1157,283 @@ theorem fused_res_layernorm_shift_invariant
     (H j + c) - mu_s = H j - mu :=
   layernorm_shift_invariant idxs (fun i => X i + Res i + B_in i) c invD h_invD j
 
+-- ============================================================================
+-- 17. New v0.3 Primitives: Fused Backwards, FP8/INT8/FP4, MLA, Scans, GRPO, mRoPE
+-- ============================================================================
+
+/-- 17a. Exact VJP of Fused Residual + RMSNorm (`specs/norm/residual_rmsnorm_bwd.bean`):
+    given `H = X + Res` and `Y = RMSNorm(H, W)`, upstream `(dY, dH_next)` produces exact `(dX, dRes, dW)`. -/
+theorem residual_rmsnorm_bwd_exact_vjp
+    (idxs : List α) (H W dY dH_next dX_var dRes_var dW_var : α → R) (inv_rms invD : R) :
+    let dH_var := fun j => dX_var j + dRes_var j
+    let d_inv_rms := -(inv_rms * inv_rms * inv_rms * invD * sumList (idxs.map (fun i => H i * dH_var i)))
+    let dY_diff := fun j =>
+      dH_var j * inv_rms * W j + H j * d_inv_rms * W j + H j * inv_rms * dW_var j
+    let dot_val := sumList (idxs.map (fun i => dY i * W i * H i))
+    let coeff := inv_rms * inv_rms * inv_rms * (dot_val * invD)
+    let dH_out := fun j => dH_next j + inv_rms * dY j * W j - coeff * H j
+    let dW_out := fun j => dY j * H j * inv_rms
+    sumList (idxs.map (fun j => dY j * dY_diff j + dH_next j * dH_var j))
+      = sumList (idxs.map (fun j => dH_out j * dX_var j + dH_out j * dRes_var j + dW_out j * dW_var j)) := by
+  have h1 := rmsnorm_bwd_exact_vjp idxs H W dY (fun j => dX_var j + dRes_var j) dW_var inv_rms invD
+  simp only at h1 ⊢
+  rw [sumList_map_add (fun j => dY j * _) (fun j => dH_next j * _), h1]
+  rw [← sumList_map_add]
+  congr 1; apply List.map_congr_left; intro j _; grind
+
+/-- 17b. Exact VJP of Fused Residual + LayerNorm (`specs/norm/residual_layernorm_bwd.bean`). -/
+theorem residual_layernorm_bwd_exact_vjp
+    (idxs : List α) (H W dY dH_next dX_var dRes_var dW_var dB_var : α → R) (mu inv_std invD : R) :
+    let dH_var := fun j => dX_var j + dRes_var j
+    let x_hat := fun j => (H j - mu) * inv_std
+    let d_mu := sumList (idxs.map dH_var) * invD
+    let d_xhat := fun j => (dH_var j - d_mu) * inv_std - x_hat j * (inv_std * invD * sumList (idxs.map (fun i => x_hat i * dH_var i)))
+    let dY_diff := fun j => d_xhat j * W j + x_hat j * dW_var j + dB_var j
+    let mean_dyw := sumList (idxs.map (fun i => dY i * W i)) * invD
+    let mean_dyw_xh := sumList (idxs.map (fun i => dY i * W i * x_hat i)) * invD
+    let dH_out := fun j => dH_next j + (dY j * W j - mean_dyw - x_hat j * mean_dyw_xh) * inv_std
+    let dW_out := fun j => dY j * x_hat j
+    let dB_out := fun j => dY j
+    sumList (idxs.map (fun j => dY j * dY_diff j + dH_next j * dH_var j))
+      = sumList (idxs.map (fun j => dH_out j * dX_var j + dH_out j * dRes_var j + dW_out j * dW_var j + dB_out j * dB_var j)) := by
+  have h1 := layernorm_bwd_exact_vjp idxs (fun j => (H j - mu) * inv_std) W dY (fun j => dX_var j + dRes_var j) dW_var dB_var inv_std invD
+  simp only at h1 ⊢
+  rw [sumList_map_add (fun j => dY j * _) (fun j => dH_next j * _), h1]
+  rw [← sumList_map_add]
+  congr 1; apply List.map_congr_left; intro j _; grind
+
+/-- 17c. Exact VJP of Gated RMSNorm (`specs/norm/gated_rmsnorm_bwd.bean`):
+    `Y_j = (X_j * inv_rms * W_j) * (Z_j * sig_j)`. -/
+theorem gated_rmsnorm_bwd_exact_vjp
+    (idxs : List α) (X Z W dY sig dX_var dZ_var dW_var : α → R) (inv_rms invD : R) :
+    let silu := fun j => Z j * sig j
+    let dsilu := fun j => sig j * (1 + Z j * (1 - sig j))
+    let d_inv_rms := -(inv_rms * inv_rms * inv_rms * invD * sumList (idxs.map (fun i => X i * dX_var i)))
+    let dNorm := fun j => dX_var j * inv_rms * W j + X j * d_inv_rms * W j + X j * inv_rms * dW_var j
+    let dY_diff := fun j => dNorm j * silu j + (X j * inv_rms * W j) * (dsilu j * dZ_var j)
+    let dot_val := sumList (idxs.map (fun i => dY i * silu i * W i * X i))
+    let coeff := inv_rms * inv_rms * inv_rms * (dot_val * invD)
+    let dX_out := fun j => inv_rms * (dY j * silu j) * W j - coeff * X j
+    let dZ_out := fun j => dY j * (X j * inv_rms * W j) * dsilu j
+    let dW_out := fun j => (dY j * silu j) * X j * inv_rms
+    sumList (idxs.map (fun j => dY j * dY_diff j))
+      = sumList (idxs.map (fun j => dX_out j * dX_var j + dZ_out j * dZ_var j + dW_out j * dW_var j)) := by
+  have h1 := rmsnorm_bwd_exact_vjp idxs X W (fun j => dY j * (Z j * sig j)) dX_var dW_var inv_rms invD
+  simp only at h1 ⊢
+  have hL : (fun j => dY j * ((dX_var j * inv_rms * W j + X j * -(inv_rms * inv_rms * inv_rms * invD * sumList (idxs.map (fun i => X i * dX_var i))) * W j + X j * inv_rms * dW_var j) * (Z j * sig j) + X j * inv_rms * W j * (sig j * (1 + Z j * (1 - sig j)) * dZ_var j)))
+      = (fun j => (dY j * (Z j * sig j)) * (dX_var j * inv_rms * W j + X j * -(inv_rms * inv_rms * inv_rms * invD * sumList (idxs.map (fun i => X i * dX_var i))) * W j + X j * inv_rms * dW_var j) + dY j * (X j * inv_rms * W j) * (sig j * (1 + Z j * (1 - sig j))) * dZ_var j) := by
+    funext j; grind
+  rw [hL, sumList_map_add, h1, ← sumList_map_add]
+  congr 1; apply List.map_congr_left; intro j _
+  have hdot : sumList (idxs.map (fun i => dY i * (Z i * sig i) * W i * X i))
+      = sumList (idxs.map (fun i => dY i * (Z i * sig i) * W i * X i)) := rfl
+  grind
+
+/-- 17d. Exact VJP of Fused QK-RMSNorm + Half-Split RoPE (`specs/pos/qknorm_rope_bwd.bean`). -/
+theorem qknorm_rope_bwd_exact_vjp
+    (idxs : List α) (Q0 Q1 W0 W1 C S dO0 dO1 dQ0_v dQ1_v dW0_v dW1_v : α → R) (inv_rms inv2Dh : R) :
+    let d_inv_rms := -(inv_rms * inv_rms * inv_rms * inv2Dh *
+        sumList (idxs.map (fun i => Q0 i * dQ0_v i + Q1 i * dQ1_v i)))
+    let dq0_f := fun j => dQ0_v j * inv_rms * W0 j + Q0 j * d_inv_rms * W0 j + Q0 j * inv_rms * dW0_v j
+    let dq1_f := fun j => dQ1_v j * inv_rms * W1 j + Q1 j * d_inv_rms * W1 j + Q1 j * inv_rms * dW1_v j
+    let dO0_f := fun j => dq0_f j * C j - dq1_f j * S j
+    let dO1_f := fun j => dq1_f j * C j + dq0_f j * S j
+    let dq0_b := fun j => dO0 j * C j + dO1 j * S j
+    let dq1_b := fun j => dO1 j * C j - dO0 j * S j
+    let dot_val := sumList (idxs.map (fun i => dq0_b i * W0 i * Q0 i + dq1_b i * W1 i * Q1 i))
+    let coeff := inv_rms * inv_rms * inv_rms * (dot_val * inv2Dh)
+    let dQ0_out := fun j => inv_rms * dq0_b j * W0 j - coeff * Q0 j
+    let dQ1_out := fun j => inv_rms * dq1_b j * W1 j - coeff * Q1 j
+    let dW0_out := fun j => dq0_b j * Q0 j * inv_rms
+    let dW1_out := fun j => dq1_b j * Q1 j * inv_rms
+    sumList (idxs.map (fun j => dO0 j * dO0_f j + dO1 j * dO1_f j))
+      = sumList (idxs.map (fun j => dQ0_out j * dQ0_v j + dQ1_out j * dQ1_v j + dW0_out j * dW0_v j + dW1_out j * dW1_v j)) := by
+  simp only
+  let main_fn := fun j =>
+    inv_rms * (dO0 j * C j + dO1 j * S j) * W0 j * dQ0_v j
+    + inv_rms * (dO1 j * C j - dO0 j * S j) * W1 j * dQ1_v j
+    + (dO0 j * C j + dO1 j * S j) * Q0 j * inv_rms * dW0_v j
+    + (dO1 j * C j - dO0 j * S j) * Q1 j * inv_rms * dW1_v j
+  let cL := -(inv_rms * inv_rms * inv_rms * inv2Dh * sumList (idxs.map (fun i => Q0 i * dQ0_v i + Q1 i * dQ1_v i)))
+  let cR := -(inv_rms * inv_rms * inv_rms * (sumList (idxs.map (fun i => (dO0 i * C i + dO1 i * S i) * W0 i * Q0 i + (dO1 i * C i - dO0 i * S i) * W1 i * Q1 i)) * inv2Dh))
+  have hAdj : (fun j => dO0 j * ((dQ0_v j * inv_rms * W0 j + Q0 j * cL * W0 j + Q0 j * inv_rms * dW0_v j) * C j - (dQ1_v j * inv_rms * W1 j + Q1 j * cL * W1 j + Q1 j * inv_rms * dW1_v j) * S j) + dO1 j * ((dQ1_v j * inv_rms * W1 j + Q1 j * cL * W1 j + Q1 j * inv_rms * dW1_v j) * C j + (dQ0_v j * inv_rms * W0 j + Q0 j * cL * W0 j + Q0 j * inv_rms * dW0_v j) * S j))
+      = (fun j => main_fn j + ((dO0 j * C j + dO1 j * S j) * W0 j * Q0 j + (dO1 j * C j - dO0 j * S j) * W1 j * Q1 j) * cL) := by
+    funext j; simp only [main_fn]; grind
+  have hR : (fun j => (inv_rms * (dO0 j * C j + dO1 j * S j) * W0 j - inv_rms * inv_rms * inv_rms * (sumList (idxs.map (fun i => (dO0 i * C i + dO1 i * S i) * W0 i * Q0 i + (dO1 i * C i - dO0 i * S i) * W1 i * Q1 i)) * inv2Dh) * Q0 j) * dQ0_v j + (inv_rms * (dO1 j * C j - dO0 j * S j) * W1 j - inv_rms * inv_rms * inv_rms * (sumList (idxs.map (fun i => (dO0 i * C i + dO1 i * S i) * W0 i * Q0 i + (dO1 i * C i - dO0 i * S i) * W1 i * Q1 i)) * inv2Dh) * Q1 j) * dQ1_v j + (dO0 j * C j + dO1 j * S j) * Q0 j * inv_rms * dW0_v j + (dO1 j * C j - dO0 j * S j) * Q1 j * inv_rms * dW1_v j)
+      = (fun j => main_fn j + cR * (Q0 j * dQ0_v j + Q1 j * dQ1_v j)) := by
+    funext j; simp only [main_fn, cR]; grind
+  change sumList (idxs.map (fun j => dO0 j * ((dQ0_v j * inv_rms * W0 j + Q0 j * cL * W0 j + Q0 j * inv_rms * dW0_v j) * C j - (dQ1_v j * inv_rms * W1 j + Q1 j * cL * W1 j + Q1 j * inv_rms * dW1_v j) * S j) + dO1 j * ((dQ1_v j * inv_rms * W1 j + Q1 j * cL * W1 j + Q1 j * inv_rms * dW1_v j) * C j + (dQ0_v j * inv_rms * W0 j + Q0 j * cL * W0 j + Q0 j * inv_rms * dW0_v j) * S j))) = _
+  rw [hAdj, hR, sumList_map_add main_fn, sumList_map_add main_fn, sumList_map_mul_right cL, sumList_map_mul_left cR]
+  simp only [cL, cR]; grind
+
+/-- 17e. Exact FLCE backward `dW` chain rule (`specs/loss/flce_bwd_dw.bean`):
+    `sum_t dZ_{t,v} * <H_t, dW_v> = <sum_t dZ_{t,v} * H_t, dW_v>`. -/
+theorem flce_bwd_dw_exact_vjp
+    (ts : List α) (ds : List β) (dZ : α → R) (H : α → β → R) (dW_var : β → R) :
+    sumList (ts.map (fun t => dZ t * sumList (ds.map (fun d => H t d * dW_var d))))
+      = sumList (ds.map (fun d => sumList (ts.map (fun t => dZ t * H t d)) * dW_var d)) := by
+  have hL : (fun t => dZ t * sumList (ds.map (fun d => H t d * dW_var d)))
+      = (fun t => sumList (ds.map (fun d => (dZ t * H t d) * dW_var d))) := by
+    funext t; rw [← sumList_map_mul_left (dZ t)]
+    congr 1; apply List.map_congr_left; intro d _; grind
+  rw [hL, sumList_swap]
+  congr 1; apply List.map_congr_left; intro d _
+  rw [sumList_map_mul_right (dW_var d)]
+
+/-- 17f. Exact linear adjoint of Embedding Gather (`embedding_fwd`) and Scatter-Add (`embedding_bwd`). -/
+theorem embedding_gather_scatter_adjoint [DecidableEq β]
+    (ns : List α) (vs : List β) (idx : α → β) (W : β → R) (dY_tok : α → R)
+    (hMem : ∀ n, n ∈ ns → idx n ∈ vs) (hNodup : vs.Nodup) :
+    let gather := fun n => W (idx n)
+    let scatter := fun v => sumList (ns.map (fun n => if idx n = v then dY_tok n else 0))
+    sumList (ns.map (fun n => dY_tok n * gather n))
+      = sumList (vs.map (fun v => scatter v * W v)) := by
+  simp only
+  have hSwap : sumList (vs.map (fun v => sumList (ns.map (fun n => if idx n = v then dY_tok n else 0)) * W v))
+      = sumList (ns.map (fun n => sumList (vs.map (fun v => (if idx n = v then dY_tok n else 0) * W v)))) := by
+    have h1 : (fun v => sumList (ns.map (fun n => if idx n = v then dY_tok n else 0)) * W v)
+        = (fun v => sumList (ns.map (fun n => (if idx n = v then dY_tok n else 0) * W v))) := by
+      funext v; rw [← sumList_map_mul_right (W v)]
+    rw [h1, sumList_swap]
+  rw [hSwap]
+  congr 1; apply List.map_congr_left; intro n hn
+  have hPick : ∀ (l : List β), l.Nodup → (∀ v, v ∈ l → (if idx n = v then dY_tok n else 0) * W v = if idx n = v then dY_tok n * W v else 0) →
+      (idx n ∈ l → sumList (l.map (fun v => (if idx n = v then dY_tok n else 0) * W v)) = dY_tok n * W (idx n))
+      ∧ (idx n ∉ l → sumList (l.map (fun v => (if idx n = v then dY_tok n else 0) * W v)) = 0) := by
+    intro l hnd _
+    induction l with
+    | nil =>
+      refine ⟨fun h => False.elim (List.not_mem_nil h), fun _ => rfl⟩
+    | cons x xs ih =>
+      rw [List.nodup_cons] at hnd
+      have ⟨ih_in, ih_out⟩ := ih hnd.2 (fun v _ => by split <;> grind)
+      refine ⟨fun hIn => ?_, fun hOut => ?_⟩
+      · simp only [List.map_cons, sumList]
+        by_cases hEq : idx n = x
+        · subst hEq; simp only [ite_true]; rw [ih_out hnd.1]; grind
+        · simp only [hEq, ite_false]
+          have hInXs : idx n ∈ xs := by
+            rcases List.mem_cons.mp hIn with rfl | h
+            · exact False.elim (hEq rfl)
+            · exact h
+          rw [ih_in hInXs]; grind
+      · simp only [List.map_cons, sumList]
+        have hNe : idx n ≠ x := fun h => hOut (by rw [h]; exact List.mem_cons_self)
+        have hOutXs : idx n ∉ xs := fun h => hOut (List.mem_cons_of_mem x h)
+        simp only [hNe, ite_false]; rw [ih_out hOutXs]; grind
+  exact (hPick vs hNodup (fun v _ => by split <;> grind)).1 (hMem n hn) |>.symm
+
+/-- 17g. Exact VJP adjoint of Fused LoRA Backward (`specs/gemm/lora_fused_bwd.bean`):
+    `<dY, X @ W^T + s * (X @ A^T) @ B^T> = <dY @ W + s * (dY @ B) @ A, X>`. -/
+theorem lora_fused_bwd_exact_adjoint
+    (ns : List α) (ks : List β) (rs : List γ)
+    (X : β → R) (W : α → β → R) (A : γ → β → R) (B : α → γ → R) (dY : α → R) (s : R) :
+    let H_lora := fun r => sumList (ks.map (fun k => X k * A r k))
+    let Y_fwd := fun n => sumList (ks.map (fun k => X k * W n k)) + s * sumList (rs.map (fun r => H_lora r * B n r))
+    let dH_lora := fun r => sumList (ns.map (fun n => dY n * B n r))
+    let dX_bwd := fun k => sumList (ns.map (fun n => dY n * W n k)) + s * sumList (rs.map (fun r => dH_lora r * A r k))
+    sumList (ns.map (fun n => dY n * Y_fwd n)) = sumList (ks.map (fun k => dX_bwd k * X k)) := by
+  simp only
+  have hL : sumList (ns.map (fun n => dY n * (sumList (ks.map (fun k => X k * W n k)) + s * sumList (rs.map (fun r => sumList (ks.map (fun k => X k * A r k)) * B n r)))))
+      = sumList (ns.map (fun n => dY n * sumList (ks.map (fun k => X k * W n k))))
+        + s * sumList (ns.map (fun n => dY n * sumList (rs.map (fun r => sumList (ks.map (fun k => X k * A r k)) * B n r)))) := by
+    have h1 : (fun n => dY n * (sumList (ks.map (fun k => X k * W n k)) + s * sumList (rs.map (fun r => sumList (ks.map (fun k => X k * A r k)) * B n r))))
+        = (fun n => dY n * sumList (ks.map (fun k => X k * W n k)) + s * (dY n * sumList (rs.map (fun r => sumList (ks.map (fun k => X k * A r k)) * B n r)))) := by
+      funext n; grind
+    rw [h1, sumList_map_add, sumList_map_mul_left s]
+  have hR : sumList (ks.map (fun k => (sumList (ns.map (fun n => dY n * W n k)) + s * sumList (rs.map (fun r => sumList (ns.map (fun n => dY n * B n r)) * A r k))) * X k))
+      = sumList (ks.map (fun k => sumList (ns.map (fun n => dY n * W n k)) * X k))
+        + s * sumList (ks.map (fun k => sumList (rs.map (fun r => sumList (ns.map (fun n => dY n * B n r)) * A r k)) * X k)) := by
+    have h1 : (fun k => (sumList (ns.map (fun n => dY n * W n k)) + s * sumList (rs.map (fun r => sumList (ns.map (fun n => dY n * B n r)) * A r k))) * X k)
+        = (fun k => sumList (ns.map (fun n => dY n * W n k)) * X k + s * (sumList (rs.map (fun r => sumList (ns.map (fun n => dY n * B n r)) * A r k)) * X k)) := by
+      funext k; grind
+    rw [h1, sumList_map_add, sumList_map_mul_left s]
+  rw [hL, hR]
+  have hBase : sumList (ns.map (fun n => dY n * sumList (ks.map (fun k => X k * W n k))))
+      = sumList (ks.map (fun k => sumList (ns.map (fun n => dY n * W n k)) * X k)) := by
+    have h1 : (fun n => dY n * sumList (ks.map (fun k => X k * W n k)))
+        = (fun n => sumList (ks.map (fun k => (dY n * W n k) * X k))) := by
+      funext n; rw [← sumList_map_mul_left (dY n)]
+      congr 1; apply List.map_congr_left; intro k _; grind
+    rw [h1, sumList_swap]
+    congr 1; apply List.map_congr_left; intro k _
+    rw [sumList_map_mul_right (X k)]
+  have hDelta : sumList (ns.map (fun n => dY n * sumList (rs.map (fun r => sumList (ks.map (fun k => X k * A r k)) * B n r))))
+      = sumList (ks.map (fun k => sumList (rs.map (fun r => sumList (ns.map (fun n => dY n * B n r)) * A r k)) * X k)) := by
+    have h1 : (fun n => dY n * sumList (rs.map (fun r => sumList (ks.map (fun k => X k * A r k)) * B n r)))
+        = (fun n => sumList (rs.map (fun r => (dY n * B n r) * sumList (ks.map (fun k => X k * A r k))))) := by
+      funext n; rw [← sumList_map_mul_left (dY n)]
+      congr 1; apply List.map_congr_left; intro r _; grind
+    rw [h1, sumList_swap]
+    have h2 : (fun r => sumList (ns.map (fun n => (dY n * B n r) * sumList (ks.map (fun k => X k * A r k)))))
+        = (fun r => sumList (ks.map (fun k => (sumList (ns.map (fun n => dY n * B n r)) * A r k) * X k))) := by
+      funext r
+      rw [sumList_map_mul_right, ← sumList_map_mul_left]
+      congr 1; apply List.map_congr_left; intro k _; grind
+    rw [h2, sumList_swap]
+    congr 1; apply List.map_congr_left; intro k _
+    rw [sumList_map_mul_right (X k)]
+  rw [hBase, hDelta]
+
+/-- 17h. Exact per-row/per-col scale factorization for FP8 & INT8 GEMMs
+    (`fp8_gemm_fwd`, `fp8_gemm_bwd_mixed`, `int8_w8a8_gemm_fwd`). -/
+theorem scaled_lowprec_gemm_factor_exact
+    (ks : List α) (A B : α → R) (sA sB : R) :
+    sumList (ks.map (fun k => (A k * sA) * (B k * sB)))
+      = sumList (ks.map (fun k => A k * B k)) * sA * sB := by
+  have h1 : (fun k => (A k * sA) * (B k * sB)) = (fun k => (A k * B k) * (sA * sB)) := by
+    funext k; grind
+  rw [h1, sumList_map_mul_right (sA * sB)]; grind
+
+/-- 17i. Exact block-scaled FP4 GEMV decomposition (`mxfp4_gemv_fwd`, `nvfp4_gemv_fwd`):
+    global scale factors identically out of the K-fold sum. -/
+theorem block_scaled_fp4_gemv_exact
+    (kps : List α) (X0 X1 W0 W1 Sc : α → R) (g : R) :
+    sumList (kps.map (fun kp => X0 kp * (W0 kp * Sc kp * g) + X1 kp * (W1 kp * Sc kp * g)))
+      = g * sumList (kps.map (fun kp => (X0 kp * W0 kp + X1 kp * W1 kp) * Sc kp)) := by
+  rw [← sumList_map_mul_left g]
+  congr 1; apply List.map_congr_left; intro kp _; grind
+
+/-- 17j. Exact DeepSeek-V2/V3 MLA absorbed decode logit decomposition (`mla_absorbed_decode_fwd.bean`):
+    concatenated `[Q_nope, Q_pe] · [C_kv, K_pe]` equals `Q_nope · C_kv + Q_pe · K_pe`. -/
+theorem mla_absorbed_decode_score_decomp
+    (dcs : List α) (drs : List β) (Qn Ckv : α → R) (Qp Kpe : β → R) (sc : R) :
+    (sumList (dcs.map (fun d => Qn d * Ckv d)) + sumList (drs.map (fun d => Qp d * Kpe d))) * sc
+      = sumList (dcs.map (fun d => (Qn d * Ckv d) * sc)) + sumList (drs.map (fun d => (Qp d * Kpe d) * sc)) := by
+  rw [sumList_map_mul_right sc, sumList_map_mul_right sc]; grind
+
+/-- 17k. Exact associativity of the LinearRecurrence / GRNDecay monoid
+    `(a2, b2) ∘ (a1, b1) = (a2 * a1, a2 * b1 + b2)` justifying parallel `tile_scan`
+    in `mamba2_linear_recurrence_scan_fwd.bean` and `grn_decay_scan_fwd.bean`. -/
+theorem linear_recurrence_monoid_assoc (a1 b1 a2 b2 a3 b3 : R) :
+    let op := fun (p q : R × R) => (q.1 * p.1, q.1 * p.2 + q.2)
+    op (op (a1, b1) (a2, b2)) (a3, b3) = op (a1, b1) (op (a2, b2) (a3, b3)) := by
+  simp only; apply Prod.ext <;> grind
+
+/-- 17l. Exact 3D mRoPE norm preservation (`mrope_3d_fwd.bean`):
+    selecting any axis `(t, h, w)` with unit `(c, s)` preserves Euclidean norm per head-dim pair. -/
+theorem mrope_3d_preserves_norm (q0 q1 ct st ch sh cw sw : R)
+    (ht : ct * ct + st * st = 1) (hh : ch * ch + sh * sh = 1) (hw : cw * cw + sw * sw = 1)
+    (b1 b2 : Bool) :
+    let c := if b1 then ct else if b2 then ch else cw
+    let s := if b1 then st else if b2 then sh else sw
+    let (y0, y1) := ropeFwd q0 q1 c s
+    y0 * y0 + y1 * y1 = q0 * q0 + q1 * q1 := by
+  cases b1 <;> cases b2 <;> simp only [ite_true]
+  · exact rope_preserves_norm q0 q1 cw sw hw
+  · exact rope_preserves_norm q0 q1 ch sh hh
+  · exact rope_preserves_norm q0 q1 ct st ht
+  · exact rope_preserves_norm q0 q1 ct st ht
+
+/-- 17m. Exact Chunked GRPO Entropy Identity (`chunked_grpo_kl_entropy_fwd.bean`):
+    whenever `sum_v p_v = 1`, `-sum_v p_v * (z_v - lse) = lse - sum_v p_v * z_v`. -/
+theorem chunked_grpo_entropy_identity
+    (vs : List α) (p z : α → R) (lse : R) (hSum1 : sumList (vs.map p) = 1) :
+    sumList (vs.map (fun v => -(p v * (z v - lse)))) = lse - sumList (vs.map (fun v => p v * z v)) := by
+  have h1 : (fun v => -(p v * (z v - lse))) = (fun v => p v * lse - p v * z v) := by
+    funext v; grind
+  rw [h1, sumList_map_sub, sumList_map_mul_right lse, hSum1]; grind
+
 end Proofs
 
 /-- 16k. Exact Batched Transpose involution (`specs/ops/batched_transpose_fwd.bean`):
@@ -1228,5 +1505,18 @@ theorem batched_transpose_involution (X : α → β → γ) (m : α) (n : β) :
 #print axioms dot_product_reduce_bilinear
 #print axioms gated_op_gate_boundary_exact
 #print axioms fused_res_layernorm_shift_invariant
+#print axioms residual_rmsnorm_bwd_exact_vjp
+#print axioms residual_layernorm_bwd_exact_vjp
+#print axioms gated_rmsnorm_bwd_exact_vjp
+#print axioms qknorm_rope_bwd_exact_vjp
+#print axioms flce_bwd_dw_exact_vjp
+#print axioms embedding_gather_scatter_adjoint
+#print axioms lora_fused_bwd_exact_adjoint
+#print axioms scaled_lowprec_gemm_factor_exact
+#print axioms block_scaled_fp4_gemv_exact
+#print axioms mla_absorbed_decode_score_decomp
+#print axioms linear_recurrence_monoid_assoc
+#print axioms mrope_3d_preserves_norm
+#print axioms chunked_grpo_entropy_identity
 
 end CuBeanMathSpecs

@@ -1,0 +1,16 @@
+// Dynamic per-row FP8 E4M3 quantization (X: bf16[R, D] -> Q: f8e4m3[R, D], Scale: f32[R]).
+// Scale[r] = max(max_d |X[r, d]| / 448.0, q_eps); Q[r, d] = f8e4m3(X[r, d] / Scale[r]).
+bean fp8_rowwise_quant_fwd(
+    X: bf16[R, D],
+    q_eps: f32
+) -> (Q: f8e4m3[R, D], Scale: f32[R]) {
+  par r in 0..R {
+    let amax = tile_fold d in 0..D using Max { abs(f32(X[r, d])) }
+    let sc = max(amax / 448.0, q_eps)
+    let inv_sc = 1.0 / sc
+    Scale[r] := sc
+    par d in 0..D {
+      Q[r, d] := f8e4m3(f32(X[r, d]) * inv_sc)
+    }
+  }
+}

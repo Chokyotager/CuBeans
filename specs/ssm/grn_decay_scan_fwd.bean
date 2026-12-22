@@ -1,0 +1,17 @@
+// Full-Sequence GRN-v3 / Exponential Moving Average Parallel Scan Forward (`tile_scan` using GRNDecay)
+// GRNDecay lifts (g, x) -> (g, (1 - g) * x), computing h[b, h, t] = G[b, h, t] * h[b, h, t - 1] + (1 - G[b, h, t]) * X[b, h, t]!
+bean grn_decay_scan_fwd(
+    G: f32[B, H, T],
+    X: f32[B, H, T]
+) -> (Y: f32[B, H, T]) {
+  par b in 0..B {
+    par h in 0..H {
+      let (cumG, H_seq) = tile_scan t in 0..T using GRNDecay {
+        (G[b, h, t], X[b, h, t])
+      }
+      par t in 0..T {
+        Y[b, h, t] := H_seq[t]
+      }
+    }
+  }
+}

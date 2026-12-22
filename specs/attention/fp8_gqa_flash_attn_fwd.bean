@@ -1,0 +1,29 @@
+// Native FP8 E4M3 GQA FlashAttention Forward (SageAttention / FP8-FA style)
+// Q, K, V are quantized f8e4m3 with per-head dequant scales; O is accumulated in FP32 -> bf16.
+bean fp8_gqa_flash_attn_fwd(
+    Q: f8e4m3[B, H, N, D],
+    K: f8e4m3[B, H_kv, M, D],
+    V: f8e4m3[B, H_kv, M, D],
+    qk_scale: f32[H],
+    v_scale: f32[H_kv],
+    causal: i32,
+    gqa_groups: i32
+) -> (O: bf16[B, H, N, D], LSE: f32[B, H, N]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..N {
+        let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+        let sc_qk = qk_scale[h]
+        let sc_v = v_scale[kv_h]
+        let (m, l, O_vec) = tile_fold kv in 0..M using OnlineSoftmax(D) {
+          let s = contract(Q[b, h, q, :], K[b, kv_h, kv, :]^T) * sc_qk
+          mask(causal == 0 || kv <= q, (lift_lse(s), V[b, kv_h, kv, :]), absent)
+        }
+        LSE[b, h, q] := mask(l > 0.0, m + log(l), -1e30)
+        par d in 0..D {
+          O[b, h, q, d] := bf16(mask(l > 0.0, (O_vec[d] / l) * sc_v, 0.0))
+        }
+      }
+    }
+  }
+}

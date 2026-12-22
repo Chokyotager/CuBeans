@@ -38,6 +38,10 @@ def _c_arg_decl(dtype: str, is_tensor: bool, is_const: bool) -> str:
         base = "int"
     elif dtype in ("f16", "bf16"):
         base = "unsigned short"
+    elif dtype == "i8":
+        base = "signed char"
+    elif dtype in ("u8", "f8e4m3", "f8e5m2", "i4x2", "f4e2m1x2"):
+        base = "unsigned char"
     else:
         base = "float"
     return f"const {base}*" if is_const else f"{base}*"

@@ -1,0 +1,33 @@
+// Gated RMSNorm Backward: Y = RMSNorm(X, W) * SiLU(Z) (Mamba-2 / Gated Linear Attention).
+// Computes dX, dZ, and atomic dW in a single fused kernel.
+bean gated_rmsnorm_bwd(
+    X: f32[R, D],
+    Z: f32[R, D],
+    W: f32[D],
+    dY: f32[R, D],
+    eps: f32
+) -> (dX: f32[R, D], dZ: f32[R, D], dW: f32[D]) {
+  par r in 0..R {
+    let s_sq = tile_fold d in 0..D using Sum { X[r, d] * X[r, d] }
+    let inv_rms = rsqrt(s_sq / f32(D) + eps)
+    let dot_val = tile_fold d in 0..D using Sum {
+      let z = Z[r, d]
+      let silu_z = z / (1.0 + exp(-z))
+      dY[r, d] * silu_z * W[d] * X[r, d]
+    }
+    let coeff = (inv_rms * inv_rms * inv_rms) * (dot_val / f32(D))
+    par d in 0..D {
+      let x = X[r, d]
+      let z = Z[r, d]
+      let dy = dY[r, d]
+      let w = W[d]
+      let sig = 1.0 / (1.0 + exp(-z))
+      let silu_z = z * sig
+      let dsilu_dz = sig * (1.0 + z * (1.0 - sig))
+      let dy_norm = dy * silu_z
+      dX[r, d] := inv_rms * dy_norm * w - coeff * x
+      dZ[r, d] := dy * (x * inv_rms * w) * dsilu_dz
+      scatter_add dW[d] += dy_norm * x * inv_rms
+    }
+  }
+}

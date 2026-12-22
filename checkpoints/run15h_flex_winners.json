@@ -1,8 +1,0 @@
-{
-  "run15h_flex_softcap_sw_bf16_d128": "checkpoints/run15h_flex_softcap_sw_bf16_d128_top2_best.json",
-  "run15h_flex_sink_sw_fp16_d128": "checkpoints/run15h_flex_sink_sw_fp16_d128_best.json",
-  "run15h_flex_alibi_bf16_d128": "checkpoints/run15h_flex_alibi_bf16_d128_top2_best.json",
-  "run15h_flex_sw_fp16_d128": "checkpoints/run15h_flex_sw_fp16_d128_best.json",
-  "run15h_flex_softcap_sw_bf16_d64": "checkpoints/run15h_flex_softcap_sw_bf16_d64_best.json",
-  "run15h_flex_cross_causal_bf16_d128": "checkpoints/run15h_flex_cross_causal_bf16_d128_best.json"
-}

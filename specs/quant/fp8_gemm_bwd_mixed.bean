@@ -1,0 +1,15 @@
+// Native Mixed FP8 E4M3 x E5M2 Tensor-Core GEMM Backward (sm_89+ / sm_120 FP8 training)
+// Uses E4M3 activations/weights and E5M2 upstream gradients with FP32 accumulation.
+bean fp8_gemm_bwd_mixed(
+    A: f8e4m3[M, K],
+    B: f8e5m2[N, K],
+    ScaleA: f32[M],
+    ScaleB: f32[N]
+) -> (C: f32[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = contract(A[m, :], B[n, :]^T)
+      C[m, n] := acc * ScaleA[m] * ScaleB[n]
+    }
+  }
+}

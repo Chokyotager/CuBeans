@@ -1,0 +1,50 @@
+// Fused Headwise QK-RMSNorm + Half-Split RoPE Backward (Qwen3 / Gemma3 / Llama4)
+// Forward: q0 = Q[0]*inv_rms*w0, q1 = Q[1]*inv_rms*w1; Out[0] = q0*c - q1*s, Out[1] = q1*c + q0*s
+// Backward: invert RoPE rotation first (dq0 = dO0*c + dO1*s, dq1 = dO1*c - dO0*s), then RMSNorm bwd.
+bean qknorm_rope_bwd(
+    Q: f32[BH, T, 2, Dh],
+    W: f32[2, Dh],
+    Cos: f32[T, Dh],
+    Sin: f32[T, Dh],
+    dOut: f32[BH, T, 2, Dh],
+    eps: f32,
+    weight_offset: f32
+) -> (dQ: f32[BH, T, 2, Dh], dW: f32[2, Dh]) {
+  par bh in 0..BH {
+    par t in 0..T {
+      let s_sq = tile_fold d in 0..Dh using Sum {
+        let a = Q[bh, t, 0, d]
+        let b = Q[bh, t, 1, d]
+        a * a + b * b
+      }
+      let inv_rms = rsqrt(s_sq / (2.0 * f32(Dh)) + eps)
+      let dot_val = tile_fold d in 0..Dh using Sum {
+        let c = Cos[t, d]
+        let s = Sin[t, d]
+        let do0 = dOut[bh, t, 0, d]
+        let do1 = dOut[bh, t, 1, d]
+        let dq0 = do0 * c + do1 * s
+        let dq1 = do1 * c - do0 * s
+        dq0 * (W[0, d] + weight_offset) * Q[bh, t, 0, d] +
+        dq1 * (W[1, d] + weight_offset) * Q[bh, t, 1, d]
+      }
+      let coeff = (inv_rms * inv_rms * inv_rms) * (dot_val / (2.0 * f32(Dh)))
+      par d in 0..Dh {
+        let a = Q[bh, t, 0, d]
+        let b = Q[bh, t, 1, d]
+        let c = Cos[t, d]
+        let s = Sin[t, d]
+        let do0 = dOut[bh, t, 0, d]
+        let do1 = dOut[bh, t, 1, d]
+        let dq0 = do0 * c + do1 * s
+        let dq1 = do1 * c - do0 * s
+        let w0 = W[0, d] + weight_offset
+        let w1 = W[1, d] + weight_offset
+        dQ[bh, t, 0, d] := inv_rms * dq0 * w0 - coeff * a
+        dQ[bh, t, 1, d] := inv_rms * dq1 * w1 - coeff * b
+        scatter_add dW[0, d] += dq0 * a * inv_rms
+        scatter_add dW[1, d] += dq1 * b * inv_rms
+      }
+    }
+  }
+}

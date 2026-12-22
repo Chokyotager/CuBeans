@@ -1,0 +1,31 @@
+// Native FP8 Output Fused Residual + RMSNorm + Per-Token Dynamic E4M3 Quantisation (vLLM / DeepSeek / Llama-4)
+// Outputs saved residual H: bf16[R, D], quantized Q: f8e4m3[R, D], and per-token Scale: f32[R].
+bean residual_rmsnorm_fp8_quant_fwd(
+    X: bf16[R, D],
+    Res: bf16[R, D],
+    W: bf16[D],
+    eps: f32,
+    weight_offset: f32,
+    res_scale: f32,
+    q_eps: f32
+) -> (H: bf16[R, D], Q: f8e4m3[R, D], Scale: f32[R]) {
+  par r in 0..R {
+    let ss = tile_fold d in 0..D using Sum {
+      let h = X[r, d] + res_scale * Res[r, d]
+      h * h
+    }
+    let inv_rms = rsqrt(ss / f32(D) + eps)
+    let amax = tile_fold d in 0..D using Max {
+      let h = X[r, d] + res_scale * Res[r, d]
+      abs(h * inv_rms * (W[d] + weight_offset))
+    }
+    let sc = max(amax / 448.0, q_eps)
+    Scale[r] := sc
+    par d in 0..D {
+      let h = X[r, d] + res_scale * Res[r, d]
+      let y = h * inv_rms * (W[d] + weight_offset)
+      H[r, d] := bf16(h)
+      Q[r, d] := quant_f8e4m3(y, sc)
+    }
+  }
+}

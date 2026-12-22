@@ -1,0 +1,17 @@
+// Native INT8 W8A8 Tensor-Core GEMM Forward with Per-Token & Per-Channel Dequant Scales (sm_80+)
+//   C[m, n] = contract(A[m, :], B[n, :]^T) * ScaleA[m] * ScaleB[n] + bias_scale * Bias[n]
+bean int8_w8a8_gemm_fwd(
+    A: i8[M, K],
+    B: i8[N, K],
+    ScaleA: f32[M],
+    ScaleB: f32[N],
+    Bias: f32[N],
+    bias_scale: f32
+) -> (C: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = contract(A[m, :], B[n, :]^T)
+      C[m, n] := bf16(acc * ScaleA[m] * ScaleB[n] + bias_scale * Bias[n])
+    }
+  }
+}

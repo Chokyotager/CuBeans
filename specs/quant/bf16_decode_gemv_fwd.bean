@@ -1,0 +1,14 @@
+// Low-Batch Skinny-M (M = 1..8) BF16 Decode Linear + Bias Forward (evolves Split-K / skinny tiles!)
+bean bf16_decode_gemv_fwd(
+    X: bf16[M, K],
+    W: bf16[N, K],
+    Bias: f32[N],
+    bias_scale: f32
+) -> (Y: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = contract(X[m, :], W[n, :]^T)
+      Y[m, n] := bf16(acc + bias_scale * Bias[n])
+    }
+  }
+}

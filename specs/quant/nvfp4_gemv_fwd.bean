@@ -1,0 +1,23 @@
+// NVIDIA NVFP4 (E2M1 packed f4e2m1x2 + 16-elem FP8 E4M3 block scales + global FP32 scale) Decode GEMV
+// W has shape [N, Kp] (Kp = K/2 packed FP4 bytes), Ws has shape [N, Kb] (Kb = K/16 E4M3 scales).
+bean nvfp4_gemv_fwd(
+    X: f32[M, K],
+    W: f4e2m1x2[N, Kp],
+    Ws: f8e4m3[N, Kb],
+    g_scale: f32,
+    Bias: f32[N],
+    bias_scale: f32
+) -> (Y: f32[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = tile_fold kp in 0..Kp using Sum {
+        let pk = W[n, kp]
+        let sc = Ws[n, clamp_idx(floordiv(kp, 8), Kb)]
+        let w0 = dequant_nvfp4(unpack_f4_lo(pk), sc) * g_scale
+        let w1 = dequant_nvfp4(unpack_f4_hi(pk), sc) * g_scale
+        X[m, clamp_idx(kp * 2, K)] * w0 + X[m, clamp_idx(kp * 2 + 1, K)] * w1
+      }
+      Y[m, n] := acc + bias_scale * Bias[n]
+    }
+  }
+}

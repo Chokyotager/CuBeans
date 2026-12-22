@@ -1,0 +1,30 @@
+// vLLM PagedAttention Decode Forward with Slot-Table Indirect KV-Cache Gather & GQA
+// K_cache / V_cache: [NumBlocks, H_kv, BlkSize, D], SlotTable: [B, MaxSeq], ContextLens: [B].
+// Supports both contiguous block-table paging (slot = phys_blk * BlkSize + blk_off) and SGLang/RadixAttention.
+bean paged_attention_fwd(
+    Q: bf16[B, H, D],
+    K_cache: bf16[NumBlocks, H_kv, BlkSize, D],
+    V_cache: bf16[NumBlocks, H_kv, BlkSize, D],
+    SlotTable: i32[B, MaxSeq],
+    ContextLens: i32[B],
+    scale: f32,
+    gqa_groups: i32
+) -> (O: bf16[B, H, D], LSE: f32[B, H]) {
+  par b in 0..B {
+    par h in 0..H {
+      let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+      let seq_len = ContextLens[b]
+      let (m, l, O_vec) = tile_fold kv in 0..MaxSeq using OnlineSoftmax(D) {
+        let slot = SlotTable[b, kv]
+        let phys_blk = clamp_idx(floordiv(slot, BlkSize), NumBlocks)
+        let blk_off = clamp_idx(mod(slot, BlkSize), BlkSize)
+        let s = contract(Q[b, h, :], K_cache[phys_blk, kv_h, blk_off, :]^T) * scale
+        mask(kv < seq_len && slot >= 0, (lift_lse(s), V_cache[phys_blk, kv_h, blk_off, :]), absent)
+      }
+      LSE[b, h] := mask(l > 0.0, m + log(l), -1e30)
+      par d in 0..D {
+        O[b, h, d] := mask(l > 0.0, O_vec[d] / l, 0.0)
+      }
+    }
+  }
+}

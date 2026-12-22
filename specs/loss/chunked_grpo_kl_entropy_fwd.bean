@@ -1,0 +1,35 @@
+// Zero-Memory Chunked GRPO / RLHF Policy Log-Prob, Exact Entropy & Schulman KL Forward
+// Streams over vocabulary V twice without materializing [BT, V] logits!
+// Outputs:
+//   LogP[t]    = z[t, target[t]] - LSE[t]
+//   Entropy[t] = -sum_v p[t, v] * (z[t, v] - LSE[t])
+//   KL[t]      = exp(RefLogP[t] - LogP[t]) - (RefLogP[t] - LogP[t]) - 1.0  (Schulman k3 estimator)
+bean chunked_grpo_kl_entropy_fwd(
+    H: bf16[BT, D],
+    W: bf16[V, D],
+    Target: i32[BT],
+    RefLogP: f32[BT],
+    inv_temp: f32
+) -> (LogP: f32[BT], Entropy: f32[BT], KL: f32[BT]) {
+  par t in 0..BT {
+    let tgt = Target[t]
+    let valid = tgt >= 0
+    let (m, l, z_tgt) = tile_fold v in 0..V using Product(OnlineLSE, Sum) {
+      let z = contract(H[t, :], W[v, :]^T) * inv_temp
+      let hit = mask(v == tgt, z, 0.0)
+      (lift_lse(z), hit)
+    }
+    let lse_val = m + log(l)
+    let logp = mask(valid, z_tgt - lse_val, 0.0)
+    let ent = tile_fold v in 0..V using Sum {
+      let z = contract(H[t, :], W[v, :]^T) * inv_temp
+      let lp = z - lse_val
+      -exp(lp) * lp
+    }
+    let d_lp = RefLogP[t] - logp
+    let kl_k3 = exp(d_lp) - d_lp - 1.0
+    LogP[t] := logp
+    Entropy[t] := mask(valid, ent, 0.0)
+    KL[t] := mask(valid, kl_k3, 0.0)
+  }
+}

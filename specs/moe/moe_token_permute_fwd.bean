@@ -1,0 +1,14 @@
+// MoE Token Gather / Permute Dispatch Forward (permutes tokens into expert-contiguous buckets)
+bean moe_token_permute_fwd(
+    X: bf16[T, D],
+    PermIdx: i32[P]
+) -> (Out: bf16[P, D]) {
+  par p in 0..P {
+    let raw_t = PermIdx[p]
+    let valid = raw_t >= 0
+    let src_t = clamp_idx(raw_t, T)
+    par d in 0..D {
+      Out[p, d] := bf16(mask(valid, X[src_t, d], 0.0))
+    }
+  }
+}

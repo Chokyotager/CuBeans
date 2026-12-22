@@ -1,0 +1,94 @@
+"""CuBeans — Evolutionarily optimised, formally verified GPU ML kernel library powered by Bean.
+
+Quick start:
+    import cubeans
+
+    # 1. Drop-in model acceleration
+    model = cubeans.compile(model, mode="default", dtype="bf16")
+    # or: model = torch.compile(model, backend=cubeans.backend)
+
+    # 2. Drop-in layers & functional ops (torch.ops.cubeans.*)
+    norm = cubeans.nn.RMSNorm(4096)
+    out  = cubeans.ops.flash_attention(q, k, v, causal=True)
+
+    # 3. Host autotuning, evolution & L2-flushed benchmarking
+    cubeans.autotune("norm/rmsnorm_fwd", shapes={"R": 4096, "D": 4096})
+    report = cubeans.benchmark(op="rmsnorm", baselines=["torch_eager", "torch_compile"])
+"""
+
+from __future__ import annotations
+
+__version__ = "0.1.0"
+
+from cubeans import bench, evolve as _evolve_mod, integrations, library, mega, nn, ops, optim, runtime
+from cubeans.bench import BenchmarkReport, benchmark
+from cubeans.evolve import (
+    AutotuneResult,
+    EvolutionResult,
+    MegaEvolutionResult,
+    MegaParetoEntry,
+    ParetoEntry,
+    autotune,
+    evolve,
+    evolve_megakernel,
+)
+from cubeans.integrations import (
+    apply_to_model,
+    backend,
+    backend_eager,
+    backend_min_memory,
+    backend_min_memory_eager,
+    compile,
+)
+from cubeans.library import KernelSpecInfo, list_kernels, resolve_spec
+from cubeans.ops import get_runtime_config as get_config, set_runtime_config as set_config
+from cubeans.runtime import get_default_cache, get_hardware_summary as hardware_info
+
+
+def cache_stats():
+    """Return persistent disk cache statistics (`~/.cache/cubeans`)."""
+    return get_default_cache().stats()
+
+
+def clear_cache(*, clear_tuned: bool = False) -> None:
+    """Clear compiled `.so` kernels (and optionally locally autotuned schedules)."""
+    from cubeans.ops.torch_ops import clear_fast_kernel_cache
+    clear_fast_kernel_cache()
+    get_default_cache().clear(clear_tuned=clear_tuned)
+
+
+__all__ = [
+    "AutotuneResult",
+    "BenchmarkReport",
+    "EvolutionResult",
+    "KernelSpecInfo",
+    "MegaEvolutionResult",
+    "MegaParetoEntry",
+    "ParetoEntry",
+    "__version__",
+    "apply_to_model",
+    "autotune",
+    "backend",
+    "backend_eager",
+    "backend_min_memory",
+    "backend_min_memory_eager",
+    "bench",
+    "benchmark",
+    "cache_stats",
+    "clear_cache",
+    "compile",
+    "evolve",
+    "evolve_megakernel",
+    "get_config",
+    "hardware_info",
+    "integrations",
+    "library",
+    "list_kernels",
+    "mega",
+    "nn",
+    "ops",
+    "optim",
+    "resolve_spec",
+    "runtime",
+    "set_config",
+]

@@ -1,0 +1,32 @@
+// Fused Residual Add + LayerNorm Backward (with saved H = X + Res, Mean, and Rstd)
+// Given upstream dY (from norm output) and dH_next (from residual branch):
+//   dH = dH_next + (dY * W - mean(dY * W) - x_hat * mean(dY * W * x_hat)) * inv_std
+//   dX = dH,  dRes = dH,  dW += dY * x_hat,  dB += dY
+bean residual_layernorm_bwd(
+    H: f32[R, D],
+    W: f32[D],
+    dY: f32[R, D],
+    dH_next: f32[R, D],
+    Mean: f32[R],
+    Rstd: f32[R]
+) -> (dX: f32[R, D], dRes: f32[R, D], dW: f32[D], dB: f32[D]) {
+  par r in 0..R {
+    let mu = Mean[r]
+    let inv_std = Rstd[r]
+    let sum_dyw = tile_fold d in 0..D using Sum { dY[r, d] * W[d] }
+    let sum_dyw_xhat = tile_fold d in 0..D using Sum {
+      dY[r, d] * W[d] * (H[r, d] - mu) * inv_std
+    }
+    let mean_dyw = sum_dyw / f32(D)
+    let mean_dyw_xhat = sum_dyw_xhat / f32(D)
+    par d in 0..D {
+      let x_hat = (H[r, d] - mu) * inv_std
+      let dy = dY[r, d]
+      let dh = dH_next[r, d] + (dy * W[d] - mean_dyw - x_hat * mean_dyw_xhat) * inv_std
+      dX[r, d] := dh
+      dRes[r, d] := dh
+      scatter_add dW[d] += dy * x_hat
+      scatter_add dB[d] += dy
+    }
+  }
+}

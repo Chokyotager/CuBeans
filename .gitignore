@@ -1,16 +1,11 @@
-# Build artifacts & local GPU cache
+# Build artifacts, packaging & local GPU cache
 build/
+dist/
+*.egg-info/
 arch_cache/
+checkpoints/
 *.o
 *.so
 *.pyc
 __pycache__/
-
-# Temporary pilot runs & multi-MB raw evolution logs/CSVs/SVGs
-checkpoints/pilot_*
-plots/pilot_*
-checkpoints/*.log
-checkpoints/run15h_*_history.csv
-plots/run15h_*.svg
-checkpoints/sdpa12h_*_history.csv
-plots/sdpa12h_*.svg
+.pytest_cache/

@@ -1,0 +1,23 @@
+// Fused Residual Add + RMSNorm Forward with saved Rstd for 1-pass training backward
+// Covers Llama Residual+RMSNorm (weight_offset=0) and Gemma Residual+RMSNorm (weight_offset=1)
+bean residual_rmsnorm_fwd_stats(
+    X: f32[R, D],
+    Res: f32[R, D],
+    W: f32[D],
+    eps: f32,
+    weight_offset: f32
+) -> (Y: f32[R, D], H: f32[R, D], Rstd: f32[R]) {
+  par r in 0..R {
+    let s_sq = tile_fold d in 0..D using Sum {
+      let h = X[r, d] + Res[r, d]
+      h * h
+    }
+    let inv_rms = rsqrt(s_sq / f32(D) + eps)
+    Rstd[r] := inv_rms
+    par d in 0..D {
+      let h = X[r, d] + Res[r, d]
+      H[r, d] := h
+      Y[r, d] := h * inv_rms * (W[d] + weight_offset)
+    }
+  }
+}

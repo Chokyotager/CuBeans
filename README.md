@@ -1,90 +1,148 @@
-# CuBean (CuBeans) — Comprehensive GPU Kernel Optimisation Suite
+# CuBeans (`cubeans`) — Evolutionarily Optimised, Formally Verified GPU ML Kernel Library
 
-**CuBean** is a modular, automated GPU kernel evolution and formal verification suite built on unmodified upstream **[Bean](https://github.com/Chokyotager/Bean)** (`v0.2`, `3cc8456`), combining **Parallel-Tempered Discontinuous Hamiltonian Monte Carlo (PT-DHMC)** + **MAP-Elites Quality-Diversity**, defense-in-depth **anti-reward-hacking** auditing, **Lean 4 `strict_v1`** compiler-correctness proofs (`0 sorryAx`), and **Lean 4 + FP64 PyTorch autograd** mathematical-specification proofs (`0 sorryAx`).
-
-## Architecture (Migrated to Upstream Bean `v0.2` / `3cc8456`)
-
-- **Immutable Mathematical Specs (`specs/`)**: Pure-math, parameterized `.bean` and lossless `.gbean` v2 specifications frozen by SHA-256 `spec_hash` during schedule search.
-- **Two-Layer Formal & Numerical Verification**:
-  - **Compiler Correctness (`cubean/bean_engine.py`, `external/Bean`)**: Unmodified upstream Bean `v0.2` (`3cc8456`) proves the emitted CUDA refines the `.bean` AST (`strict_v1`, `0 sorryAx`) across **89 / 89** `.bean` specs, multi-dtype (`bf16`/`f16`/`f32`) and `i32` mode specializations, lossless `.gbean` v2 encoding, and multi-schedule Pareto `.cuh`/PyTorch bundles (`bean_bundle.py`).
-  - **Mathematical Specification Correctness (`verify/CuBeanMathSpecs.lean`, `tests/test_math_specs.py`)**:
-    - `verify/CuBeanMathSpecs.lean`: **50 Lean 4 Core theorems** (`Lean.Grind.CommRing`, **`0 sorryAx`**, **`0 warnings`**, zero custom axioms) covering every spec family: RoPE, SwiGLU/GeGLU/Unary activations, RMSNorm/Gemma/Modulated-RMSNorm/LayerNorm/GroupNorm/L2Norm, Softmax/LogSoftmax, Cross-Entropy/FLCE/KL-RKL-JSD/GRPO-DAPO/DPO/BCE-MSE-Huber, Generalized FlexAttention backward, Flash Decoding split-KV merge, AdamW/Lion/SGD-Nesterov/Muon Newton-Schulz/EMA/GradClip, Dense/Batched GEMM, LoRA, Groupwise Dequant+GEMM, Quant/Dequant, Gated DeltaNet, Mamba, MoE combine, and GRN-v3 (including exact 2-step **WY chunkwise $\equiv$ recurrent equivalence**).
-    - `tests/test_math_specs.py`: Independent **FP64 PyTorch + `torch.autograd.grad` + GRN-v3 reference** adversarial stress suite verifying all **89 / 89 `.bean` specs** directly against compiled CUDA execution.
-- **High-Throughput Multi-GPU Schedule Evolver (`cubean/evolver.py`, `cubean/gpu_worker.py`, `tier1/cubean_evo_worker.cu`)**:
-  - Always compares **Seed vs Matched-Budget Random Search vs PT-DHMC + MAP-Elites QD** (default `budget = 4,096` -> `8,192` total evals on large spaces, auto-exhaustive when `total_space <= budget`), optimizing **multi-shape geometric-mean latency** across `bench_shapes` and exporting regime-dispatched `WorkloadRule(dim_bounds=...)` Pareto bundles.
-  - Persistent CUDA contexts, VRAM-resident fixtures, GPU-side 16 KB canary + FP32-oracle reduction, fat-CUBIN NVRTC batching (`k_per_tu=6`), pipelined `>= 2.6× L2`-flushed event-array timing, and two-stage screen/confirm evaluation (`137 – 332 evals/s`, `97% – 100%` GPU duty).
-  - Enforces `0 B` spill/lmem, Poison-NaN + 16 KB canary guard bands, aligned/irregular (prime)/unseen held-out shapes, and Lean 4 `strict_v1` IEEE FP contracts.
-- **L2-Flushed Benchmark & Gradient Suite (`cubean/bench.py`, `scripts/bench_p1_vs_liger.py`)**:
-  - Compiles any Bean-evolved CUDA kernel into an in-process `.so` for zero-copy PyTorch CUDA tensor execution (`data_ptr()`), verifying independent FP64 PyTorch forward references and FP64 autograd gradients alongside 51-iteration interleaved `A/B/B/A` timing with `256 MB` (`>= 4× L2`) cache flush.
-- **Machine-Readable 18-Section Registry (`registry/kernels.json`, `cubean/registry.py`)**:
-  - Tracks all **634 kernels** across Sections 01–18 (including GRN-v3 reference `https://github.com/Chokyotager/GatedRelayNet`), distinguishing **compiler correctness (`strict_v1_lean`)** from **mathematical specification correctness (`math_ref_verified`)**.
-- **Clean Minimal Layout (`archive/`)**: Legacy pre-Bean & Volta code/checkpoints are preserved cleanly under `archive/`.
+**CuBeans** is a PyTorch-native Python package and automated GPU kernel evolution suite powered by unmodified upstream **[Bean](https://github.com/Chokyotager/Bean)** (`v0.3`). Instead of shipping architecture-locked fat binaries, CuBeans packages **143 pure-math `.bean` / `.gbean` kernel specifications** (with **110+ harvested 0-spill evolved schedules**), compiles them natively on the host GPU via upstream Bean into a persistent disk cache (`~/.cache/cubeans`), and exposes drop-in `torch.library` ops, `nn.Module` layers, `torch.compile` integration, Liger/HuggingFace/vLLM hooks, host autotuning, and full PT-EMC + MAP-Elites evolution.
 
 ---
 
-## P1 Liger-Equivalent Suite Results (`strict_v1` Lean 4 Certified, `0 sorryAx`)
+## Bean vs. CuBeans Responsibility Boundary
 
-Every P1 kernel below is synthesized from a clean 10–30 line `.bean` spec, exported as a lossless `.gbean` v2 + verified multi-dtype (`bf16`/`f16`/`f32`) Pareto `.cuh`/PyTorch bundle (`export/p1/`), verified against independent FP64 PyTorch & autograd on aligned/irregular/unseen shapes, and benchmarked with **51-iteration interleaved `A/B/B/A` timing + `256 MB` L2 flush** against PyTorch `2.7.1+cu126` Eager, `torch.compile` (Inductor), and **Liger Kernel `0.8.7`**:
-
-| Kernel (`BF16`, Lean 4 `strict_v1` `0 sorryAx`, `0 B` spill) | RTX 4080 SUPER (BW) | vs PyTorch Eager (4080S / 4070TiS) | vs `torch.compile` (4080S / 4070TiS) | vs **Liger `0.8.7`** (4080S / 4070TiS) |
-| :--- | :---: | :---: | :---: | :---: |
-| **`cross_entropy_fwd_bwd`** (`2048×32768`) | **`0.639 ms`** (`630.1 GB/s`) | **`2.11×`** / **`2.07×`** | — | **`1.064×`** / **`1.083×`** |
-| **`rmsnorm_bwd`** (`4096×4096`, `dX+dW`) | **`0.186 ms`** (`540.3 GB/s`) | **`16.34×`** / **`17.10×`** | **`1.396×`** / **`1.519×`** | **`1.044×`** / **`1.016×`** |
-| **`residual_rmsnorm_fwd`** (`4096×4096`) | **`0.221 ms`** (`606.9 GB/s`) | **`4.52×`** / **`4.86×`** | **`1.032×`** / `0.974×` | **`1.011×`** / `0.978×` |
-| **`qknorm_rope_fwd`** (`64×2048×2×64`) | **`0.121 ms`** (`559.7 GB/s`) | **`11.12×`** / **`11.15×`** | **`1.356×`** / **`1.274×`** | *(no Liger fused op)* |
-| **`rmsnorm_fwd`** (`4096×4096`, + Gemma offset) | **`0.116 ms`** (`580.0 GB/s`) | **`7.38×`** / **`7.82×`** | `0.976×` / `0.926×` | `0.982×` / `0.918×` |
-| **`layernorm_fwd`** (`4096×4096`) | **`0.115 ms`** (`585.3 GB/s`) | **`1.03×`** / **`1.00×`** | `0.990×` / `0.941×` | `0.991×` / `0.941×` |
-| **`layernorm_bwd`** (`4096×4096`, `dX+dW+dB`) | **`0.218 ms`** (`461.7 GB/s`) | **`1.98×`** / **`1.82×`** | — | `0.922×` / `0.808×` |
-| **`modulated_rmsnorm_fwd`** (`4096×4096`) | **`0.254 ms`** (`528.6 GB/s`) | **`8.43×`** / **`8.96×`** | `0.843×` / `0.911×` | `0.876×` / `0.931×` |
-| **`swiglu_fwd`** (`4096×11008`) | **`0.477 ms`** (`566.9 GB/s`) | **`1.51×`** / **`1.35×`** | `0.912×` / `0.814×` | `0.901×` / `0.818×` |
-| **`swiglu_bwd`** (`4096×11008`, `dG+dU`) | **`0.732 ms`** (`615.8 GB/s`) | **`12.11×`** / **`12.29×`** | `0.997×` / `0.995×` | `0.982×` / `0.986×` |
-| **`geglu_fwd`** (`4096×11008`) | **`0.449 ms`** (`602.0 GB/s`) | **`1.61×`** / **`1.53×`** | `0.968×` / `0.922×` | `0.978×` / `0.926×` |
-| **`geglu_bwd`** (`4096×11008`, `dG+dU`) | **`0.732 ms`** (`615.8 GB/s`) | **`24.13×`** / **`24.40×`** | `0.996×` / `0.995×` | `0.989×` / `0.982×` |
-| **`rope_fwd`** (`64×2048×2×64`) | **`0.116 ms`** (`584.7 GB/s`) | **`3.26×`** / **`3.91×`** | `0.983×` / `0.959×` | **`1.598×` BW** / **`1.860×` BW** |
-| **`rope_bwd`** (`64×2048×2×64`) | **`0.116 ms`** (`584.5 GB/s`) | **`3.26×`** / **`3.90×`** | `0.991×` / `0.959×` | **`1.593×` BW** / **`1.851×` BW** |
-| **`softmax_fwd`** (`4096×4096`, + Scaled/Log) | **`0.116 ms`** (`580.0 GB/s`) | **`1.14×`** / **`1.21×`** | `0.956×` / `0.909×` | `0.956×` / `0.926×` |
-| **`softmax_bwd`** (`4096×4096`) | **`0.182 ms`** (`552.3 GB/s`) | **`1.64×`** / **`1.71×`** | `0.912×` / `0.924×` | `0.916×` / `0.929×` |
-
-- Evolution reports (seed vs matched-random vs PT-DHMC + Pareto fronts): `checkpoints/p1_*_report.json`
-- Multi-dtype (`bf16`/`f16`/`f32`) strict_v1 Pareto `.cuh` + PyTorch bundles: `export/p1/`
-- Full benchmark JSONs: `checkpoints/p1_bench_gpu0.json`, `checkpoints/p1_bench_gpu1.json`
+| Responsibility | Bean | CuBeans |
+|---|:---:|:---:|
+| Language, type system and genome ISA | ✅ | |
+| Formal compiler correctness (`strict_v1`, `CertifiedOpt`) | ✅ | |
+| Verified autodiff (`VJP.lean`) | ✅ | |
+| CUDA, ROCm, CPU and Triton emission | ✅ | |
+| Hardware-aware scheduling primitives | ✅ | |
+| Compiler fuzzing (`BeanFuzz`) | ✅ | |
+| Generic kernel export and ABI | ✅ | |
+| Evolutionary kernel optimisation | | ✅ |
+| Optimised kernel library | | ✅ |
+| PyTorch operator registration (`torch.ops.cubeans.*`) | | ✅ |
+| Automatic hardware dispatch of evolved kernels | | ✅ |
+| HuggingFace and vLLM integration | | ✅ |
+| Drop-in Liger replacement | | ✅ |
+| Performance benchmarking against competitors | | ✅ |
 
 ---
 
-## P0 Regression Champions: Ada (`sm_89`) Generalized Bean-FlexAttention (15-Hour Dual-GPU Campaign)
-
-**30 GPU-hours** across 6 flagship GQA 4:1 (`Hq=16, Hkv=4`) workloads (**216,157 real Tier-1 kernels**, **176,167 verified 0-spill**, **20/20 L2-flushed 51-iter paired wins** across RTX 4080 SUPER & RTX 4070 Ti SUPER). Also exported as a single drop-in header (`export/cubean_flex_attention.cuh`) and native 4D Bean v2 spec (`specs/attention/gqa_flex_attention.bean`, `export/gqa_flex_attention.gbean`):
-
-| Workload (GQA 4:1 `Hq=16, Hkv=4`) | RTX 4080 SUPER (`sm_89`, 150W) | vs PyTorch `flex_attention` (4080S / 4070TiS) | vs **`flash-attn 2.8.3.post2`** (4080S / 4070TiS) |
-| :--- | :---: | :---: | :---: |
-| **Gemma-2 Soft-Cap + SW** (`BF16, D=128, W=1024, cap=50`) | **`0.390 ms`** (`77.07 TF`) | **`1.405×`** / **`1.390×`** | **`1.196×`** / **`1.179×`** |
-| **Gemma-2 Soft-Cap + SW** (`BF16, D=64, W=1024, cap=50`) | **`0.199 ms`** (`75.71 TF`) | **`1.526×`** / **`1.543×`** | **`1.253×`** / **`1.231×`** |
-| **StreamingLLM Sinks + SW** (`FP16, D=128, S=64, W=1024`) | **`0.425 ms`** (`74.50 TF`) | **`1.255×`** / **`1.262×`** | N/A |
-| **ALiBi Causal** (`BF16, D=128, N=4096`) | **`0.823 ms`** (`83.49 TF`) | **`1.282×`** / **`1.245×`** | **`1.221×`** / **`1.201×`** |
-| **Mistral/Qwen SW** (`FP16, D=128, W=512`) | **`0.228 ms`** (`70.54 TF`) | **`1.282×`** / **`1.263×`** | **`1.207×`** / **`1.176×`** |
-| **Cross-Attention Causal** (`BF16, D=128, Nq=2048, Nkv=4096`) | **`0.221 ms`** (`77.71 TF`) | **`1.338×`** / **`1.386×`** | N/A |
-
----
-
-## Quick Start
+## Installation
 
 ```bash
-# Build CuBean core + upstream Bean Lean core & CUDA runtime
+# Editable install (uses upstream Bean from external/Bean or installed bean-lang)
+pip install --no-build-isolation --no-deps -e .
+
+# Optional: build Bean Lean 4 core + CUDA evolution worker
 make bean_build
+```
 
-# Run full verification: Lean 4 math-spec proofs + FP64 PyTorch autograd + P0 regression + registry audit
-make test
-make math_lean
-make math_specs
-python3 -m cubean status
-python3 -m cubean audit
+---
 
-# Verify any .bean/.gbean spec (0-spill CUDA + Lean 4 strict_v1)
-python3 -m cubean verify specs/norm/rmsnorm_fwd.bean --dims R=37,D=131 --scalars eps=1e-5,weight_offset=0.0 --dtype bf16 --strict
+## Quick Start (Python API)
 
-# Evolve any .bean/.gbean spec (PT-DHMC + MAP-Elites vs Seed & Matched-Budget Random Search)
-python3 -m cubean evolve specs/pos/qknorm_rope_fwd.bean \
-  --out-prefix my_qknorm_rope --dtype bf16 \
-  --aligned BH=4,T=32,Dh=32 --irregular BH=5,T=29,Dh=37 --unseen BH=3,T=41,Dh=48 \
-  --bench BH=64,T=2048,Dh=64 --scalars eps=1e-5,weight_offset=0.0 --budget 16 --gpu 0
+```python
+import torch
+import cubeans
+
+# 1. Model-level acceleration (module patching + CuBeans+Inductor double-compilation)
+model = cubeans.compile(
+    model,
+    mode="default",          # "default" | "autotune" | "max-autotune"
+    dtype="bf16",            # "auto" | "bf16" | "fp16" | "fp32"
+    precision="auto",        # "auto" | "fp8" (dynamic per-row FP8 E4M3 Tensor Cores!)
+    use_torch_compile=True,  # compose CuBeans kernels + Inductor glue fusion
+    verify_strict=False,     # True -> require Lean 4 strict_v1 before caching
+    fallback="pytorch",      # "pytorch" (4-tier fallback) | "raise"
+)
+
+# Also usable directly as a torch.compile backend:
+model = torch.compile(model, backend=cubeans.backend)
+
+# 2. Drop-in Liger / HuggingFace / vLLM patching & nn.Module layers
+cubeans.apply_to_model(model)                 # patches Llama/Qwen/Mistral/Gemma/DeepSeek layers
+norm = cubeans.nn.RMSNorm(hidden_size=4096)   # backed by torch.ops.cubeans.rmsnorm_fwd/bwd
+out  = cubeans.ops.flash_attention(q, k, v, causal=True)
+flex = cubeans.ops.flex_attention(q, k, v, causal=True, window=256, sinks=4, softcap=50.0)
+
+# 3. Fast host-machine autotuning (persists 0-spill winners to ~/.cache/cubeans/tuned/)
+cubeans.autotune(model, example_inputs=(x,), cache=True)
+cubeans.autotune("norm/rmsnorm_fwd", shapes={"R": 4096, "D": 4096}, dtype="bf16")
+
+# 4. Full hardware-in-the-loop evolutionary optimisation (PT-EMC + MAP-Elites + anti-hack gates)
+res = cubeans.evolve(
+    "norm/rmsnorm_fwd",
+    shapes=[{"R": 4096, "D": 4096}, {"R": 2048, "D": 8192}],
+    dtype="bf16",
+    budget=2048,
+    verify_strict=True,
+    export_gbean="my_rmsnorm.gbean",
+)
+
+# 5. Reproducible L2-flushed paired A/B benchmarking vs competitors
+report = cubeans.benchmark(
+    op="rmsnorm",
+    baselines=["torch_eager", "torch_compile", "liger"],
+)
+print(report.summary())
+```
+
+### CLI
+
+```bash
+cubeans info                                       # Hardware, Bean version, catalog & cache stats
+cubeans list --category norm                       # List packaged .bean/.gbean specs
+cubeans autotune norm/rmsnorm_fwd --shapes R=4096,D=4096 --dtype bf16
+cubeans benchmark flash_attention --baselines torch_sdpa,flash_attn --dtype bf16
+cubeans cache --clear                              # Clear ~/.cache/cubeans compiled kernels
+```
+
+---
+
+## Package Architecture
+
+```text
+cubeans/
+├── __init__.py                 # compile, backend, apply_to_model, autotune, evolve, benchmark
+├── cli.py                      # `cubeans` CLI entrypoint
+├── library/
+│   ├── __init__.py             # Spec discovery, resolution, and catalog builder (142 specs)
+│   └── catalog.json            # Prepackaged spec hashes + harvested 0-spill evolved schedules
+├── runtime/
+│   ├── cache.py                # Persistent disk cache (~/.cache/cubeans/<bean_ver>/<arch>/...)
+│   ├── dispatch.py             # Live HardwareSpec probe + 4-tier graceful fallback chain
+│   └── jit.py                  # Upstream Bean host JIT + 0 B spill gate + optional Lean strict_v1
+├── ops/
+│   └── torch_ops.py            # torch.library custom ops (Meta/FakeTensor + autograd + CUDA streams)
+├── nn/
+│   └── __init__.py             # Drop-in RMSNorm, LayerNorm, SwiGLUMLP, GeGLUMLP, RoPE, FLCE, FlashAttention
+├── integrations/
+│   ├── compile_backend.py      # cubeans.compile(model) + torch.compile FX custom backend
+│   ├── huggingface.py          # HuggingFace Transformers patching (Llama/Qwen/Mistral/Gemma/DeepSeek)
+│   ├── liger_compat.py         # Drop-in Liger API (apply_cubeans_kernel_to_*, Liger* aliases)
+│   └── vllm.py                 # vLLM custom-op hooks
+├── evolve/
+│   └── engine.py               # cubeans.autotune(...) + cubeans.evolve(...) (PT-EMC + MAP-Elites)
+└── bench/
+    └── __init__.py             # 51-iter interleaved A/B/B/A L2-flushed competitor benchmarks
+```
+
+### 4-Tier Graceful Fallback Chain
+
+1. **Tier 1 (Host-matched)**: Local `~/.cache/cubeans/tuned/schedules.json` or exact `(arch, dtype)` evolved schedule in `cubeans/library/catalog.json`.
+2. **Tier 2 (CertifiedOpt / Portfolio)**: Live upstream Bean `CertifiedOpt` (`1.01×`) selection or nearest cross-architecture schedule transfer.
+3. **Tier 3 (Bean portable)**: Safe conservative upstream Bean lowering (`0 B` spill gated).
+4. **Tier 4 (PyTorch eager)**: Reference PyTorch fallback with a one-time diagnostic warning when CUDA/nvcc, dtype, or shape is unsupported (`fallback="raise"` disables fallback).
+
+---
+
+## Verification & Testing
+
+- **Mathematical Specification Proofs ([verify/CuBeanMathSpecs.lean](file:///data/c/CuBeans/verify/CuBeanMathSpecs.lean))**: **75 Lean 4 Core theorems** (`0 sorryAx`, `0 warnings`, standard axioms `{propext, Classical.choice, Quot.sound}`).
+- **Compiler Correctness**: Upstream Bean Lean 4 `strict_v1` translation validation (`verify_strict=True`), enforced `0 B` register spill gate, and independent FP64 PyTorch + `torch.autograd.grad` numerical verification.
+
+```bash
+make math_lean                                    # 75/75 Lean 4 mathematical-spec proofs (0 sorryAx)
+pytest -v tests/test_cubeans_package.py           # Full cubeans package GPU verification
+pytest -v tests/test_model_training.py            # End-to-end Mini-Llama training + benchmark parity
+python3 -u tests/test_new_primitives_v03.py       # 26 v0.3 primitive specs vs FP64 PyTorch
+python3 -u tests/test_math_specs.py               # Full 89-spec FP64 differential suite
 ```

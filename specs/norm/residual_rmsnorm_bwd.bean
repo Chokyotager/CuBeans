@@ -1,0 +1,29 @@
+// Fused Residual Add + RMSNorm Backward (with saved H = X + Res and Rstd = rsqrt(mean(H^2) + eps))
+// Given upstream dY (from norm output) and dH_next (from residual branch):
+//   dH[r, d] = dH_next[r, d] + inv_rms * dY[r, d] * (W[d] + weight_offset) - coeff * H[r, d]
+//   dX[r, d] = dH[r, d],  dRes[r, d] = dH[r, d]
+//   dW[d]   += dY[r, d] * H[r, d] * inv_rms
+bean residual_rmsnorm_bwd(
+    H: f32[R, D],
+    W: f32[D],
+    dY: f32[R, D],
+    dH_next: f32[R, D],
+    Rstd: f32[R],
+    weight_offset: f32
+) -> (dX: f32[R, D], dRes: f32[R, D], dW: f32[D]) {
+  par r in 0..R {
+    let inv_rms = Rstd[r]
+    let dot_val = tile_fold d in 0..D using Sum {
+      dY[r, d] * (W[d] + weight_offset) * H[r, d]
+    }
+    let coeff = (inv_rms * inv_rms * inv_rms) * (dot_val / f32(D))
+    par d in 0..D {
+      let h = H[r, d]
+      let dy = dY[r, d]
+      let dh = dH_next[r, d] + inv_rms * dy * (W[d] + weight_offset) - coeff * h
+      dX[r, d] := dh
+      dRes[r, d] := dh
+      scatter_add dW[d] += dy * h * inv_rms
+    }
+  }
+}

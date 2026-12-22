@@ -1,0 +1,17 @@
+// Native FP8 E4M3 x E4M3 Tensor-Core GEMM Forward with Per-Row & Per-Col Scales (sm_89+ / sm_120)
+//   C[m, n] = contract(A[m, :], B[n, :]^T) * ScaleA[m] * ScaleB[n] + bias_scale * Bias[n]
+bean fp8_gemm_fwd(
+    A: f8e4m3[M, K],
+    B: f8e4m3[N, K],
+    ScaleA: f32[M],
+    ScaleB: f32[N],
+    Bias: f32[N],
+    bias_scale: f32
+) -> (C: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = contract(A[m, :], B[n, :]^T)
+      C[m, n] := bf16(acc * ScaleA[m] * ScaleB[n] + bias_scale * Bias[n])
+    }
+  }
+}

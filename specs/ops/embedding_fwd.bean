@@ -1,0 +1,15 @@
+// Verified Indirect Token Embedding Lookup Forward (with optional padding_idx < 0 to disable)
+bean embedding_fwd(
+    W: f32[V, D],
+    Indices: i32[N],
+    padding_idx: i32
+) -> (Y: f32[N, D]) {
+  par n in 0..N {
+    let raw_idx = Indices[n]
+    let valid = (raw_idx >= 0) && (raw_idx != padding_idx)
+    let idx = clamp_idx(raw_idx, V)
+    par d in 0..D {
+      Y[n, d] := mask(valid, W[idx, d], 0.0)
+    }
+  }
+}

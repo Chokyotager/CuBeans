@@ -1,0 +1,17 @@
+// Fused LoRA Input Gradient Backward (dX = dY @ W_base + lora_scale * dH_lora @ A_lora)
+// Given pre-transposed W_base_T: [K, N] and A_lora_T: [K, R], plus dH_lora = dY @ B_lora: [M, R].
+bean lora_fused_bwd(
+    dY: bf16[M, N],
+    W_base_T: bf16[K, N],
+    dH_lora: bf16[M, R],
+    A_lora_T: bf16[K, R],
+    lora_scale: f32
+) -> (dX: bf16[M, K]) {
+  par m in 0..M {
+    par k in 0..K {
+      let base = contract(dY[m, :], W_base_T[k, :]^T)
+      let delta = contract(dH_lora[m, :], A_lora_T[k, :]^T)
+      dX[m, k] := base + lora_scale * delta
+    }
+  }
+}

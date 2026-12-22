@@ -1,0 +1,23 @@
+// OCP MXFP4 (E2M1 packed f4e2m1x2 + 32-elem E8M0 u8 block scales) Decode GEMV Forward
+// W has shape [N, Kp] (Kp = K/2 packed FP4 bytes), Ws has shape [N, Kb] (Kb = K/32 E8M0 scales).
+// Computes Y[m, n] = sum_k X[m, k] * dequant_mxfp4(W[n, k], Ws[n, k/32]) + bias_scale * Bias[n].
+bean mxfp4_gemv_fwd(
+    X: f32[M, K],
+    W: f4e2m1x2[N, Kp],
+    Ws: u8[N, Kb],
+    Bias: f32[N],
+    bias_scale: f32
+) -> (Y: f32[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = tile_fold kp in 0..Kp using Sum {
+        let pk = W[n, kp]
+        let sc = Ws[n, clamp_idx(floordiv(kp, 16), Kb)]
+        let w0 = dequant_mxfp4(unpack_f4_lo(pk), sc)
+        let w1 = dequant_mxfp4(unpack_f4_hi(pk), sc)
+        X[m, clamp_idx(kp * 2, K)] * w0 + X[m, clamp_idx(kp * 2 + 1, K)] * w1
+      }
+      Y[m, n] := acc + bias_scale * Bias[n]
+    }
+  }
+}

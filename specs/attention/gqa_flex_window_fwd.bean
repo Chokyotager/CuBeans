@@ -1,0 +1,28 @@
+// Causal Sliding-Window + Optional Softcap GQA FlexAttention (Bean v0.3 `absent` + IntervalSkip).
+// Active interval: [max(0, q - window), min(Nkv, q + 1)) -> Bean IntervalSkip skips all dead KV tiles.
+bean gqa_flex_window_fwd(
+    Q: bf16[B, H, Nq, D],
+    K: bf16[B, H_kv, Nkv, D],
+    V: bf16[B, H_kv, Nkv, D],
+    scale: f32,
+    softcap: f32,
+    window: i32,
+    gqa_groups: i32
+) -> (O: bf16[B, H, Nq, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..Nq {
+        let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+        let (m, l, O_vec) = tile_fold kv in 0..Nkv using OnlineSoftmax(D) {
+          let raw = contract(Q[b, h, q, :], K[b, kv_h, kv, :]^T) * scale
+          let safe_cap = mask(softcap > 0.0, softcap, 1.0)
+          let s = mask(softcap > 0.0, safe_cap * tanh(raw / safe_cap), raw)
+          mask(kv >= q - window && kv <= q, (lift_lse(s), V[b, kv_h, kv, :]), absent)
+        }
+        par d in 0..D {
+          O[b, h, q, d] := mask(l > 0.0, O_vec[d] / l, 0.0)
+        }
+      }
+    }
+  }
+}

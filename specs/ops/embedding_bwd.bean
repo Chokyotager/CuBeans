@@ -1,0 +1,15 @@
+// Verified Atomic Token Embedding Backward (scatter_add with optional padding_idx < 0 to disable)
+bean embedding_bwd(
+    dY: f32[N, D],
+    Indices: i32[N],
+    padding_idx: i32
+) -> (dW: f32[V, D]) {
+  par n in 0..N {
+    let raw_idx = Indices[n]
+    let valid = (raw_idx >= 0) && (raw_idx != padding_idx)
+    let idx = clamp_idx(raw_idx, V)
+    par d in 0..D {
+      scatter_add dW[idx, d] += mask(valid, dY[n, d], 0.0)
+    }
+  }
+}
