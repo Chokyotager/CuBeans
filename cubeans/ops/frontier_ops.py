@@ -301,14 +301,342 @@ def rope_3d_axial(
     return torch.stack([x0 * c - x1 * s, x0 * s + x1 * c], dim=-2).to(qc.dtype)
 
 
+def dsa_lightning_indexer(
+    q_i: torch.Tensor,
+    k_i: torch.Tensor,
+    w_i: torch.Tensor,
+    *,
+    causal: bool = True,
+) -> torch.Tensor:
+    """DeepSeek-V3.2 / V4 DSA Lightning Indexer (`attention/dsa_lightning_indexer_fwd`).
+
+    Computes `Scores[b, q, k] = sum_h W_I[b, q, h] * ReLU(Q_I[b, q, h] . K_I[b, k])`
+    with zero `[B, HI, Nq, Nkv]` intermediate materialization.
+    """
+    B, Nq, HI, DI = [int(v) for v in q_i.shape]
+    Nkv = int(k_i.shape[1])
+    qc, kc, wc = q_i.contiguous(), k_i.contiguous(), w_i.contiguous()
+    if qc.is_cuda and qc.dtype == torch.bfloat16:
+        dims = {"B": B, "Nq": Nq, "Nkv": Nkv, "HI": HI, "DI": DI}
+        kern = _try_get_kernel(
+            "attention/dsa_lightning_indexer_fwd",
+            dtype="bf16",
+            dtype_map={"Q_I": "bf16", "K_I": "bf16", "W_I": "bf16", "Scores": "f32"},
+            dims=dims,
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            out = torch.empty((B, Nq, Nkv), dtype=torch.float32, device=qc.device)
+            kern.launch({"Q_I": qc, "K_I": kc, "W_I": wc, "is_causal": int(causal), "Scores": out}, dims)
+            return out
+    dots = torch.einsum("bqhd,bkd->bqhk", qc.float(), kc.float())
+    scores = (wc.float().unsqueeze(-1) * F.relu(dots)).sum(dim=2)
+    if causal:
+        mask = torch.triu(torch.ones((Nq, Nkv), dtype=torch.bool, device=qc.device), diagonal=1)
+        scores = scores.masked_fill(mask.unsqueeze(0), -1e30)
+    return scores
+
+
+def engram_ngram_gate(
+    x: torch.Tensor,
+    k_e: torch.Tensor,
+    v_e: torch.Tensor,
+    *,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    """DeepSeek-V4 Engram & Qwen4 PLE fused context-conditioned N-gram gate (`memory/engram_ngram_gate_fwd`).
+
+    Single-pass algebraic fusion: `Out = X + sigmoid(dot(RMSNorm(X), RMSNorm(K_e)) / sqrt(D)) * V_e`.
+    """
+    orig_shape = x.shape
+    D = int(orig_shape[-1])
+    R = int(x.numel() // D)
+    xc = x.contiguous().view(R, D)
+    kc = k_e.contiguous().view(R, D)
+    vc = v_e.contiguous().view(R, D)
+    if xc.is_cuda and xc.dtype == torch.bfloat16 and not torch.is_grad_enabled():
+        kern = _try_get_kernel(
+            "memory/engram_ngram_gate_fwd",
+            dtype="bf16",
+            dtype_map={"X": "bf16", "K_e": "bf16", "V_e": "bf16", "Out": "bf16"},
+            dims={"R": R, "D": D},
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            out = torch.empty_like(xc)
+            kern.launch({"X": xc, "K_e": kc, "V_e": vc, "eps": float(eps), "Out": out}, {"R": R, "D": D})
+            return out.view(orig_shape)
+    xf, kf = xc.float(), kc.float()
+    xn = xf * torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
+    kn = kf * torch.rsqrt(kf.pow(2).mean(dim=-1, keepdim=True) + eps)
+    alpha = torch.sigmoid((xn * kn).sum(dim=-1, keepdim=True) * (D ** -0.5))
+    return (xf + alpha * vc.float()).to(xc.dtype).view(orig_shape)
+
+
+def sinkhorn_birkhoff(logits: torch.Tensor, *, iters: int = 20, eps: float = 1e-6) -> torch.Tensor:
+    """Project `logits: [..., S, S]` onto the Birkhoff polytope (doubly-stochastic matrices) via Sinkhorn-Knopp."""
+    x = logits.float()
+    x = x - x.amax(dim=(-2, -1), keepdim=True)
+    m = torch.exp(x).clamp_min(eps)
+    for _ in range(int(iters)):
+        m = m / (m.sum(dim=-1, keepdim=True) + eps)
+        m = m / (m.sum(dim=-2, keepdim=True) + eps)
+    return m
+
+
+def mhc_sinkhorn_mix(
+    h_in: torch.Tensor,
+    h_res: torch.Tensor,
+    h_post: torch.Tensor,
+    layer_out: torch.Tensor,
+) -> torch.Tensor:
+    """DeepSeek-V4 mHC multi-stream residual mixing (`ssm/mhc_sinkhorn_mix_fwd`).
+
+    `h_in: [..., S, D]`, `h_res: [..., S, S]` (doubly-stochastic), `h_post: [..., S]`, `layer_out: [..., D]`.
+    """
+    orig_shape = h_in.shape
+    S, D = int(orig_shape[-2]), int(orig_shape[-1])
+    R = int(h_in.numel() // (S * D))
+    hc = h_in.contiguous().view(R, S, D)
+    hrc = h_res.float().contiguous().view(R, S, S)
+    hpc = h_post.float().contiguous().view(R, S)
+    lc = layer_out.contiguous().view(R, D)
+    if hc.is_cuda and hc.dtype == torch.bfloat16 and S <= 8 and not torch.is_grad_enabled():
+        kern = _try_get_kernel(
+            "ssm/mhc_sinkhorn_mix_fwd",
+            dtype="bf16",
+            dtype_map={"H_in": "bf16", "H_res": "f32", "H_post": "f32", "LayerOut": "bf16", "H_out": "bf16"},
+            dims={"R": R, "S": S, "D": D},
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            out = torch.empty_like(hc)
+            kern.launch({"H_in": hc, "H_res": hrc, "H_post": hpc, "LayerOut": lc, "H_out": out}, {"R": R, "S": S, "D": D})
+            return out.view(orig_shape)
+    mixed = torch.einsum("rsj,rjd->rsd", hrc, hc.float())
+    out = mixed + hpc.unsqueeze(-1) * lc.float().unsqueeze(1)
+    return out.to(hc.dtype).view(orig_shape)
+
+
+def fp8_blockwise_quant(
+    x: torch.Tensor,
+    *,
+    block_size: int = 128,
+    q_eps: float = 1e-6,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """DeepSeek-V3 / V4 1x128 blockwise FP8 E4M3 quantization (`quant/fp8_blockwise_quant_fwd`).
+
+    Returns `(q: f8e4m3[...], scale: f32[..., K // block_size])`.
+    """
+    orig_shape = x.shape
+    K = int(orig_shape[-1])
+    assert K % block_size == 0, f"Last dim {K} must be divisible by block_size={block_size}"
+    Nb = K // block_size
+    R = int(x.numel() // K)
+    Rb = R * Nb
+    xb = x.contiguous().view(Rb, block_size)
+    if xb.is_cuda and xb.dtype == torch.bfloat16:
+        kern = _try_get_kernel(
+            "quant/fp8_blockwise_quant_fwd",
+            dtype="bf16",
+            dtype_map={"X": "bf16", "Q": "f8e4m3", "Scale": "f32"},
+            dims={"Rb": Rb, "BS": block_size},
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            q_out = torch.empty((Rb, block_size), dtype=torch.float8_e4m3fn, device=xb.device)
+            s_out = torch.empty((Rb,), dtype=torch.float32, device=xb.device)
+            kern.launch({"X": xb, "q_eps": float(q_eps), "Q": q_out, "Scale": s_out}, {"Rb": Rb, "BS": block_size})
+            return q_out.view(orig_shape), s_out.view(*orig_shape[:-1], Nb)
+    sc = (xb.float().abs().amax(dim=-1) / 448.0).clamp_min(q_eps)
+    q = (xb.float() / sc.unsqueeze(-1)).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    return q.view(orig_shape), sc.view(*orig_shape[:-1], Nb)
+
+
+def fp8_blockwise_linear(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: Optional[torch.Tensor] = None,
+    *,
+    block_size: int = 128,
+) -> torch.Tensor:
+    """DeepSeek-V3 1x128 activation × 128x128 weight blockwise FP8 linear (`DeepGEMM`-style)."""
+    orig_shape = x.shape
+    K = int(orig_shape[-1])
+    N = int(weight.shape[0])
+    M = int(x.numel() // K)
+    x2 = x.contiguous().view(M, K)
+    if K % block_size != 0 or N % block_size != 0:
+        return F.linear(x, weight, bias)
+    Nb = K // block_size
+    Nn = N // block_size
+    xq, sx = fp8_blockwise_quant(x2, block_size=block_size)  # [M, K], [M, Nb]
+    # 128x128 weight block scaling
+    wb = weight.contiguous().view(Nn, block_size, Nb, block_size).permute(0, 2, 1, 3).contiguous()
+    w_sc = (wb.float().abs().amax(dim=(-2, -1)) / 448.0).clamp_min(1e-6)  # [Nn, Nb]
+    wq = (wb.float() / w_sc.unsqueeze(-1).unsqueeze(-1)).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    wq_2d = wq.permute(0, 2, 1, 3).contiguous().view(N, K)
+    # Exact block-accumulated matmul (using FP8 values dequantized per block)
+    acc = torch.zeros((M, N), dtype=torch.float32, device=x.device)
+    for b in range(Nb):
+        xb_f = xq[:, b * block_size : (b + 1) * block_size].to(x.dtype) * sx[:, b : b + 1].to(x.dtype)
+        wb_f = wq_2d[:, b * block_size : (b + 1) * block_size].to(x.dtype) * w_sc[:, b].repeat_interleave(block_size).unsqueeze(1).to(x.dtype)
+        acc = acc + F.linear(xb_f, wb_f).float()
+    if bias is not None:
+        acc = acc + bias.float()
+    return acc.to(x.dtype).view(*orig_shape[:-1], N)
+
+
+def gated_deltanet_step(
+    state: torch.Tensor,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    alpha: torch.Tensor,
+    beta: torch.Tensor,
+    *,
+    use_delta: bool = True,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """O(1) Recurrent Step for Qwen3-Next / Qwen3.5 / Qwen4 Gated DeltaNet (`ssm/gated_deltanet_step_fwd`).
+
+    `state: [B, H, Ev, Ek]`, `q, k: [B, H, Ek]`, `v: [B, H, Ev]`, `alpha, beta: [B, H]`.
+    Returns `(new_state, out)` where `out: [B, H, Ev]`.
+    """
+    B, H, Ev, Ek = [int(x) for x in state.shape]
+    BH = B * H
+    sc = state.float().contiguous().view(BH, Ev, Ek)
+    qc = q.float().contiguous().view(BH, Ek)
+    kc = k.float().contiguous().view(BH, Ek)
+    vc = v.float().contiguous().view(BH, Ev)
+    ac = alpha.float().contiguous().view(BH)
+    bc = beta.float().contiguous().view(BH)
+    if sc.is_cuda:
+        dims = {"BH": BH, "Ev": Ev, "Ek": Ek}
+        kern = _try_get_kernel("ssm/gated_deltanet_step_fwd", dtype="f32", dims=dims, fp_contract="fast_math")
+        if kern is not None:
+            s_new = torch.empty_like(sc)
+            out = torch.empty((BH, Ev), dtype=torch.float32, device=sc.device)
+            kern.launch(
+                {"S": sc, "Q": qc, "K": kc, "V": vc, "Alpha": ac, "Beta": bc, "use_delta": int(use_delta), "S_new": s_new, "O": out},
+                dims,
+            )
+            return s_new.view(B, H, Ev, Ek), out.view(B, H, Ev).to(q.dtype)
+    s_dec = sc * ac.view(BH, 1, 1)
+    if use_delta:
+        pred = torch.bmm(s_dec, kc.unsqueeze(-1)).squeeze(-1)
+        eff_v = bc.unsqueeze(-1) * (vc - pred)
+    else:
+        eff_v = vc
+    s_new = s_dec + eff_v.unsqueeze(-1) * kc.unsqueeze(1)
+    out = torch.bmm(s_new, qc.unsqueeze(-1)).squeeze(-1)
+    return s_new.view(B, H, Ev, Ek), out.view(B, H, Ev).to(q.dtype)
+
+
+def short_causal_conv1d(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: Optional[torch.Tensor] = None,
+    *,
+    use_silu: bool = True,
+) -> torch.Tensor:
+    """Short Causal Depthwise Conv1D (`ssm/short_causal_conv1d_fwd`) for Qwen3.5/Qwen4 Gated DeltaNet & Mamba.
+
+    `x: [B, C, L]`, `weight: [C, K]`, optional `bias: [C]`.
+    """
+    B, C, L = [int(v) for v in x.shape]
+    K = int(weight.shape[1])
+    x_pad = F.pad(x.float(), (K - 1, 0)).contiguous()
+    wc = weight.float().contiguous()
+    bc = torch.zeros((C,), dtype=torch.float32, device=x.device) if bias is None else bias.float().contiguous()
+    if x.is_cuda and not torch.is_grad_enabled():
+        dims = {"B": B, "C": C, "L": L, "LP": L + K - 1, "K": K}
+        kern = _try_get_kernel("ssm/short_causal_conv1d_fwd", dtype="f32", dims=dims, fp_contract="fast_math")
+        if kern is not None:
+            out = torch.empty((B, C, L), dtype=torch.float32, device=x.device)
+            kern.launch({"X_pad": x_pad, "W": wc, "Bias": bc, "use_silu": int(use_silu), "Y": out}, dims)
+            return out.to(x.dtype)
+    y = F.conv1d(x_pad, wc.unsqueeze(1), bc, groups=C)
+    if use_silu:
+        y = F.silu(y)
+    return y.to(x.dtype)
+
+
+def gated_rmsnorm(
+    x: torch.Tensor,
+    z: torch.Tensor,
+    weight: torch.Tensor,
+    *,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    """Gated RMSNorm `RMSNorm(X, W) * SiLU(Z)` (`norm/gated_rmsnorm_fwd`) for Qwen3.5/Qwen4 & Mamba-2."""
+    orig_shape = x.shape
+    D = int(orig_shape[-1])
+    R = int(x.numel() // D)
+    xc = x.float().contiguous().view(R, D)
+    zc = z.float().contiguous().view(R, D)
+    wc = weight.float().contiguous().view(D)
+    if x.is_cuda and not torch.is_grad_enabled():
+        kern = _try_get_kernel("norm/gated_rmsnorm_fwd", dtype="f32", dims={"R": R, "D": D}, fp_contract="fast_math")
+        if kern is not None:
+            out = torch.empty((R, D), dtype=torch.float32, device=x.device)
+            kern.launch({"X": xc, "Z": zc, "W": wc, "eps": float(eps), "Y": out}, {"R": R, "D": D})
+            return out.to(x.dtype).view(orig_shape)
+    inv_rms = torch.rsqrt(xc.pow(2).mean(dim=-1, keepdim=True) + eps)
+    return (xc * inv_rms * wc * F.silu(zc)).to(x.dtype).view(orig_shape)
+
+
+def gated_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    gate: torch.Tensor,
+    *,
+    causal: bool = True,
+    scale: Optional[float] = None,
+) -> torch.Tensor:
+    """Output-Gated 4D GQA FlashAttention `sigmoid(Gate) * FlashAttn(Q, K, V)` (`attention/gated_attn_fwd`)."""
+    B, H, Nq, D = [int(x) for x in q.shape]
+    _, H_kv, Nkv, _ = [int(x) for x in k.shape]
+    gqa_groups = max(1, H // H_kv)
+    eff_scale = (D ** -0.5) if scale is None else float(scale)
+    qc, kc, vc, gc = q.contiguous(), k.contiguous(), v.contiguous(), gate.contiguous()
+    if qc.is_cuda and qc.dtype == torch.bfloat16 and not torch.is_grad_enabled():
+        dims = {"B": B, "H": H, "H_kv": H_kv, "Nq": Nq, "Nkv": Nkv, "D": D}
+        kern = _try_get_kernel("attention/gated_attn_fwd", dtype="native", dims=dims, fp_contract="fast_math")
+        if kern is not None:
+            out = torch.empty_like(qc)
+            kern.launch(
+                {
+                    "Q": qc, "K": kc, "V": vc, "Gate": gc,
+                    "scale": eff_scale, "is_causal": int(causal), "gqa_groups": gqa_groups, "O": out,
+                },
+                dims,
+            )
+            return out
+    ke = kc.repeat_interleave(gqa_groups, dim=1) if gqa_groups > 1 else kc
+    ve = vc.repeat_interleave(gqa_groups, dim=1) if gqa_groups > 1 else vc
+    attn = F.scaled_dot_product_attention(qc, ke, ve, is_causal=causal, scale=eff_scale)
+    return (attn.float() * torch.sigmoid(gc.float())).to(qc.dtype)
+
+
 __all__ = [
     "adaln_gate_residual",
     "block_sparse_3d_video_attn",
+    "dsa_lightning_indexer",
+    "engram_ngram_gate",
+    "fp8_blockwise_linear",
+    "fp8_blockwise_quant",
+    "gated_attention",
     "gated_deltanet_chunk",
+    "gated_deltanet_step",
+    "gated_rmsnorm",
+    "mhc_sinkhorn_mix",
     "moe_grouped_gemm_bwd_dx",
     "moe_grouped_gemm_fp8",
     "moe_topk_renorm",
     "nsa_block_sparse_attn",
     "paged_attention_fp8",
     "rope_3d_axial",
+    "short_causal_conv1d",
+    "sinkhorn_birkhoff",
 ]

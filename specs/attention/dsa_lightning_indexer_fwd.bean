@@ -1,0 +1,21 @@
+// DeepSeek-V3.2 / V4 DSA Lightning Indexer Forward
+// Scores[b, q, k] = sum_{h=0..HI-1} W_I[b, q, h] * ReLU(Q_I[b, q, h, :] . K_I[b, k, :])
+// Causal when is_causal != 0 (k > q masked to -1e30). Zero [B, HI, Nq, Nkv] materialization!
+bean dsa_lightning_indexer_fwd(
+    Q_I: bf16[B, Nq, HI, DI],
+    K_I: bf16[B, Nkv, DI],
+    W_I: bf16[B, Nq, HI],
+    is_causal: i32
+) -> (Scores: f32[B, Nq, Nkv]) {
+  par b in 0..B {
+    par q in 0..Nq {
+      par k in 0..Nkv {
+        let tot = tile_fold h in 0..HI using Sum {
+          let dot = contract(Q_I[b, q, h, :], K_I[b, k, :]^T)
+          f32(W_I[b, q, h]) * max(dot, 0.0)
+        }
+        Scores[b, q, k] := mask(is_causal == 0 || k <= q, tot, -1e30)
+      }
+    }
+  }
+}

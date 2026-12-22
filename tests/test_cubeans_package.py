@@ -1603,3 +1603,189 @@ def test_mega_splitmuon_d_p_and_normuon_parity():
             losses.append(loss.item())
         assert all(math.isfinite(v) for v in losses) and losses[-1] < losses[0], f"{cls.__name__} losses={losses}"
 
+
+def test_opt_in_lossy_modes_off_by_default_and_pareto_search():
+    """Verify lossy modes (`mxfp4`, `lowrank_*`, `AdaptiveMLP`, `nsa_top*`, `skip`) are OFF by default and work when opted in."""
+    from cubeans.nn import (
+        AdaptiveLinear,
+        AdaptiveMLP,
+        AdaptiveSparseAttention,
+        LOSSY_ATTN_MODES,
+        LOSSY_LINEAR_MODES,
+        LOSSY_MLP_MODES,
+    )
+
+    class _SwiGLUMlp(nn.Module):
+        def __init__(self, d, inter, dtype=torch.bfloat16):
+            super().__init__()
+            self.gate_proj = nn.Linear(d, inter, bias=False, dtype=dtype)
+            self.up_proj = nn.Linear(d, inter, bias=False, dtype=dtype)
+            self.down_proj = nn.Linear(inter, d, bias=False, dtype=dtype)
+
+        def forward(self, x):
+            return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+
+    class _Block(nn.Module):
+        def __init__(self, d=256, h=4, hkv=2, inter=512, dtype=torch.bfloat16):
+            super().__init__()
+            self.h = h
+            self.hkv = hkv
+            self.hd = d // h
+            self.q_proj = nn.Linear(d, d, bias=False, dtype=dtype)
+            self.k_proj = nn.Linear(d, hkv * self.hd, bias=False, dtype=dtype)
+            self.v_proj = nn.Linear(d, hkv * self.hd, bias=False, dtype=dtype)
+            self.o_proj = nn.Linear(d, d, bias=False, dtype=dtype)
+            self.attn = AdaptiveSparseAttention(mode="dense")
+            self.mlp = _SwiGLUMlp(d, inter, dtype=dtype)
+
+        def forward(self, x):
+            B, T, D = x.shape
+            q = self.q_proj(x).view(B, T, self.h, self.hd).transpose(1, 2)
+            k = self.k_proj(x).view(B, T, self.hkv, self.hd).transpose(1, 2)
+            v = self.v_proj(x).view(B, T, self.hkv, self.hd).transpose(1, 2)
+            o = self.attn(q, k, v).transpose(1, 2).contiguous().view(B, T, D)
+            x = x + self.o_proj(o)
+            x = x + self.mlp(x)
+            return x
+
+    torch.manual_seed(42)
+    x = torch.randn(1, 256, 256, device="cuda", dtype=torch.bfloat16) * 0.2
+
+    # 1. Default `evolve_model_policy(..., allow_lossy=False)` MUST NEVER select any lossy mode or wrap AdaptiveMLP
+    m_safe = nn.Sequential(_Block(), _Block()).cuda()
+    res_safe = cubeans.evolve_model_policy(
+        m_safe, x, allow_lossy=False, max_error=10.0, max_candidates=8, warmup=1, iters=2
+    )
+    all_lossy = set(LOSSY_LINEAR_MODES) | set(LOSSY_MLP_MODES) | set(LOSSY_ATTN_MODES)
+    for e in res_safe.pareto_front:
+        assert not (set(e.policy.values()) & all_lossy), f"Lossy mode leaked when allow_lossy=False: {e.policy}"
+    assert not any(isinstance(mod, AdaptiveMLP) for mod in m_safe.modules())
+
+    # 2. Direct verification of every new opt-in lossy mode on AdaptiveLinear, AdaptiveMLP, AdaptiveSparseAttention
+    lin = AdaptiveLinear.from_linear(nn.Linear(256, 256, bias=False, dtype=torch.bfloat16).cuda())
+    x_pref = torch.randn(64, 256, device="cuda", dtype=torch.bfloat16) * 0.2
+    x_dec = torch.randn(1, 256, device="cuda", dtype=torch.bfloat16) * 0.2
+    with torch.no_grad():
+        for mode in ("bf16", "fp8_cached", "mxfp4", "lowrank_50", "lowrank_25", "lowrank_50_fp8", "lowrank_25_fp8"):
+            lin.set_mode(mode)
+            yp = lin(x_pref)
+            yd = lin(x_dec)
+            assert yp.shape == (64, 256) and torch.isfinite(yp).all(), f"Failed prefill mode={mode}"
+            assert yd.shape == (1, 256) and torch.isfinite(yd).all(), f"Failed decode mode={mode}"
+
+        mlp = AdaptiveMLP.from_swiglu_mlp(_SwiGLUMlp(256, 512).cuda())
+        for mode in ("dense", "fp8", "keep_50", "keep_25", "fp8_keep_50", "fp8_keep_25", "skip"):
+            mlp.set_mode(mode)
+            yp = mlp(x_pref)
+            yd = mlp(x_dec)
+            assert yp.shape == (64, 256) and torch.isfinite(yp).all(), f"Failed MLP prefill mode={mode}"
+            assert yd.shape == (1, 256) and torch.isfinite(yd).all(), f"Failed MLP decode mode={mode}"
+            if mode == "skip":
+                assert yp.abs().max().item() == 0.0
+
+        attn = AdaptiveSparseAttention()
+        q = torch.randn(1, 4, 256, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        k = torch.randn(1, 2, 256, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        v = torch.randn(1, 2, 256, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        for mode in ("dense", "sink4_win64", "sink4_win32", "nsa_top4", "nsa_top2", "skip"):
+            attn.set_mode(mode)
+            yo = attn(q, k, v)
+            assert yo.shape == q.shape and torch.isfinite(yo).all(), f"Failed attn mode={mode}"
+            if mode == "skip":
+                assert yo.abs().max().item() == 0.0
+
+    # 3. Opt-in `allow_lossy=True` (and `cubeans.compile(..., sparsity="aggressive")`) enables AdaptiveMLP & lossy frontier
+    m_lossy = nn.Sequential(_Block(), _Block()).cuda()
+    res_lossy = cubeans.evolve_model_policy(
+        m_lossy, x, allow_lossy=True, max_error=2.0, max_candidates=10, warmup=1, iters=2
+    )
+    assert any(isinstance(mod, AdaptiveMLP) for mod in m_lossy.modules())
+    assert res_lossy.best_error <= 2.0 and res_lossy.speedup_vs_bf16 > 0.5
+
+
+def test_deepseek_v4_and_qwen4_frontier_primitives():
+    """Verify DeepSeek-V3.2/V4 (DSA, Engram, mHC, FP8-1x128, DeepSeekMoE) & Qwen3.5/Qwen4 (GatedDeltaNet, GatedAttn, PLE)."""
+    from cubeans.integrations import (
+        apply_cubeans_kernel_to_deepseek_v4,
+        apply_cubeans_kernel_to_qwen3,
+        apply_cubeans_kernel_to_qwen3_next,
+        apply_cubeans_kernel_to_qwen4,
+    )
+    from cubeans.nn import (
+        DeepSeekMoE,
+        DeepSeekSparseAttention,
+        EngramMemory,
+        GatedAttention,
+        GatedDeltaNet,
+        ManifoldHyperConnection,
+        PerLayerNgramEmbedding,
+        Qwen4DeltaNet,
+        Qwen4MoE,
+        QwenSparseAttention,
+    )
+
+    assert QwenSparseAttention is DeepSeekSparseAttention
+    assert PerLayerNgramEmbedding is EngramMemory
+    assert Qwen4DeltaNet is GatedDeltaNet
+    assert Qwen4MoE is DeepSeekMoE
+
+    torch.manual_seed(2026)
+    B, T, D = 2, 128, 256
+    x = torch.randn(B, T, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    ids = torch.randint(0, 1024, (B, T), device="cuda", dtype=torch.long)
+
+    with torch.no_grad():
+        # 1. DeepSeek-V3.2/V4 DSA Lightning Indexer + Sparse Attention (also Qwen4 QSA)
+        dsa = DeepSeekSparseAttention(D, num_heads=4, num_kv_heads=2, indexer_heads=4, indexer_dim=32, top_k=32, device="cuda", dtype=torch.bfloat16)
+        y_dsa = dsa(x, causal=True)
+        assert y_dsa.shape == (B, T, D) and torch.isfinite(y_dsa).all()
+
+        # 2. DeepSeek-V4 Engram Conditional Memory & Qwen4 Per-Layer N-gram Embedding (PLE)
+        engram = EngramMemory(D, table_size=4096, embed_dim=64, num_hash_heads=4, device="cuda", dtype=torch.bfloat16)
+        y_eng = engram(x, ids)
+        assert y_eng.shape == (B, T, D) and torch.isfinite(y_eng).all()
+
+        # 3. DeepSeek-V4 mHC (Manifold-Constrained Hyper-Connections, Birkhoff doubly-stochastic!)
+        mhc = ManifoldHyperConnection(D, num_streams=4, device="cuda", dtype=torch.bfloat16)
+        h_streams = x.unsqueeze(-2).expand(B, T, 4, D).contiguous()
+        layer_in = mhc.read(h_streams)
+        h_next = mhc.mix(h_streams, layer_in * 0.1)
+        assert h_next.shape == (B, T, 4, D) and torch.isfinite(h_next).all()
+        # Verify Birkhoff polytope doubly-stochastic property (row & col sums == 1)
+        m_ds = cubeans.ops.sinkhorn_birkhoff(torch.randn(4, 4, 4, device="cuda"))
+        assert (m_ds.sum(dim=-1) - 1.0).abs().max().item() < 1e-3
+        assert (m_ds.sum(dim=-2) - 1.0).abs().max().item() < 1e-3
+
+        # 4. Qwen3-Next / Qwen3.5 / Qwen4 Gated DeltaNet (O(T) chunked prefill + O(1) decode step)
+        gdn = GatedDeltaNet(D, num_heads=4, chunk_size=32, device="cuda", dtype=torch.bfloat16)
+        y_gdn = gdn(x)
+        assert y_gdn.shape == (B, T, D) and torch.isfinite(y_gdn).all()
+        y_step, st = gdn.step(x[:, 0])
+        y_step2, st2 = gdn.step(x[:, 1], st)
+        assert y_step2.shape == (B, D) and st2.shape == (B, 4, 64, 64) and torch.isfinite(y_step2).all()
+
+        # 5. Qwen3-Next / Qwen4 Output-Gated GQA Attention
+        ga = GatedAttention(D, num_heads=4, num_kv_heads=2, device="cuda", dtype=torch.bfloat16)
+        y_ga = ga(x, causal=True)
+        assert y_ga.shape == (B, T, D) and torch.isfinite(y_ga).all()
+
+        # 6. DeepSeek-V3/V4 Sigmoid + Shared-Expert + Zero-Padding Ragged MoE (and Qwen4 Softmax MoE)
+        moe_ds = DeepSeekMoE(D, expert_intermediate_size=128, num_experts=16, top_k=4, shared_intermediate_size=128, routing="sigmoid", device="cuda", dtype=torch.bfloat16)
+        y_moe_ds = moe_ds(x)
+        assert y_moe_ds.shape == (B, T, D) and torch.isfinite(y_moe_ds).all()
+        moe_q4 = Qwen4MoE(D, expert_intermediate_size=128, num_experts=16, top_k=4, shared_intermediate_size=128, routing="softmax", device="cuda", dtype=torch.bfloat16)
+        y_moe_q4 = moe_q4(x)
+        assert y_moe_q4.shape == (B, T, D) and torch.isfinite(y_moe_q4).all()
+
+        # 7. DeepSeek-V3/V4 Blockwise 1x128 FP8 Quant + Blockwise Linear
+        w_b = torch.randn(D, D, device="cuda", dtype=torch.bfloat16) * 0.05
+        y_fb = cubeans.ops.fp8_blockwise_linear(x, w_b)
+        y_ref = F.linear(x, w_b)
+        assert ((y_fb.float() - y_ref.float()).norm() / (y_ref.float().norm() + 1e-6)).item() < 0.05
+
+        # 8. HF compatibility patchers return valid counts
+        for fn in (apply_cubeans_kernel_to_deepseek_v4, apply_cubeans_kernel_to_qwen3, apply_cubeans_kernel_to_qwen3_next, apply_cubeans_kernel_to_qwen4):
+            assert isinstance(fn(None), dict)
+
+
+

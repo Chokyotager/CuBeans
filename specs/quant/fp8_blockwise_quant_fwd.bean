@@ -1,0 +1,16 @@
+// DeepSeek-V3 / V4 Blockwise 1x128 FP8 E4M3 Quantization Forward (DeepGEMM-style fine-grained scaling)
+// X has shape [Rb, BS] (flattened [R * Nb, 128]); emits Q: f8e4m3[Rb, BS] and Scale: f32[Rb].
+bean fp8_blockwise_quant_fwd(
+    X: bf16[Rb, BS],
+    q_eps: f32
+) -> (Q: f8e4m3[Rb, BS], Scale: f32[Rb]) {
+  par rb in 0..Rb {
+    let amax = tile_fold b in 0..BS using Max { abs(f32(X[rb, b])) }
+    let sc = max(amax / 448.0, q_eps)
+    let inv_sc = 1.0 / sc
+    Scale[rb] := sc
+    par b in 0..BS {
+      Q[rb, b] := f8e4m3(f32(X[rb, b]) * inv_sc)
+    }
+  }
+}

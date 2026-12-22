@@ -26,7 +26,11 @@ from cubeans.evolve.surrogate import HAS_SKLEARN, SurrogateMAPElites
 from cubeans.nn.sparse import (
     ATTN_SPARSITY_MODES,
     AdaptiveLinear,
+    AdaptiveMLP,
     AdaptiveSparseAttention,
+    MLP_MODES,
+    supports_lowrank,
+    supports_mxfp4,
     supports_sparse_24,
 )
 
@@ -101,21 +105,78 @@ def _set_submodule(root: nn.Module, qualname: str, new_mod: nn.Module) -> None:
     setattr(parent, parts[-1], new_mod)
 
 
+def _is_swiglu_mlp_module(mod: nn.Module) -> bool:
+    if isinstance(mod, AdaptiveMLP):
+        return True
+    gp = getattr(mod, "gate_proj", None)
+    up = getattr(mod, "up_proj", None)
+    dp = getattr(mod, "down_proj", None)
+    return (
+        isinstance(gp, (nn.Linear, AdaptiveLinear))
+        and isinstance(up, (nn.Linear, AdaptiveLinear))
+        and isinstance(dp, (nn.Linear, AdaptiveLinear))
+        and gp.out_features == up.out_features == dp.in_features
+        and gp.in_features == up.in_features == dp.out_features
+    )
+
+
 def prepare_adaptive_model(
     model: nn.Module,
     *,
     min_features: int = 64,
     include_linear: bool = True,
     include_attention: bool = True,
+    include_mlp: bool = False,
 ) -> Tuple[Dict[str, AdaptiveLinear], Dict[str, AdaptiveSparseAttention]]:
-    """Wrap eligible `nn.Linear` submodules with zero-copy `AdaptiveLinear` and discover `AdaptiveSparseAttention`."""
+    """Wrap eligible `nn.Linear` submodules with zero-copy `AdaptiveLinear` and discover `AdaptiveSparseAttention`.
+
+    When `include_mlp=True` (opt-in lossy path), SwiGLU MLP submodules are wrapped with `AdaptiveMLP`
+    (accessible via `prepare_adaptive_model_full`) and their inner projections are excluded from
+    standalone `AdaptiveLinear` wrapping.
+    """
+    linears, attns, _mlps = prepare_adaptive_model_full(
+        model,
+        min_features=min_features,
+        include_linear=include_linear,
+        include_attention=include_attention,
+        include_mlp=include_mlp,
+    )
+    return linears, attns
+
+
+def prepare_adaptive_model_full(
+    model: nn.Module,
+    *,
+    min_features: int = 64,
+    include_linear: bool = True,
+    include_attention: bool = True,
+    include_mlp: bool = False,
+) -> Tuple[Dict[str, AdaptiveLinear], Dict[str, AdaptiveSparseAttention], Dict[str, AdaptiveMLP]]:
+    """Wrap eligible `nn.Linear`, `AdaptiveSparseAttention`, and (optionally) SwiGLU `AdaptiveMLP` modules."""
     linears: Dict[str, AdaptiveLinear] = {}
     attns: Dict[str, AdaptiveSparseAttention] = {}
+    mlps: Dict[str, AdaptiveMLP] = {}
+    mlp_child_prefixes: List[str] = []
+
+    if include_mlp:
+        for name, mod in list(model.named_modules()):
+            if not name:
+                continue
+            if isinstance(mod, AdaptiveMLP):
+                mlps[name] = mod
+                mlp_child_prefixes.append(name + ".")
+            elif _is_swiglu_mlp_module(mod) and mod.gate_proj.in_features >= min_features:
+                wrapped_mlp = AdaptiveMLP.from_swiglu_mlp(mod, mode="dense")
+                _set_submodule(model, name, wrapped_mlp)
+                mlps[name] = wrapped_mlp
+                mlp_child_prefixes.append(name + ".")
 
     for name, mod in list(model.named_modules()):
         if not name:
             continue
         if include_linear:
+            if any(name.startswith(pref) for pref in mlp_child_prefixes):
+                continue
             if isinstance(mod, AdaptiveLinear):
                 linears[name] = mod
             elif (
@@ -131,7 +192,7 @@ def prepare_adaptive_model(
         if include_attention and isinstance(mod, AdaptiveSparseAttention):
             attns[name] = mod
 
-    return linears, attns
+    return linears, attns, mlps
 
 
 def _infer_group_key(mod_name: str, group_by: str) -> str:
@@ -169,8 +230,15 @@ def _build_policy_schema(
     *,
     linear_modes: Sequence[str],
     attn_modes: Sequence[str],
+    mlps: Optional[Dict[str, AdaptiveMLP]] = None,
+    mlp_modes: Sequence[str] = (),
     group_by: str = "role",
-) -> Tuple[_PolicySchema, Dict[str, List[AdaptiveLinear]], Dict[str, List[AdaptiveSparseAttention]]]:
+) -> Tuple[
+    _PolicySchema,
+    Dict[str, List[AdaptiveLinear]],
+    Dict[str, List[AdaptiveSparseAttention]],
+    Dict[str, List[AdaptiveMLP]],
+]:
     lin_groups: Dict[str, List[Tuple[str, AdaptiveLinear]]] = {}
     for name, mod in linears.items():
         gk = _infer_group_key(name, group_by)
@@ -179,6 +247,7 @@ def _build_policy_schema(
     knobs: List[_PolicyKnob] = []
     lin_map: Dict[str, List[AdaptiveLinear]] = {}
     attn_map: Dict[str, List[AdaptiveSparseAttention]] = {}
+    mlp_map: Dict[str, List[AdaptiveMLP]] = {}
 
     for gk, items in lin_groups.items():
         mods = [m for _, m in items]
@@ -187,6 +256,15 @@ def _build_policy_schema(
         for mode in linear_modes:
             if mode == "sparse_24":
                 if all(supports_sparse_24(m.in_features, m.out_features, m.weight.dtype, m.weight.device) for m in mods):
+                    valid_choices.append(mode)
+            elif mode == "mxfp4":
+                if all(supports_mxfp4(m.in_features, m.out_features, m.weight.dtype, m.weight.device) for m in mods):
+                    valid_choices.append(mode)
+            elif mode in ("lowrank_50", "lowrank_50_fp8"):
+                if all(supports_lowrank(m.in_features, m.out_features, 0.5) for m in mods):
+                    valid_choices.append(mode)
+            elif mode in ("lowrank_25", "lowrank_25_fp8"):
+                if all(supports_lowrank(m.in_features, m.out_features, 0.25) for m in mods):
                     valid_choices.append(mode)
             else:
                 valid_choices.append(mode)
@@ -198,6 +276,15 @@ def _build_policy_schema(
             knobs.append(_PolicyKnob(name=gk, choices=tuple(valid_choices), group_kind="linear", module_names=names))
             lin_map[gk] = mods
 
+    if mlps and len(mlp_modes) >= 2:
+        for name, mod in mlps.items():
+            choices = tuple(m for m in mlp_modes if m in MLP_MODES)
+            if "dense" not in choices:
+                choices = ("dense",) + choices
+            if len(choices) >= 2:
+                knobs.append(_PolicyKnob(name=name, choices=choices, group_kind="mlp", module_names=(name,)))
+                mlp_map[name] = [mod]
+
     if len(attn_modes) >= 2:
         for name, mod in attns.items():
             choices = tuple(m for m in attn_modes if m in ATTN_SPARSITY_MODES)
@@ -207,7 +294,7 @@ def _build_policy_schema(
                 knobs.append(_PolicyKnob(name=name, choices=choices, group_kind="attention", module_names=(name,)))
                 attn_map[name] = [mod]
 
-    return _PolicySchema(knobs=knobs), lin_map, attn_map
+    return _PolicySchema(knobs=knobs), lin_map, attn_map, mlp_map
 
 
 def apply_model_policy(
@@ -215,13 +302,20 @@ def apply_model_policy(
     policy: Dict[str, str],
     *,
     group_by: str = "role",
+    include_mlp: bool = False,
 ) -> Dict[str, int]:
-    """Apply a named precision/sparsity policy dictionary onto `model` (wrapping `nn.Linear` if needed)."""
-    linears, attns = prepare_adaptive_model(model)
+    """Apply a named precision/sparsity policy dictionary onto `model` (wrapping `nn.Linear`/MLPs if needed)."""
+    wants_mlp = include_mlp or any(v in MLP_MODES for v in policy.values())
+    linears, attns, mlps = prepare_adaptive_model_full(model, include_mlp=wants_mlp)
     counts: Dict[str, int] = {}
     for name, mod in linears.items():
         gk = _infer_group_key(name, group_by)
         mode = policy.get(name, policy.get(gk))
+        if mode is not None:
+            mod.set_mode(mode)
+            counts[mode] = counts.get(mode, 0) + 1
+    for name, mod in mlps.items():
+        mode = policy.get(name)
         if mode is not None:
             mod.set_mode(mode)
             counts[mode] = counts.get(mode, 0) + 1
@@ -300,6 +394,8 @@ def evolve_model_policy(
     *,
     linear_modes: Optional[Sequence[str]] = None,
     attn_modes: Optional[Sequence[str]] = None,
+    mlp_modes: Optional[Sequence[str]] = None,
+    allow_lossy: bool = False,
     training: bool = False,
     loss_fn: Optional[Callable[[Any], torch.Tensor]] = None,
     error_fn: Optional[Callable[[Any, Any], float]] = None,
@@ -316,20 +412,44 @@ def evolve_model_policy(
 
     Minimizes `(latency_ms, quality_error)` directly on the host GPU, returning the full
     non-dominated Pareto frontier and applying the fastest policy satisfying `quality_error <= max_error`.
+
+    Aggressive lossy modes (`mxfp4`, `lowrank_50/25`, `AdaptiveMLP` neuron pruning/`skip`,
+    `sink4_win64/32`, dynamic `nsa_top*`, and attention `skip`) are **strictly opt-in** via
+    `allow_lossy=True` (default `False`).
     """
     t0 = time.perf_counter()
     if linear_modes is None:
-        linear_modes = ("bf16", "fp8_fwd", "fp8_all") if training else ("bf16", "fp8_cached", "sparse_24")
+        if training:
+            linear_modes = ("bf16", "fp8_fwd", "fp8_all")
+        elif allow_lossy:
+            linear_modes = ("bf16", "fp8_cached", "mxfp4", "lowrank_50_fp8", "lowrank_25_fp8", "sparse_24")
+        else:
+            linear_modes = ("bf16", "fp8_cached", "sparse_24")
     if attn_modes is None:
-        attn_modes = ("dense",) if training else ("dense", "window_512", "sink4_win256", "sink4_win128")
+        if training:
+            attn_modes = ("dense",)
+        elif allow_lossy:
+            attn_modes = ("dense", "window_512", "sink4_win128", "sink4_win64", "sink4_win32", "nsa_top4", "skip")
+        else:
+            attn_modes = ("dense", "window_512", "sink4_win256", "sink4_win128")
+    if mlp_modes is None:
+        if (not training) and allow_lossy:
+            mlp_modes = ("dense", "fp8", "keep_50", "keep_25", "fp8_keep_50", "fp8_keep_25", "skip")
+        else:
+            mlp_modes = ()
 
-    linears, attns = prepare_adaptive_model(
+    use_mlp = len(mlp_modes) >= 2
+    linears, attns, mlps = prepare_adaptive_model_full(
         model,
         include_linear=len(linear_modes) >= 1,
         include_attention=len(attn_modes) >= 1,
+        include_mlp=use_mlp,
     )
-    schema, lin_map, attn_map = _build_policy_schema(
-        linears, attns, linear_modes=linear_modes, attn_modes=attn_modes, group_by=group_by,
+    schema, lin_map, attn_map, mlp_map = _build_policy_schema(
+        linears, attns,
+        linear_modes=linear_modes, attn_modes=attn_modes,
+        mlps=mlps, mlp_modes=mlp_modes,
+        group_by=group_by,
     )
 
     def _apply_q(q: Sequence[int]) -> Dict[str, str]:
@@ -339,6 +459,9 @@ def evolve_model_policy(
             pol[knob.name] = choice
             if knob.group_kind == "linear":
                 for m in lin_map[knob.name]:
+                    m.set_mode(choice)
+            elif knob.group_kind == "mlp":
+                for m in mlp_map[knob.name]:
                     m.set_mode(choice)
             else:
                 for m in attn_map[knob.name]:
@@ -584,6 +707,7 @@ def evolve_precision(
     *,
     training: bool = False,
     include_sparse_24: bool = False,
+    allow_lossy: bool = False,
     loss_fn: Optional[Callable[[Any], torch.Tensor]] = None,
     error_fn: Optional[Callable[[Any, Any], float]] = None,
     max_error: float = 0.05,
@@ -595,9 +719,11 @@ def evolve_precision(
     apply_best: bool = True,
     save_name: Optional[str] = None,
 ) -> PolicySearchResult:
-    """Automated Mixed-Precision Pareto Search (`BF16` vs Bean `FP8` per layer/role)."""
+    """Automated Mixed-Precision Pareto Search (`BF16` vs Bean `FP8`, plus opt-in `mxfp4` when `allow_lossy=True`)."""
     if training:
         l_modes: Tuple[str, ...] = ("bf16", "fp8_fwd", "fp8_all")
+    elif allow_lossy:
+        l_modes = ("bf16", "fp8_cached", "mxfp4", "sparse_24") if include_sparse_24 else ("bf16", "fp8_cached", "mxfp4")
     else:
         l_modes = ("bf16", "fp8_cached", "sparse_24") if include_sparse_24 else ("bf16", "fp8_cached")
     return evolve_model_policy(
@@ -605,6 +731,8 @@ def evolve_precision(
         sample_inputs,
         linear_modes=l_modes,
         attn_modes=("dense",),
+        mlp_modes=(),
+        allow_lossy=allow_lossy,
         training=training,
         loss_fn=loss_fn,
         error_fn=error_fn,
@@ -624,7 +752,9 @@ def evolve_sparsity(
     sample_inputs: Any,
     *,
     include_sparse_24: bool = True,
-    attn_modes: Sequence[str] = ("dense", "window_512", "sink4_win256", "sink4_win128"),
+    allow_lossy: bool = False,
+    attn_modes: Optional[Sequence[str]] = None,
+    mlp_modes: Optional[Sequence[str]] = None,
     error_fn: Optional[Callable[[Any, Any], float]] = None,
     max_error: float = 0.15,
     max_candidates: int = 20,
@@ -635,13 +765,22 @@ def evolve_sparsity(
     apply_best: bool = True,
     save_name: Optional[str] = None,
 ) -> PolicySearchResult:
-    """Automated Sparsity Pareto Search (Bean `IntervalSkip` attention windows/sinks + 2:4 weight `mma.sp`)."""
-    l_modes: Tuple[str, ...] = ("bf16", "sparse_24") if include_sparse_24 else ("bf16",)
+    """Automated Sparsity Pareto Search (Bean `IntervalSkip` + 2:4 `mma.sp`, plus opt-in aggressive lossy modes)."""
+    if allow_lossy:
+        l_modes: Tuple[str, ...] = ("bf16", "lowrank_50", "lowrank_25", "sparse_24") if include_sparse_24 else ("bf16", "lowrank_50", "lowrank_25")
+        eff_attn = attn_modes if attn_modes is not None else ("dense", "window_512", "sink4_win128", "sink4_win64", "sink4_win32", "nsa_top4", "skip")
+        eff_mlp = mlp_modes if mlp_modes is not None else ("dense", "keep_50", "keep_25", "skip")
+    else:
+        l_modes = ("bf16", "sparse_24") if include_sparse_24 else ("bf16",)
+        eff_attn = attn_modes if attn_modes is not None else ("dense", "window_512", "sink4_win256", "sink4_win128")
+        eff_mlp = mlp_modes if mlp_modes is not None else ()
     return evolve_model_policy(
         model,
         sample_inputs,
         linear_modes=l_modes,
-        attn_modes=attn_modes,
+        attn_modes=eff_attn,
+        mlp_modes=eff_mlp,
+        allow_lossy=allow_lossy,
         training=False,
         error_fn=error_fn,
         max_error=max_error,

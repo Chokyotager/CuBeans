@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "total_specs": 176,
-  "specs_with_evolved_schedules": 175,
+  "total_specs": 180,
+  "specs_with_evolved_schedules": 179,
   "kernels": {
     "act/fused_swiglu_linear_fwd": {
       "category": "act",
@@ -14791,6 +14791,74 @@
           "regs": 30,
           "spill_bytes": 0,
           "source_report": "bean_v04_alpha2_ce_fwd_bwd_sweep"
+        }
+      }
+    },
+    "attention/dsa_lightning_indexer_fwd": {
+      "spec_id": "attention/dsa_lightning_indexer_fwd",
+      "category": "attention",
+      "path": "specs/attention/dsa_lightning_indexer_fwd.bean",
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [],
+          "schedule_overrides": {},
+          "cand_ms": 0.193,
+          "regs": 62,
+          "spill_bytes": 0,
+          "source_report": "deepseek_v4_qwen4_frontier_2026"
+        }
+      }
+    },
+    "memory/engram_ngram_gate_fwd": {
+      "spec_id": "memory/engram_ngram_gate_fwd",
+      "category": "memory",
+      "path": "specs/memory/engram_ngram_gate_fwd.bean",
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [],
+          "schedule_overrides": {},
+          "cand_ms": 0.0219,
+          "regs": 40,
+          "spill_bytes": 0,
+          "source_report": "deepseek_v4_qwen4_frontier_2026"
+        }
+      }
+    },
+    "ssm/mhc_sinkhorn_mix_fwd": {
+      "spec_id": "ssm/mhc_sinkhorn_mix_fwd",
+      "category": "ssm",
+      "path": "specs/ssm/mhc_sinkhorn_mix_fwd.bean",
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [],
+          "schedule_overrides": {},
+          "cand_ms": 0.2384,
+          "regs": 62,
+          "spill_bytes": 0,
+          "source_report": "deepseek_v4_qwen4_frontier_2026"
+        }
+      }
+    },
+    "quant/fp8_blockwise_quant_fwd": {
+      "spec_id": "quant/fp8_blockwise_quant_fwd",
+      "category": "quant",
+      "path": "specs/quant/fp8_blockwise_quant_fwd.bean",
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [],
+          "schedule_overrides": {},
+          "cand_ms": 0.1156,
+          "regs": 22,
+          "spill_bytes": 0,
+          "source_report": "deepseek_v4_qwen4_frontier_2026"
         }
       }
     }

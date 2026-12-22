@@ -18,7 +18,46 @@ import torch.nn.functional as F
 
 from cubeans import ops
 
-LINEAR_MODES = ("bf16", "fp8_cached", "fp8_fwd", "fp8_all", "sparse_24")
+LINEAR_MODES = (
+    "bf16",
+    "fp8_cached",
+    "fp8_fwd",
+    "fp8_all",
+    "sparse_24",
+    # Opt-in aggressive lossy modes (NEVER enabled by default)
+    "mxfp4",
+    "lowrank_50",
+    "lowrank_25",
+    "lowrank_50_fp8",
+    "lowrank_25_fp8",
+)
+
+LOSSY_LINEAR_MODES = (
+    "mxfp4",
+    "lowrank_50",
+    "lowrank_25",
+    "lowrank_50_fp8",
+    "lowrank_25_fp8",
+)
+
+MLP_MODES = (
+    "dense",
+    "fp8",
+    # Opt-in aggressive lossy MLP modes (NEVER enabled by default)
+    "keep_50",
+    "keep_25",
+    "fp8_keep_50",
+    "fp8_keep_25",
+    "skip",
+)
+
+LOSSY_MLP_MODES = (
+    "keep_50",
+    "keep_25",
+    "fp8_keep_50",
+    "fp8_keep_25",
+    "skip",
+)
 
 ATTN_SPARSITY_MODES: Dict[str, Tuple[int, int]] = {
     # mode_name -> (window, sinks); window=0 means dense causal FlashAttention
@@ -28,7 +67,23 @@ ATTN_SPARSITY_MODES: Dict[str, Tuple[int, int]] = {
     "sink4_win512": (512, 4),
     "sink4_win256": (256, 4),
     "sink4_win128": (128, 4),
+    # Opt-in aggressive lossy attention modes (NEVER enabled by default)
+    "sink4_win64": (64, 4),
+    "sink4_win32": (32, 4),
+    "nsa_top8": (-8, 64),   # negative window encodes dynamic Top-K block-sparse NSA (K=8, BS=64)
+    "nsa_top4": (-4, 64),   # dynamic Top-K block-sparse NSA (K=4, BS=64)
+    "nsa_top2": (-2, 64),   # dynamic Top-K block-sparse NSA (K=2, BS=64)
+    "skip": (-1, 0),        # residual attention bypass (returns zeros)
 }
+
+LOSSY_ATTN_MODES = (
+    "sink4_win64",
+    "sink4_win32",
+    "nsa_top8",
+    "nsa_top4",
+    "nsa_top2",
+    "skip",
+)
 
 
 def prune_24_magnitude(weight: torch.Tensor) -> torch.Tensor:
@@ -49,6 +104,30 @@ def supports_sparse_24(in_features: int, out_features: int, dtype: torch.dtype, 
     if in_features % 64 != 0 or out_features % 64 != 0:
         return False
     return hasattr(torch.sparse, "to_sparse_semi_structured")
+
+
+def supports_mxfp4(in_features: int, out_features: int, dtype: torch.dtype, device: torch.device) -> bool:
+    """Check whether Bean W4A16 MXFP4 weight quantization (`ops.pack_mxfp4` + `ops.mxfp4_gemv`) is supported."""
+    if device.type != "cuda" or dtype not in (torch.bfloat16, torch.float16, torch.float32):
+        return False
+    return in_features >= 64 and in_features % 32 == 0 and out_features >= 16
+
+
+def _lowrank_rank(in_features: int, out_features: int, flop_frac: float) -> int:
+    """Compute aligned SVD rank `r` so `2*r*(N+K) ~= flop_frac * 2*N*K`."""
+    raw = int(round((in_features * out_features * flop_frac) / max(1, in_features + out_features)))
+    align = 64 if min(in_features, out_features) >= 512 else 16
+    r = max(align, (raw // align) * align)
+    max_r = min(in_features, out_features) - align
+    return min(r, max_r) if max_r >= align else 0
+
+
+def supports_lowrank(in_features: int, out_features: int, flop_frac: float = 0.5) -> bool:
+    """Check whether truncated SVD factorization meaningfully reduces FLOPs for `[out_features, in_features]`."""
+    r = _lowrank_rank(in_features, out_features, flop_frac)
+    if r <= 0:
+        return False
+    return (r * (in_features + out_features)) < int(0.85 * in_features * out_features)
 
 
 class AdaptiveLinear(nn.Module):
@@ -79,6 +158,8 @@ class AdaptiveLinear(nn.Module):
         self._mode: str = "bf16"
         self._fp8_cache: Optional[Tuple[int, torch.Tensor, torch.Tensor]] = None
         self._sp24_cache: Optional[Tuple[int, torch.Tensor]] = None
+        self._mxfp4_cache: Optional[Tuple[int, torch.Tensor, torch.Tensor]] = None
+        self._lowrank_cache: Dict[Tuple[int, float, bool], Tuple[Any, ...]] = {}
         self.set_mode(mode)
 
     @classmethod
@@ -93,6 +174,8 @@ class AdaptiveLinear(nn.Module):
         obj._mode = "bf16"
         obj._fp8_cache = None
         obj._sp24_cache = None
+        obj._mxfp4_cache = None
+        obj._lowrank_cache = {}
         obj.set_mode(mode)
         return obj
 
@@ -108,6 +191,8 @@ class AdaptiveLinear(nn.Module):
     def invalidate_cache(self) -> None:
         self._fp8_cache = None
         self._sp24_cache = None
+        self._mxfp4_cache = None
+        self._lowrank_cache.clear()
 
     def _get_fp8_weight(self) -> Tuple[torch.Tensor, torch.Tensor]:
         ver = int(self.weight._version)
@@ -117,6 +202,46 @@ class AdaptiveLinear(nn.Module):
             wq, sw = ops.fp8_quant_rowwise(self.weight.detach())
         self._fp8_cache = (ver, wq, sw)
         return wq, sw
+
+    def _get_mxfp4_weight(self) -> Optional[Tuple[torch.Tensor, torch.Tensor]]:
+        if not supports_mxfp4(self.in_features, self.out_features, self.weight.dtype, self.weight.device):
+            return None
+        ver = int(self.weight._version)
+        if self._mxfp4_cache is not None and self._mxfp4_cache[0] == ver:
+            return self._mxfp4_cache[1], self._mxfp4_cache[2]
+        with torch.no_grad():
+            w_pk, w_sc = ops.pack_mxfp4(self.weight.detach())
+        self._mxfp4_cache = (ver, w_pk, w_sc)
+        return w_pk, w_sc
+
+    def _get_lowrank_factors(self, flop_frac: float, use_fp8: bool) -> Optional[Tuple[Any, ...]]:
+        r = _lowrank_rank(self.in_features, self.out_features, flop_frac)
+        if r <= 0:
+            return None
+        ver = int(self.weight._version)
+        key = (ver, flop_frac, use_fp8)
+        cached = self._lowrank_cache.get(key)
+        if cached is not None:
+            return cached
+        # Invalidate stale versions
+        if any(k[0] != ver for k in self._lowrank_cache):
+            self._lowrank_cache.clear()
+        with torch.no_grad():
+            wf = self.weight.detach().float()
+            q_oversample = min(r + 16, min(self.in_features, self.out_features))
+            u, s, v = torch.svd_lowrank(wf, q=q_oversample, niter=2)
+            # W [N, K] ~= (U[:, :r] * sqrt(S[:r])) @ (V[:, :r] * sqrt(S[:r]))^T = U_f [N, r] @ V_f [r, K]
+            s_sqrt = s[:r].clamp_min(0.0).sqrt()
+            u_f = (u[:, :r] * s_sqrt.unsqueeze(0)).to(self.weight.dtype).contiguous()
+            v_f = (v[:, :r] * s_sqrt.unsqueeze(0)).t().to(self.weight.dtype).contiguous()
+            if use_fp8 and self.weight.is_cuda and self.weight.dtype == torch.bfloat16:
+                vq, sv = ops.fp8_quant_rowwise(v_f)
+                uq, su = ops.fp8_quant_rowwise(u_f)
+                factors: Tuple[Any, ...] = (v_f, u_f, vq, sv, uq, su)
+            else:
+                factors = (v_f, u_f, None, None, None, None)
+        self._lowrank_cache[key] = factors
+        return factors
 
     def _get_sparse24_weight(self) -> Optional[torch.Tensor]:
         if not supports_sparse_24(self.in_features, self.out_features, self.weight.dtype, self.weight.device):
@@ -147,12 +272,44 @@ class AdaptiveLinear(nn.Module):
         if m == "bf16":
             return F.linear(x, self.weight, self.bias)
         if m == "fp8_cached" and not torch.is_grad_enabled():
-            wq, sw = self._get_fp8_weight()
-            return ops.fp8_linear_prequant(x, wq, sw, self.bias)
+            nrows = x.numel() // max(1, self.in_features)
+            if x.is_cuda and x.dtype == torch.bfloat16 and nrows >= 16:
+                wq, sw = self._get_fp8_weight()
+                return ops.fp8_linear_prequant(x, wq, sw, self.bias)
+            return F.linear(x, self.weight, self.bias)
         if m in ("fp8_fwd", "fp8_cached"):
             return ops.fp8_linear(x, self.weight, self.bias)
         if m == "fp8_all":
             return ops.fp8_linear_all(x, self.weight, self.bias)
+        if m == "mxfp4" and not torch.is_grad_enabled():
+            nrows = x.numel() // max(1, self.in_features)
+            pk = self._get_mxfp4_weight()
+            if pk is not None and nrows <= 16:
+                w_pk, w_sc = pk
+                orig = x.shape
+                x2 = x.contiguous().reshape(nrows, self.in_features)
+                y = ops.mxfp4_gemv(x2.float(), w_pk, w_sc).to(x.dtype)
+                if self.bias is not None:
+                    y = y + self.bias
+                return y.reshape(*orig[:-1], self.out_features)
+            # For large-M prefill, fall back to cached FP8 (if CUDA BF16) or BF16 linear
+            if x.is_cuda and x.dtype == torch.bfloat16 and nrows >= 16:
+                wq, sw = self._get_fp8_weight()
+                return ops.fp8_linear_prequant(x, wq, sw, self.bias)
+            return F.linear(x, self.weight, self.bias)
+        if m in ("lowrank_50", "lowrank_25", "lowrank_50_fp8", "lowrank_25_fp8") and not torch.is_grad_enabled():
+            flop_frac = 0.5 if "50" in m else 0.25
+            want_fp8 = m.endswith("_fp8")
+            factors = self._get_lowrank_factors(flop_frac, want_fp8)
+            if factors is not None:
+                v_f, u_f, vq, sv, uq, su = factors
+                nrows = x.numel() // max(1, self.in_features)
+                if want_fp8 and vq is not None and x.is_cuda and x.dtype == torch.bfloat16 and nrows >= 16:
+                    h = ops.fp8_linear_prequant(x, vq, sv)
+                    return ops.fp8_linear_prequant(h, uq, su, self.bias)
+                h = F.linear(x, v_f)
+                return F.linear(h, u_f, self.bias)
+            return F.linear(x, self.weight, self.bias)
         if m == "sparse_24":
             w_sp = self._get_sparse24_weight()
             if w_sp is not None and x.dim() >= 2:
@@ -191,6 +348,54 @@ class AdaptiveSparseAttention(nn.Module):
 
     def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
         window, sinks = ATTN_SPARSITY_MODES[self._mode]
+        if window == -1:
+            # Opt-in lossy residual attention bypass
+            return torch.zeros_like(q)
+        if window < -1:
+            # Opt-in dynamic Top-K Block-Sparse NSA attention (`nsa_top2` / `nsa_top4` / `nsa_top8`)
+            top_k = -window
+            bs = sinks  # block size (64)
+            B, H, T, D = q.shape
+            HKV = k.shape[1]
+            if T >= bs * max(2, top_k) and T % bs == 0 and k.shape[2] == T:
+                S = T // bs
+                qb = q.contiguous().view(B, H, S, bs, D)
+                kb_kv = k.contiguous().view(B, HKV, S, bs, D)
+                vb_kv = v.contiguous().view(B, HKV, S, bs, D)
+                if HKV != H:
+                    rep = H // HKV
+                    kb = kb_kv.repeat_interleave(rep, dim=1)
+                    vb = vb_kv.repeat_interleave(rep, dim=1)
+                else:
+                    kb, vb = kb_kv, vb_kv
+                qc = qb.mean(dim=3)  # [B, H, S, D]
+                kc = kb.mean(dim=3)  # [B, H, S, D]
+                scale = float(self.scale if self.scale is not None else (D ** -0.5))
+                sc = torch.matmul(qc, kc.transpose(-1, -2)) * scale  # [B, H, S, S]
+                # Select top-(top_k - 1) strictly-past blocks (j < s), plus ALWAYS local block s last
+                idx_s = torch.arange(S, device=q.device)
+                past_mask = idx_s[None, :] >= idx_s[:, None]
+                sc_past = sc.masked_fill(past_mask, -1e9)
+                # Boost sink block 0 for all blocks s > 0
+                sc_past[:, :, 1:, 0] = sc_past[:, :, 1:, 0] + 1e4
+                tk_past = min(top_k - 1, S - 1)
+                past_idx = sc_past.topk(tk_past, dim=-1).indices  # [B, H, S, tk_past]
+                # Clamp invalid past indices for block s=0 safely to 0 (masked out below)
+                local_idx = idx_s.view(1, 1, S, 1).expand(B, H, S, 1)
+                blk_idx = torch.cat([past_idx, local_idx], dim=-1)  # [B, H, S, tk_total]
+                tk_total = tk_past + 1
+                flat_idx = blk_idx.reshape(B, H, S * tk_total, 1, 1).expand(B, H, S * tk_total, bs, D)
+                k_sel = torch.gather(kb, 2, flat_idx).reshape(B * H, S, tk_total * bs, D)
+                v_sel = torch.gather(vb, 2, flat_idx).reshape(B * H, S, tk_total * bs, D)
+                q_sd = qb.reshape(B * H, S, bs, D)
+                # Strict causal mask: past blocks valid when past_idx < s; local block lower-triangular
+                past_valid = (past_idx < local_idx).reshape(B * H, S, 1, tk_past, 1).expand(B * H, S, bs, tk_past, bs).reshape(B * H, S, bs, tk_past * bs)
+                loc_tril = torch.tril(torch.ones((bs, bs), dtype=torch.bool, device=q.device)).view(1, 1, bs, bs).expand(B * H, S, bs, bs)
+                attn_mask = torch.cat([past_valid, loc_tril], dim=-1)  # [B*H, S, bs, tk_total*bs]
+                out = F.scaled_dot_product_attention(q_sd, k_sel, v_sel, attn_mask=attn_mask, scale=scale)
+                return out.reshape(B, H, T, D)
+            # Short sequences fall back cleanly to Bean IntervalSkip sink4_win128
+            return ops.flex_attention(q, k, v, causal=True, window=128, sinks=4, softcap=self.softcap, scale=self.scale)
         if window == 0 and sinks == 0 and self.softcap == 0.0:
             return ops.flash_attention(q, k, v, causal=True, scale=self.scale)
         return ops.flex_attention(
@@ -343,6 +548,146 @@ class SparseMoE(nn.Module):
         )
 
 
+class AdaptiveMLP(nn.Module):
+    """Drop-in SwiGLU MLP wrapper with opt-in lossy neuron-pruning, FP8 fusion, and layer-skip modes.
+
+    Shares `gate_proj`, `up_proj`, and `down_proj` Parameters with zero copy overhead in `"dense"`
+    mode, and lazily caches structured top-k neuron slices (`keep_50`, `keep_25`, `fp8_keep_50`,
+    `fp8_keep_25`) ranked by weight/activation salience, plus `"skip"` (residual sublayer bypass).
+    """
+
+    def __init__(
+        self,
+        hidden_size: int,
+        intermediate_size: int,
+        bias: bool = False,
+        mode: str = "dense",
+        device=None,
+        dtype=None,
+    ) -> None:
+        super().__init__()
+        self.hidden_size = int(hidden_size)
+        self.intermediate_size = int(intermediate_size)
+        self.gate_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=bias, device=device, dtype=dtype)
+        self.up_proj = nn.Linear(self.hidden_size, self.intermediate_size, bias=bias, device=device, dtype=dtype)
+        self.down_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=bias, device=device, dtype=dtype)
+        self._mode: str = "dense"
+        self._slice_cache: Dict[Tuple[int, int, int, float, bool], Tuple[Any, ...]] = {}
+        self.set_mode(mode)
+
+    @classmethod
+    def from_swiglu_mlp(cls, mlp: nn.Module, mode: str = "dense") -> "AdaptiveMLP":
+        """Wrap any Llama/Qwen/Mistral/CuBeans SwiGLU MLP sharing its exact Parameters."""
+        obj = cls.__new__(cls)
+        nn.Module.__init__(obj)
+        obj.gate_proj = mlp.gate_proj
+        obj.up_proj = mlp.up_proj
+        obj.down_proj = mlp.down_proj
+        obj.hidden_size = int(mlp.gate_proj.in_features)
+        obj.intermediate_size = int(mlp.gate_proj.out_features)
+        obj._mode = "dense"
+        obj._slice_cache = {}
+        obj.set_mode(mode)
+        return obj
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in MLP_MODES:
+            raise ValueError(f"Unknown AdaptiveMLP mode {mode!r}; expected one of {MLP_MODES}")
+        self._mode = mode
+
+    def invalidate_cache(self) -> None:
+        self._slice_cache.clear()
+
+    def _get_sliced_weights(self, keep_frac: float, use_fp8: bool) -> Tuple[Any, ...]:
+        vg = int(self.gate_proj.weight._version)
+        vu = int(self.up_proj.weight._version)
+        vd = int(self.down_proj.weight._version)
+        key = (vg, vu, vd, keep_frac, use_fp8)
+        cached = self._slice_cache.get(key)
+        if cached is not None:
+            return cached
+        if any(k[:3] != (vg, vu, vd) for k in self._slice_cache):
+            self._slice_cache.clear()
+
+        with torch.no_grad():
+            wg = self.gate_proj.weight.detach()
+            wu = self.up_proj.weight.detach()
+            wd = self.down_proj.weight.detach()
+            bg = self.gate_proj.bias.detach() if self.gate_proj.bias is not None else None
+            bu = self.up_proj.bias.detach() if self.up_proj.bias is not None else None
+            bd = self.down_proj.bias.detach() if self.down_proj.bias is not None else None
+            if keep_frac < 1.0:
+                align = 64 if self.intermediate_size >= 512 else 16
+                ik = max(align, (int(self.intermediate_size * keep_frac) // align) * align)
+                ik = min(ik, self.intermediate_size)
+                # Structured neuron salience: ||W_down[:, i]||_2 * sqrt(||W_gate[i]||_2 * ||W_up[i]||_2)
+                g_norm = wg.float().norm(dim=1)
+                u_norm = wu.float().norm(dim=1)
+                d_norm = wd.float().norm(dim=0)
+                score = d_norm * (g_norm * u_norm).sqrt()
+                idx = score.topk(ik, largest=True, sorted=False).indices
+                wg_s = wg.index_select(0, idx).contiguous()
+                wu_s = wu.index_select(0, idx).contiguous()
+                wd_s = wd.index_select(1, idx).contiguous()
+                bg_s = bg.index_select(0, idx).contiguous() if bg is not None else None
+                bu_s = bu.index_select(0, idx).contiguous() if bu is not None else None
+            else:
+                wg_s, wu_s, wd_s = wg, wu, wd
+                bg_s, bu_s = bg, bu
+
+            if use_fp8 and wg_s.is_cuda and wg_s.dtype == torch.bfloat16 and bg_s is None and bu_s is None:
+                wg_q, sg = ops.fp8_quant_rowwise(wg_s)
+                wu_q, su = ops.fp8_quant_rowwise(wu_s)
+                wd_q, sd = ops.fp8_quant_rowwise(wd_s)
+                packed: Tuple[Any, ...] = (wg_s, wu_s, wd_s, bg_s, bu_s, bd, wg_q, sg, wu_q, su, wd_q, sd)
+            else:
+                packed = (wg_s, wu_s, wd_s, bg_s, bu_s, bd, None, None, None, None, None, None)
+        self._slice_cache[key] = packed
+        return packed
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        m = self._mode
+        if m == "skip":
+            return torch.zeros_like(x)
+        if m == "dense" or torch.is_grad_enabled():
+            return self.down_proj(ops.swiglu(self.gate_proj(x), self.up_proj(x)))
+
+        keep_frac = 0.25 if "25" in m else (0.5 if "50" in m else 1.0)
+        want_fp8 = m.startswith("fp8")
+        wg_s, wu_s, wd_s, bg_s, bu_s, bd, wg_q, sg, wu_q, su, wd_q, sd = self._get_sliced_weights(keep_frac, want_fp8)
+
+        orig = x.shape
+        nrows = x.numel() // max(1, self.hidden_size)
+        if (
+            want_fp8
+            and wg_q is not None
+            and x.is_cuda
+            and x.dtype == torch.bfloat16
+            and nrows >= 16
+            and nrows % 16 == 0
+            and self.hidden_size % 16 == 0
+            and wg_s.shape[0] % 16 == 0
+        ):
+            x2 = x.contiguous().reshape(nrows, self.hidden_size)
+            xq, sx = ops.fp8_quant_rowwise(x2)
+            g = ops.fp8_gemm_prequant(xq, sx, wg_q, sg)
+            u = ops.fp8_gemm_prequant(xq, sx, wu_q, su)
+            aq, sa = ops.swiglu_fp8_quant(g, u)
+            out = ops.fp8_gemm_prequant(aq, sa, wd_q, sd, bd)
+            return out.reshape(*orig[:-1], self.hidden_size)
+
+        g = F.linear(x, wg_s, bg_s)
+        u = F.linear(x, wu_s, bu_s)
+        return F.linear(ops.swiglu(g, u), wd_s, bd)
+
+    def extra_repr(self) -> str:
+        return f"hidden_size={self.hidden_size}, intermediate_size={self.intermediate_size}, mode={self._mode!r}"
+
+
 class FP8FusedSwiGLUMLP(nn.Module):
     """Shared-activation FP8 SwiGLU MLP: quantizes input ONCE across `gate/up` + fused `swiglu_fp8_quant` -> `down`.
 
@@ -409,12 +754,19 @@ class GRNScan(nn.Module):
 __all__ = [
     "ATTN_SPARSITY_MODES",
     "AdaptiveLinear",
+    "AdaptiveMLP",
     "AdaptiveSparseAttention",
     "FP8FusedSwiGLUMLP",
     "GRNScan",
     "LINEAR_MODES",
+    "LOSSY_ATTN_MODES",
+    "LOSSY_LINEAR_MODES",
+    "LOSSY_MLP_MODES",
+    "MLP_MODES",
     "Mamba2Scan",
     "SparseMoE",
     "prune_24_magnitude",
+    "supports_lowrank",
+    "supports_mxfp4",
     "supports_sparse_24",
 ]

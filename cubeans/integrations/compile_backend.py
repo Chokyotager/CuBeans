@@ -386,6 +386,7 @@ def compile(
     dtype: str = "auto",
     precision: str = "auto",
     sparsity: str = "none",
+    allow_lossy: bool = False,
     max_error: float = 0.05,
     max_vram_mb: Optional[float] = None,
     verify_strict: bool = False,
@@ -405,8 +406,11 @@ def compile(
         dtype: `"auto"` | `"bf16"` | `"fp16"` | `"fp32"`.
         precision: `"auto"` (native BF16/FP16), `"fp8"` (uniform FP8 on block linears), or `"pareto"`
                    (runs `SurrogateMAPElites` automated mixed-precision Pareto search when `example_inputs` given).
-        sparsity: `"none"` | `"auto"` | `"pareto"` (runs `SurrogateMAPElites` sparsity search over Bean
-                  `IntervalSkip` attention & 2:4 `mma.sp`, or joint precision × sparsity when combined with `precision`).
+        sparsity: `"none"` | `"auto"` | `"pareto"` | `"aggressive"` (`"aggressive"` implies `allow_lossy=True`,
+                  enabling `mxfp4`, SVD `lowrank_50/25`, `AdaptiveMLP` neuron pruning/`skip`, `sink4_win64/32`,
+                  and dynamic `nsa_top4` attention in the Pareto search).
+        allow_lossy: Opt-in flag (default `False` — strictly OFF by default!) enabling aggressive lossy
+                     precision/sparsity modes during Pareto policy search.
         max_error: Maximum allowed accuracy error (KL-divergence for logits, rel-L2 otherwise) for `"pareto"` search.
         max_vram_mb: Optional VRAM budget (MB); when set with `example_inputs`, runs `evolve_memory_policy` for
                      selective per-layer activation recomputation.
@@ -428,6 +432,7 @@ def compile(
 
     prec_l = precision.lower()
     spar_l = sparsity.lower()
+    eff_lossy = bool(allow_lossy or spar_l == "aggressive")
     use_fp8_uniform = prec_l == "fp8" and spar_l == "none"
     if dtype in ("bf16", "bfloat16") or (prec_l in ("fp8", "pareto") and dtype == "auto"):
         model = model.to(dtype=torch.bfloat16)
@@ -439,19 +444,19 @@ def compile(
     if patch_modules:
         apply_to_model(model, inplace=True, fp8=use_fp8_uniform)
 
-    if (prec_l == "pareto" or spar_l in ("auto", "pareto")) and example_inputs is not None:
+    if (prec_l == "pareto" or spar_l in ("auto", "pareto", "aggressive")) and example_inputs is not None:
         from cubeans.evolve.policy import evolve_model_policy, evolve_precision, evolve_sparsity
-        if prec_l in ("pareto", "fp8") and spar_l in ("auto", "pareto"):
+        if prec_l in ("pareto", "fp8") and spar_l in ("auto", "pareto", "aggressive"):
             evolve_model_policy(
-                model, example_inputs, max_error=max_error, max_candidates=16, apply_best=True
+                model, example_inputs, allow_lossy=eff_lossy, max_error=max_error, max_candidates=16, apply_best=True
             )
         elif prec_l == "pareto":
             evolve_precision(
-                model, example_inputs, max_error=max_error, max_candidates=16, apply_best=True
+                model, example_inputs, allow_lossy=eff_lossy, max_error=max_error, max_candidates=16, apply_best=True
             )
         else:
             evolve_sparsity(
-                model, example_inputs, max_error=max_error, max_candidates=16, apply_best=True
+                model, example_inputs, allow_lossy=eff_lossy, max_error=max_error, max_candidates=16, apply_best=True
             )
 
     if max_vram_mb is not None and example_inputs is not None:

@@ -1,0 +1,35 @@
+// DeepSeek-V4 mHC (Manifold-Constrained Hyper-Connections) Multi-Stream Residual Mixing
+// Given Sinkhorn-Knopp doubly-stochastic H_res[R, S, S] (Birkhoff polytope) and H_post[R, S],
+// fuses all S residual streams + layer output in ONE coalesced pass along D (supports S <= 8):
+//   H_out[r, s, d] = sum_{j=0..S-1} H_res[r, s, j] * H_in[r, j, d] + H_post[r, s] * LayerOut[r, d]
+bean mhc_sinkhorn_mix_fwd(
+    H_in: bf16[R, S, D],
+    H_res: f32[R, S, S],
+    H_post: f32[R, S],
+    LayerOut: bf16[R, D]
+) -> (H_out: bf16[R, S, D]) {
+  par r in 0..R {
+    par s in 0..S {
+      let w0 = H_res[r, s, clamp_idx(0, S)]
+      let w1 = mask(1 < S, H_res[r, s, clamp_idx(1, S)], 0.0)
+      let w2 = mask(2 < S, H_res[r, s, clamp_idx(2, S)], 0.0)
+      let w3 = mask(3 < S, H_res[r, s, clamp_idx(3, S)], 0.0)
+      let w4 = mask(4 < S, H_res[r, s, clamp_idx(4, S)], 0.0)
+      let w5 = mask(5 < S, H_res[r, s, clamp_idx(5, S)], 0.0)
+      let w6 = mask(6 < S, H_res[r, s, clamp_idx(6, S)], 0.0)
+      let w7 = mask(7 < S, H_res[r, s, clamp_idx(7, S)], 0.0)
+      let hp = H_post[r, s]
+      par d in 0..D {
+        let acc = w0 * f32(H_in[r, clamp_idx(0, S), d])
+                + w1 * f32(H_in[r, clamp_idx(1, S), d])
+                + w2 * f32(H_in[r, clamp_idx(2, S), d])
+                + w3 * f32(H_in[r, clamp_idx(3, S), d])
+                + w4 * f32(H_in[r, clamp_idx(4, S), d])
+                + w5 * f32(H_in[r, clamp_idx(5, S), d])
+                + w6 * f32(H_in[r, clamp_idx(6, S), d])
+                + w7 * f32(H_in[r, clamp_idx(7, S), d])
+        H_out[r, s, d] := bf16(acc + hp * f32(LayerOut[r, d]))
+      }
+    }
+  }
+}
