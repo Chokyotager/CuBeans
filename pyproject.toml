@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cubeans"
-version = "0.1.0"
+version = "0.1.0a1"
 description = "Evolutionarily optimised, formally verified GPU ML kernel library and PyTorch compiler backend powered by Bean"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -15,7 +15,7 @@ authors = [
 ]
 keywords = ["cuda", "gpu", "kernels", "pytorch", "flash-attention", "rmsnorm", "evolution", "lean4", "bean"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
