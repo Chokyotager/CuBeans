@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "total_specs": 153,
-  "specs_with_evolved_schedules": 138,
+  "total_specs": 159,
+  "specs_with_evolved_schedules": 144,
   "kernels": {
     "act/fused_swiglu_linear_fwd": {
       "category": "act",
@@ -13903,6 +13903,181 @@
           "speedup_vs_default": 1.617,
           "regs": 29,
           "spill_bytes": 0
+        }
+      }
+    },
+    "bio/triangle_attention_fwd": {
+      "category": "bio",
+      "name": "triangle_attention_fwd",
+      "rel_path": "specs/bio/triangle_attention_fwd.bean",
+      "spec_hash": "64f9b4bc424404fa",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [],
+          "schedule_overrides": {
+            "p0.tile_q": 128,
+            "f0.tile_chunk": 32,
+            "f0.head_dim_tile": 32,
+            "f0.mma_mode": "tc_mma",
+            "f0.smem_prec": "native",
+            "f0.q_resident": "reg",
+            "f0.kv_buf_mode": "sync_2slab",
+            "f0.math_mode": "fast"
+          },
+          "cand_ms": 3.369,
+          "regs": 128,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "bio/triangle_mult_contract_fwd": {
+      "category": "bio",
+      "name": "triangle_mult_contract_fwd",
+      "rel_path": "specs/bio/triangle_mult_contract_fwd.bean",
+      "spec_hash": "0e49c59ebfd58f78",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            2,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            2,
+            0,
+            0
+          ],
+          "cand_ms": 2.2677,
+          "default_ms": 12.3254,
+          "speedup_vs_default": 5.435,
+          "regs": 35,
+          "spill_bytes": 0,
+          "smem_bytes": 2048
+        }
+      }
+    },
+    "bio/triangle_mult_contract_fp8_fwd": {
+      "category": "bio",
+      "name": "triangle_mult_contract_fp8_fwd",
+      "rel_path": "specs/bio/triangle_mult_contract_fp8_fwd.bean",
+      "spec_hash": "be2fdd854d3aad33",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            3,
+            3,
+            1,
+            2,
+            4,
+            2,
+            1,
+            0,
+            0,
+            1,
+            2,
+            0
+          ],
+          "cand_ms": 0.4977,
+          "default_ms": 0.8341,
+          "speedup_vs_default": 1.676,
+          "regs": 80,
+          "spill_bytes": 0,
+          "smem_bytes": 16384
+        }
+      }
+    },
+    "bio/tri_in_gate_transpose_fwd": {
+      "category": "bio",
+      "name": "tri_in_gate_transpose_fwd",
+      "rel_path": "specs/bio/tri_in_gate_transpose_fwd.bean",
+      "spec_hash": "17692caa94c35c5c",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            1,
+            0,
+            1
+          ],
+          "cand_ms": 4.16,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "bio/msa_pair_weighted_avg_fwd": {
+      "category": "bio",
+      "name": "msa_pair_weighted_avg_fwd",
+      "rel_path": "specs/bio/msa_pair_weighted_avg_fwd.bean",
+      "spec_hash": "2042f434e3b79234",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            0,
+            1,
+            2,
+            1,
+            1,
+            2,
+            1,
+            2
+          ],
+          "cand_ms": 6.0288,
+          "default_ms": 135.1747,
+          "speedup_vs_default": 22.422,
+          "regs": 95,
+          "spill_bytes": 0,
+          "smem_bytes": 2048
+        }
+      }
+    },
+    "bio/atom_window_pair_attn_fwd": {
+      "category": "bio",
+      "name": "atom_window_pair_attn_fwd",
+      "rel_path": "specs/bio/atom_window_pair_attn_fwd.bean",
+      "spec_hash": "f2116628030cf235",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            2,
+            0,
+            1,
+            3,
+            1,
+            1,
+            1,
+            1,
+            0,
+            1,
+            1,
+            2,
+            2
+          ],
+          "cand_ms": 0.2029,
+          "default_ms": 3.3859,
+          "speedup_vs_default": 16.685,
+          "regs": 124,
+          "spill_bytes": 0,
+          "smem_bytes": 24576
         }
       }
     }

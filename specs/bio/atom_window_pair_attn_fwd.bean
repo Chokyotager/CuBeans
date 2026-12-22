@@ -1,0 +1,29 @@
+// AlphaFold3/OpenBind-0 Diffusion Local Windowed Atom Attention Forward (Bean IntervalSkip + 2D Pair Bias + Gate!)
+// Runs 1,000 times per fold (200 diffusion steps x 5 samples). Active atom window: [q - half_win, q + half_win]
+// (e.g. half_win=64 -> 128-atom local window); Bean IntervalSkip skips >95% of distant atom tiles!
+bean atom_window_pair_attn_fwd(
+    Q: bf16[B, H, N, D],
+    K: bf16[B, H, N, D],
+    V: bf16[B, H, N, D],
+    AtomBias: bf16[B, H, N, W],
+    Gate: bf16[B, H, N, D],
+    scale: f32,
+    half_win: i32
+) -> (O: bf16[B, H, N, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..N {
+        let (m, l, O_vec) = tile_fold kv in 0..N using OnlineSoftmax(D) {
+          let w_idx = clamp_idx(kv - q + half_win, W)
+          let s = contract(Q[b, h, q, :], K[b, h, kv, :]^T) * scale + AtomBias[b, h, q, w_idx]
+          mask(kv >= q - half_win && kv <= q + half_win, (lift_lse(s), V[b, h, kv, :]), absent)
+        }
+        par d in 0..D {
+          let g = Gate[b, h, q, d]
+          let sig = 1.0 / (1.0 + exp(-g))
+          O[b, h, q, d] := bf16(mask(l > 0.0, (O_vec[d] / l) * sig, 0.0))
+        }
+      }
+    }
+  }
+}

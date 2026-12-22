@@ -1,0 +1,27 @@
+// AlphaFold2/AF3/Boltz-2/OpenBind-0 Triangle Attention Forward (Pure BF16, 2D Pair Bias + Output Sigmoid Gate!)
+// Operates on pair rows `B = N` (starting_node) or cols (ending_node), typically `H = 4, D = 32`, `N = 200..1400`.
+// Fuses `Q@K^T * scale + PairBias[h, q, kv] -> OnlineSoftmax -> @ V -> * sigmoid(Gate)` with ZERO [N, H, N, N] buffer!
+bean triangle_attention_fwd(
+    Q: bf16[B, H, N, D],
+    K: bf16[B, H, N, D],
+    V: bf16[B, H, N, D],
+    PairBias: bf16[H, N, N],
+    Gate: bf16[B, H, N, D],
+    scale: f32
+) -> (O: bf16[B, H, N, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..N {
+        let (m, l, O_vec) = tile_fold kv in 0..N using OnlineSoftmax(D) {
+          let s = contract(Q[b, h, q, :], K[b, h, kv, :]^T) * scale + PairBias[h, q, kv]
+          (lift_lse(s), V[b, h, kv, :])
+        }
+        par d in 0..D {
+          let g = Gate[b, h, q, d]
+          let sig = 1.0 / (1.0 + exp(-g))
+          O[b, h, q, d] := bf16(mask(l > 0.0, (O_vec[d] / l) * sig, 0.0))
+        }
+      }
+    }
+  }
+}

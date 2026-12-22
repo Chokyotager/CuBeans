@@ -1,0 +1,23 @@
+// AlphaFold3/OpenBind-0 MSA Pair-Weighted Averaging with Gating Forward (Zero [S, H, N, N] Materialization!)
+// Computes O[s, h, q, d] = sigmoid(Gate[s, h, q, d]) * sum_kv softmax_kv(PairBias[h, q, kv]) * V[s, h, kv, d].
+bean msa_pair_weighted_avg_fwd(
+    V: bf16[S, H, N, D],
+    PairBias: bf16[H, N, N],
+    Gate: bf16[S, H, N, D]
+) -> (O: bf16[S, H, N, D]) {
+  par s in 0..S {
+    par h in 0..H {
+      par q in 0..N {
+        let (m, l, O_vec) = tile_fold kv in 0..N using OnlineSoftmax(D) {
+          let b_val = PairBias[h, q, kv]
+          (lift_lse(b_val), V[s, h, kv, :])
+        }
+        par d in 0..D {
+          let g = Gate[s, h, q, d]
+          let sig = 1.0 / (1.0 + exp(-g))
+          O[s, h, q, d] := bf16(mask(l > 0.0, (O_vec[d] / l) * sig, 0.0))
+        }
+      }
+    }
+  }
+}

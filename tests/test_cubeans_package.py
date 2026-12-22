@@ -1251,3 +1251,78 @@ def test_cascade_prefix_paged_attn_and_chunked_grpo_exact_parity():
     assert (kl_c - kl_r).abs().max().item() < 2e-3
     assert ((h_g.grad.float() - h_r.grad.float()).norm() / (h_r.grad.float().norm() + 1e-6)).item() < 0.01
     assert ((w_g.grad.float() - w_r.grad.float()).norm() / (w_r.grad.float().norm() + 1e-6)).item() < 0.01
+
+
+def test_bio_alphafold3_openbind_primitives_parity():
+    """Verify all 6 AlphaFold3/OpenBind-0/Boltz-2 `specs/bio/` kernels & drop-in Pairformer modules."""
+    torch.manual_seed(909)
+
+    # 1. TriangleAttention (`bio/triangle_attention_fwd`) vs PyTorch reference
+    N, H, D = 64, 4, 32
+    q = torch.randn(N, H, N, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    k = torch.randn(N, H, N, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    v = torch.randn(N, H, N, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    pb = torch.randn(H, N, N, device="cuda", dtype=torch.bfloat16) * 0.2
+    g = torch.randn(N, H, N, D, device="cuda", dtype=torch.bfloat16) * 0.5
+    with torch.no_grad():
+        o_b = cubeans.ops.triangle_attention(q, k, v, pb, g)
+        s_r = torch.matmul(q.float(), k.float().transpose(-1, -2)) * (D ** -0.5) + pb.float().unsqueeze(0)
+        o_r = torch.matmul(torch.softmax(s_r, dim=-1), v.float()) * torch.sigmoid(g.float())
+        assert (o_b.float() - o_r).abs().max().item() < 5e-3
+
+    # 2. Fused tri_in_gate_transpose + BF16 & FP8 Triangle Multiplication Contraction
+    C = 32
+    ap = torch.randn(N, N, C, device="cuda", dtype=torch.bfloat16) * 0.2
+    ag = torch.randn(N, N, C, device="cuda", dtype=torch.bfloat16) * 0.5
+    bp = torch.randn(N, N, C, device="cuda", dtype=torch.bfloat16) * 0.2
+    bg = torch.randn(N, N, C, device="cuda", dtype=torch.bfloat16) * 0.5
+    msk = (torch.rand(N, N, device="cuda") > 0.1).to(torch.bfloat16)
+    with torch.no_grad():
+        ac, bc = cubeans.ops.tri_in_gate_transpose(ap, ag, bp, bg, msk)
+        ac_r = (ap.float() * torch.sigmoid(ag.float()) * msk.float().unsqueeze(-1)).permute(2, 0, 1)
+        bc_r = (bp.float() * torch.sigmoid(bg.float()) * msk.float().unsqueeze(-1)).permute(2, 0, 1)
+        assert (ac.float() - ac_r).abs().max().item() < 5e-3
+        assert (bc.float() - bc_r).abs().max().item() < 5e-3
+
+        t_bf = cubeans.ops.triangle_mult_contract(ac, bc, fp8=False)
+        t_f8 = cubeans.ops.triangle_mult_contract(ac, bc, fp8=True)
+        t_ref = torch.bmm(ac_r, bc_r.transpose(1, 2))
+        assert ((t_bf.float() - t_ref).norm() / (t_ref.norm() + 1e-6)).item() < 0.01
+        assert ((t_f8.float() - t_ref).norm() / (t_ref.norm() + 1e-6)).item() < 0.08
+
+    # 3. MSA Pair-Weighted Averaging (`bio/msa_pair_weighted_avg_fwd`)
+    S = 16
+    vm = torch.randn(S, H, N, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    gm = torch.randn(S, H, N, D, device="cuda", dtype=torch.bfloat16) * 0.5
+    with torch.no_grad():
+        om = cubeans.ops.msa_pair_weighted_avg(vm, pb, gm)
+        om_r = torch.einsum("hqk,shkd->shqd", torch.softmax(pb.float(), dim=-1), vm.float()) * torch.sigmoid(gm.float())
+        assert (om.float() - om_r).abs().max().item() < 5e-3
+
+    # 4. Diffusion Atom Windowed Pair-Biased Attention (`bio/atom_window_pair_attn_fwd` via IntervalSkip!)
+    Na, hw = 256, 32
+    W = 2 * hw + 1
+    qa = torch.randn(2, H, Na, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    ka = torch.randn(2, H, Na, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    va = torch.randn(2, H, Na, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    ab = torch.randn(2, H, Na, W, device="cuda", dtype=torch.bfloat16) * 0.2
+    ga = torch.randn(2, H, Na, D, device="cuda", dtype=torch.bfloat16) * 0.5
+    with torch.no_grad():
+        oa = cubeans.ops.atom_window_pair_attn(qa, ka, va, ab, ga, half_win=hw)
+        idx = torch.arange(Na, device="cuda")
+        diff = idx[None, :] - idx[:, None]
+        valid = (diff >= -hw) & (diff <= hw)
+        w_idx = (diff + hw).clamp(0, W - 1)
+        bfull = ab.gather(-1, w_idx[None, None, :, :].expand(2, H, Na, Na))
+        sa = torch.matmul(qa.float(), ka.float().transpose(-1, -2)) * (D ** -0.5) + bfull.float()
+        sa = sa.masked_fill(~valid[None, None, :, :], float("-inf"))
+        oa_r = torch.matmul(torch.softmax(sa, dim=-1), va.float()) * torch.sigmoid(ga.float())
+        assert (oa.float() - oa_r).abs().max().item() < 5e-3
+
+    # 5. Drop-in Pairformer modules smoke check
+    z = torch.randn(N, N, 128, device="cuda", dtype=torch.bfloat16) * 0.2
+    ta_mod = cubeans.nn.TriangleAttention(128, 4, 32, starting=True, dtype=torch.bfloat16).cuda()
+    tm_mod = cubeans.nn.TriangleMultiplication(128, 128, outgoing=True, fp8=False, dtype=torch.bfloat16).cuda()
+    with torch.no_grad():
+        assert ta_mod(z).shape == (N, N, 128)
+        assert tm_mod(z).shape == (N, N, 128)

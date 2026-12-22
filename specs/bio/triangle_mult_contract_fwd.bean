@@ -1,0 +1,14 @@
+// AlphaFold3/OpenBind-0/Boltz-2 O(N^3 * C) Triangle Multiplication Contraction Forward (BF16 Batched TC-MMA)
+// Channel-major inputs A, B: bf16[C, N, N] (outgoing: A[c, i, :] . B[c, j, :]; incoming: transpose A, B first).
+bean triangle_mult_contract_fwd(
+    A: bf16[C, N, N],
+    B: bf16[C, N, N]
+) -> (T: bf16[C, N, N]) {
+  par c in 0..C {
+    par i in 0..N {
+      par j in 0..N {
+        T[c, i, j] := bf16(contract(A[c, i, :], B[c, j, :]^T))
+      }
+    }
+  }
+}

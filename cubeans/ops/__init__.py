@@ -1,5 +1,12 @@
 """PyTorch functional ops (`cubeans.ops.*`) backed by `torch.ops.cubeans.*`."""
 
+from cubeans.ops.bio_ops import (
+    atom_window_pair_attn,
+    msa_pair_weighted_avg,
+    tri_in_gate_transpose,
+    triangle_attention,
+    triangle_mult_contract,
+)
 from cubeans.ops.torch_ops import (
     batched_lora_linear,
     bf16_decode_gemv,
@@ -50,6 +57,7 @@ from cubeans.ops.torch_ops import (
 )
 
 __all__ = [
+    "atom_window_pair_attn",
     "batched_lora_linear",
     "bf16_decode_gemv",
     "cascade_flash_attention",
@@ -77,6 +85,7 @@ __all__ = [
     "mla_absorbed_decode_fp8",
     "moe_grouped_gemm",
     "moe_token_permute",
+    "msa_pair_weighted_avg",
     "mxfp4_gemv",
     "nvfp4_gemv",
     "pack_mxfp4",
@@ -95,5 +104,8 @@ __all__ = [
     "speculative_tree_attention",
     "swiglu",
     "swiglu_fp8_quant",
+    "tri_in_gate_transpose",
+    "triangle_attention",
+    "triangle_mult_contract",
     "unpack_sequences",
 ]

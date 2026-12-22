@@ -1,0 +1,17 @@
+// AlphaFold3/OpenBind-0 8-Bit FP8 O(N^3 * C) Triangle Multiplication Contraction Forward (matches cf-af3 fp8pair.cu!)
+// Channel-major FP8 E4M3 inputs A, B: f8e4m3[C, N, N] with per-(channel, row) FP32 scales -> BF16 output T[C, N, N].
+bean triangle_mult_contract_fp8_fwd(
+    A: f8e4m3[C, N, N],
+    B: f8e4m3[C, N, N],
+    ScaleA: f32[C, N],
+    ScaleB: f32[C, N]
+) -> (T: bf16[C, N, N]) {
+  par c in 0..C {
+    par i in 0..N {
+      par j in 0..N {
+        let acc = contract(A[c, i, :], B[c, j, :]^T)
+        T[c, i, j] := bf16(acc * ScaleA[c, i] * ScaleB[c, j])
+      }
+    }
+  }
+}

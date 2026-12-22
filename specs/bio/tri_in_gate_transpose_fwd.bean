@@ -1,0 +1,24 @@
+// Fused Triangle Multiplication Input Gating + Mask + Channel-Major Transpose (matches cf-af3 triInK epilogue!)
+// Computes A_ch[c, i, j] = A_proj[i, j, c] * sigmoid(A_gate[i, j, c]) * Mask[i, j]
+//          B_ch[c, i, j] = B_proj[i, j, c] * sigmoid(B_gate[i, j, c]) * Mask[i, j]
+bean tri_in_gate_transpose_fwd(
+    A_proj: bf16[N, N, C],
+    A_gate: bf16[N, N, C],
+    B_proj: bf16[N, N, C],
+    B_gate: bf16[N, N, C],
+    Mask: bf16[N, N]
+) -> (A_ch: bf16[C, N, N], B_ch: bf16[C, N, N]) {
+  par i in 0..N {
+    par j in 0..N {
+      let m = Mask[i, j]
+      par c in 0..C {
+        let ga = A_gate[i, j, c]
+        let gb = B_gate[i, j, c]
+        let sa = 1.0 / (1.0 + exp(-ga))
+        let sb = 1.0 / (1.0 + exp(-gb))
+        A_ch[c, i, j] := bf16(A_proj[i, j, c] * sa * m)
+        B_ch[c, i, j] := bf16(B_proj[i, j, c] * sb * m)
+      }
+    }
+  }
+}
