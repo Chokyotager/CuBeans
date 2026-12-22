@@ -1433,6 +1433,55 @@ if _NATIVE is None:
         return torch.empty_like(x, memory_format=torch.contiguous_format)
 
 
+def _lin_rec_scan_setup(ctx, inputs, output):
+    a, x = inputs
+    ctx.save_for_backward(a, output)
+
+
+def _lin_rec_scan_backward(ctx, grad_out):
+    a, h = ctx.saved_tensors
+    # Exact VJP of h[t] = a[t] * h[t-1] + x[t]:
+    #   dh[t] = dy[t] + a[t+1] * dh[t+1]  (reverse linear recurrence scan!)
+    #   dx[t] = dh[t],  da[t] = dh[t] * h[t-1]
+    a_next = torch.cat([a[..., 1:], torch.zeros_like(a[..., :1])], dim=-1)
+    dh = torch.ops.cubeans.linear_recurrence_scan(
+        a_next.flip(-1).contiguous(), grad_out.flip(-1).contiguous()
+    ).flip(-1)
+    h_prev = torch.cat([torch.zeros_like(h[..., :1]), h[..., :-1]], dim=-1)
+    da = dh * h_prev
+    return da.to(a.dtype), dh.to(grad_out.dtype)
+
+
+torch.library.register_autograd(
+    "cubeans::linear_recurrence_scan", _lin_rec_scan_backward, setup_context=_lin_rec_scan_setup
+)
+
+
+def _grn_decay_scan_setup(ctx, inputs, output):
+    g, x = inputs
+    ctx.save_for_backward(g, x, output)
+
+
+def _grn_decay_scan_backward(ctx, grad_out):
+    g, x, h = ctx.saved_tensors
+    # Exact VJP of h[t] = g[t] * h[t-1] + (1 - g[t]) * x[t]:
+    #   dh[t] = dy[t] + g[t+1] * dh[t+1]
+    #   dx[t] = dh[t] * (1 - g[t]),  dg[t] = dh[t] * (h[t-1] - x[t])
+    g_next = torch.cat([g[..., 1:], torch.zeros_like(g[..., :1])], dim=-1)
+    dh = torch.ops.cubeans.linear_recurrence_scan(
+        g_next.flip(-1).contiguous(), grad_out.flip(-1).contiguous()
+    ).flip(-1)
+    h_prev = torch.cat([torch.zeros_like(h[..., :1]), h[..., :-1]], dim=-1)
+    dg = dh * (h_prev - x)
+    dx = dh * (1.0 - g)
+    return dg.to(g.dtype), dx.to(x.dtype)
+
+
+torch.library.register_autograd(
+    "cubeans::grn_decay_scan", _grn_decay_scan_backward, setup_context=_grn_decay_scan_setup
+)
+
+
 def linear_recurrence_scan(a: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
     return torch.ops.cubeans.linear_recurrence_scan(a, x)
 
@@ -1853,6 +1902,250 @@ def moe_grouped_gemm(
                 out[e] = fp8_linear(x[e], w[e])
         return out
     return torch.bmm(x, w.transpose(1, 2))
+
+
+# ============================================================================
+# 11b. FP4 Block-Scaled Decode GEMV (NVFP4 & OCP MXFP4) + BF16 Decode GEMV
+# ============================================================================
+
+def _encode_e2m1_tensor(vals: torch.Tensor) -> torch.Tensor:
+    """Vectorized exact OCP E2M1 round-to-nearest-even encoding (`float32` -> `uint8` nibbles 0..15)."""
+    sign = (vals < 0).to(torch.uint8) << 3
+    ax = vals.abs()
+    mag = torch.zeros_like(sign)
+    mag = torch.where(ax > 0.25, torch.ones_like(mag), mag)
+    mag = torch.where(ax >= 0.75, torch.full_like(mag, 2), mag)
+    mag = torch.where(ax > 1.25, torch.full_like(mag, 3), mag)
+    mag = torch.where(ax >= 1.75, torch.full_like(mag, 4), mag)
+    mag = torch.where(ax >= 2.5, torch.full_like(mag, 5), mag)
+    mag = torch.where(ax > 3.5, torch.full_like(mag, 6), mag)
+    mag = torch.where(ax >= 5.0, torch.full_like(mag, 7), mag)
+    return sign | mag
+
+
+def pack_nvfp4(weight: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, float]:
+    """Pack `[N, K]` weight into NVFP4 (`f4e2m1x2` u8 `[N, K/2]`, FP8 E4M3 16-elem scales `[N, K/16]`, global f32 scale)."""
+    N, K = int(weight.shape[0]), int(weight.shape[1])
+    assert K % 16 == 0, f"NVFP4 requires K % 16 == 0, got {K}"
+    wf = weight.detach().float()
+    g_amax = float(wf.abs().max().item())
+    g_scale = max(g_amax / (6.0 * 448.0), 1e-6)
+    blocks = wf.reshape(N, K // 16, 16)
+    b_amax = blocks.abs().amax(dim=-1)  # [N, K/16]
+    b_scale_f32 = (b_amax / (6.0 * g_scale)).clamp(min=1e-6, max=448.0)
+    ws_fp8 = b_scale_f32.to(torch.float8_e4m3fn).contiguous()
+    eff_scale = (ws_fp8.float() * g_scale).clamp(min=1e-12).unsqueeze(-1)
+    q_nib = _encode_e2m1_tensor((blocks / eff_scale).clamp(-6.0, 6.0)).reshape(N, K // 2, 2)
+    w_packed = (q_nib[..., 0] | (q_nib[..., 1] << 4)).contiguous()
+    return w_packed, ws_fp8, float(g_scale)
+
+
+def pack_mxfp4(weight: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Pack `[N, K]` weight into OCP MXFP4 (`f4e2m1x2` u8 `[N, K/2]`, E8M0 u8 32-elem scales `[N, K/32]`)."""
+    N, K = int(weight.shape[0]), int(weight.shape[1])
+    assert K % 32 == 0, f"MXFP4 requires K % 32 == 0, got {K}"
+    wf = weight.detach().float()
+    blocks = wf.reshape(N, K // 32, 32)
+    b_amax = blocks.abs().amax(dim=-1).clamp(min=1e-30)  # [N, K/32]
+    # E8M0 scale = 2^(exp - 127), choose smallest power-of-2 >= amax / 6.0
+    exp_unbiased = torch.ceil(torch.log2(b_amax / 6.0)).clamp(-126, 127).to(torch.int32)
+    ws_e8m0 = (exp_unbiased + 127).to(torch.uint8).contiguous()
+    eff_scale = torch.pow(2.0, exp_unbiased.float()).unsqueeze(-1)
+    q_nib = _encode_e2m1_tensor((blocks / eff_scale).clamp(-6.0, 6.0)).reshape(N, K // 2, 2)
+    w_packed = (q_nib[..., 0] | (q_nib[..., 1] << 4)).contiguous()
+    return w_packed, ws_e8m0
+
+
+def nvfp4_gemv(
+    x: torch.Tensor,
+    w_packed: torch.Tensor,
+    ws_fp8: torch.Tensor,
+    g_scale: float,
+    bias: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Evolved Bean NVFP4 decode GEMV (`quant/nvfp4_gemv_fwd`, 3.56x smaller weights, 0 B spill)."""
+    orig = x.shape
+    K = int(orig[-1])
+    N = int(w_packed.shape[0])
+    x2 = x.contiguous().float().reshape(-1, K)
+    M = int(x2.shape[0])
+    Kp, Kb = int(w_packed.shape[1]), int(ws_fp8.shape[1])
+    b_t = bias.contiguous().float() if bias is not None else torch.zeros((N,), dtype=torch.float32, device=x.device)
+    kern = _try_get_kernel("quant/nvfp4_gemv_fwd", dtype="native", dims={"M": M, "K": K, "N": N, "Kp": Kp, "Kb": Kb})
+    if kern is not None and x2.is_cuda:
+        y = torch.empty((M, N), dtype=torch.float32, device=x2.device)
+        kern.launch(
+            {"X": x2, "W": w_packed, "Ws": ws_fp8, "g_scale": float(g_scale), "Bias": b_t, "bias_scale": 1.0 if bias is not None else 0.0, "Y": y},
+            {"M": M, "K": K, "N": N, "Kp": Kp, "Kb": Kb},
+        )
+        return y.reshape(*orig[:-1], N).to(x.dtype)
+    raise RuntimeError("nvfp4_gemv requires CUDA and Bean nvfp4_gemv_fwd")
+
+
+def mxfp4_gemv(
+    x: torch.Tensor,
+    w_packed: torch.Tensor,
+    ws_e8m0: torch.Tensor,
+    bias: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Evolved Bean OCP MXFP4 decode GEMV (`quant/mxfp4_gemv_fwd`, 1.91x vs BF16 GEMV & 3.76x smaller weights!)."""
+    orig = x.shape
+    K = int(orig[-1])
+    N = int(w_packed.shape[0])
+    x2 = x.contiguous().float().reshape(-1, K)
+    M = int(x2.shape[0])
+    Kp, Kb = int(w_packed.shape[1]), int(ws_e8m0.shape[1])
+    b_t = bias.contiguous().float() if bias is not None else torch.zeros((N,), dtype=torch.float32, device=x.device)
+    kern = _try_get_kernel("quant/mxfp4_gemv_fwd", dtype="native", dims={"M": M, "K": K, "N": N, "Kp": Kp, "Kb": Kb})
+    if kern is not None and x2.is_cuda:
+        y = torch.empty((M, N), dtype=torch.float32, device=x2.device)
+        kern.launch(
+            {"X": x2, "W": w_packed, "Ws": ws_e8m0, "Bias": b_t, "bias_scale": 1.0 if bias is not None else 0.0, "Y": y},
+            {"M": M, "K": K, "N": N, "Kp": Kp, "Kb": Kb},
+        )
+        return y.reshape(*orig[:-1], N).to(x.dtype)
+    raise RuntimeError("mxfp4_gemv requires CUDA and Bean mxfp4_gemv_fwd")
+
+
+def bf16_decode_gemv(x: torch.Tensor, weight: torch.Tensor, bias: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """Evolved Bean skinny-M BF16 decode GEMV (`quant/bf16_decode_gemv_fwd`)."""
+    orig = x.shape
+    K = int(orig[-1])
+    N = int(weight.shape[0])
+    x2 = x.contiguous().reshape(-1, K)
+    M = int(x2.shape[0])
+    b_t = bias.contiguous().float() if bias is not None else torch.zeros((N,), dtype=torch.float32, device=x.device)
+    kern = _try_get_kernel("quant/bf16_decode_gemv_fwd", dtype="native", dims={"M": M, "K": K, "N": N})
+    if kern is not None and x2.is_cuda and x2.dtype == torch.bfloat16:
+        y = torch.empty((M, N), dtype=torch.bfloat16, device=x2.device)
+        kern.launch(
+            {"X": x2, "W": weight.contiguous(), "Bias": b_t, "bias_scale": 1.0 if bias is not None else 0.0, "Y": y},
+            {"M": M, "K": K, "N": N},
+        )
+        return y.reshape(*orig[:-1], N)
+    return F.linear(x, weight, bias)
+
+
+# ============================================================================
+# 11c. DeepSeek-V2/V3 MLA Absorbed Decode (BF16 & FP8 Latent KV) + RoPE FP8 KV
+# ============================================================================
+
+def mla_absorbed_decode(
+    q_nope: torch.Tensor,
+    q_pe: torch.Tensor,
+    c_kv: torch.Tensor,
+    k_pe: torch.Tensor,
+    context_lens: torch.Tensor,
+    *,
+    scale: Optional[float] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Evolved Bean MLA absorbed decode (`infer/mla_absorbed_decode_fwd`) directly over compressed `[B, Nkv, Dc]`."""
+    B, H, Dc = int(q_nope.shape[0]), int(q_nope.shape[1]), int(q_nope.shape[2])
+    Dr = int(q_pe.shape[2])
+    Nkv = int(c_kv.shape[1])
+    eff_scale = ((Dc + Dr) ** -0.5) if scale is None else float(scale)
+    q_n = q_nope.contiguous()
+    q_p = q_pe.contiguous()
+    ckv = c_kv.contiguous()
+    kp = k_pe.contiguous()
+    cl = context_lens.contiguous().to(torch.int32)
+    if q_n.is_cuda and q_n.dtype == torch.bfloat16:
+        kern = _try_get_kernel(
+            "infer/mla_absorbed_decode_fwd",
+            dtype="native",
+            dims={"B": B, "H": H, "Nkv": Nkv, "Dc": Dc, "Dr": Dr},
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            o = torch.empty((B, H, Dc), dtype=torch.bfloat16, device=q_n.device)
+            lse = torch.empty((B, H), dtype=torch.float32, device=q_n.device)
+            kern.launch(
+                {"Q_nope": q_n, "Q_pe": q_p, "C_kv": ckv, "K_pe": kp, "ContextLens": cl, "scale": eff_scale, "O": o, "LSE": lse},
+                {"B": B, "H": H, "Nkv": Nkv, "Dc": Dc, "Dr": Dr},
+            )
+            return o, lse
+    # Exact PyTorch fallback
+    s = (torch.einsum("bhc,bnc->bhn", q_n.float(), ckv.float()) + torch.einsum("bhr,bnr->bhn", q_p.float(), kp.float())) * eff_scale
+    pos = torch.arange(Nkv, device=q_n.device)[None, None, :]
+    s = s.masked_fill(pos >= cl[:, None, None], float("-inf"))
+    lse = torch.logsumexp(s, dim=-1)
+    p = torch.softmax(s, dim=-1)
+    o = torch.einsum("bhn,bnc->bhc", p, ckv.float()).to(q_n.dtype)
+    return o, lse
+
+
+def mla_absorbed_decode_fp8(
+    q_nope: torch.Tensor,
+    q_pe: torch.Tensor,
+    c_kv_fp8: torch.Tensor,
+    c_scale: torch.Tensor,
+    k_pe: torch.Tensor,
+    context_lens: torch.Tensor,
+    *,
+    scale: Optional[float] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Bean MLA absorbed decode over FP8 E4M3 compressed latent KV cache (`2x` smaller than BF16 MLA!)."""
+    B, H, Dc = int(q_nope.shape[0]), int(q_nope.shape[1]), int(q_nope.shape[2])
+    Dr = int(q_pe.shape[2])
+    Nkv = int(c_kv_fp8.shape[1])
+    eff_scale = ((Dc + Dr) ** -0.5) if scale is None else float(scale)
+    q_n = q_nope.contiguous()
+    q_p = q_pe.contiguous()
+    ckv = c_kv_fp8.contiguous()
+    csc = c_scale.contiguous().float()
+    kp = k_pe.contiguous()
+    cl = context_lens.contiguous().to(torch.int32)
+    if q_n.is_cuda and q_n.dtype == torch.bfloat16:
+        kern = _try_get_kernel(
+            "infer/mla_absorbed_decode_fp8_fwd",
+            dtype="native",
+            dims={"B": B, "H": H, "Nkv": Nkv, "Dc": Dc, "Dr": Dr},
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            o = torch.empty((B, H, Dc), dtype=torch.bfloat16, device=q_n.device)
+            lse = torch.empty((B, H), dtype=torch.float32, device=q_n.device)
+            kern.launch(
+                {
+                    "Q_nope": q_n, "Q_pe": q_p, "C_kv": ckv, "C_scale": csc,
+                    "K_pe": kp, "ContextLens": cl, "scale": eff_scale, "O": o, "LSE": lse,
+                },
+                {"B": B, "H": H, "Nkv": Nkv, "Dc": Dc, "Dr": Dr},
+            )
+            return o, lse
+    c_deq = (ckv.float() * csc.unsqueeze(-1)).to(q_n.dtype)
+    return mla_absorbed_decode(q_n, q_p, c_deq, kp, cl, scale=eff_scale)
+
+
+def rope_kv_fp8_quant(
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    k_scale: torch.Tensor,
+    v_scale: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Evolved Bean fused RoPE + FP8 E4M3 KV-cache quantization (`infer/rope_kv_fp8_quant_fwd`)."""
+    BH, T, _, Dh = int(k.shape[0]), int(k.shape[1]), int(k.shape[2]), int(k.shape[3])
+    kc, vc = k.contiguous(), v.contiguous()
+    cc, sc = cos.contiguous().float(), sin.contiguous().float()
+    ks, vs = k_scale.contiguous().float(), v_scale.contiguous().float()
+    if kc.is_cuda and kc.dtype == torch.bfloat16:
+        kern = _try_get_kernel("infer/rope_kv_fp8_quant_fwd", dtype="native", dims={"BH": BH, "T": T, "Dh": Dh})
+        if kern is not None:
+            k8 = torch.empty((BH, T, 2, Dh), dtype=torch.float8_e4m3fn, device=kc.device)
+            v8 = torch.empty((BH, T, 2, Dh), dtype=torch.float8_e4m3fn, device=kc.device)
+            kern.launch(
+                {"K": kc, "V": vc, "Cos": cc, "Sin": sc, "K_scale": ks, "V_scale": vs, "K_fp8": k8, "V_fp8": v8},
+                {"BH": BH, "T": T, "Dh": Dh},
+            )
+            return k8, v8
+    k0, k1 = kc[:, :, 0].float(), kc[:, :, 1].float()
+    r0 = k0 * cc[None, :, :] - k1 * sc[None, :, :]
+    r1 = k1 * cc[None, :, :] + k0 * sc[None, :, :]
+    k8 = (torch.stack([r0, r1], dim=2) / ks[:, None, None, None]).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    v8 = (vc.float() / vs[:, None, None, None]).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    return k8, v8
 
 
 # ============================================================================

@@ -1001,3 +1001,103 @@ def test_evolve_memory_policy_and_ssm_compile():
     with torch.no_grad():
         out = compiled(x)
         assert out.shape == (2, 128, 1024) and torch.isfinite(out).all()
+
+
+def test_fp4_decode_gemv_nvfp4_and_mxfp4_parity():
+    """Verify Bean evolved `bf16_decode_gemv`, `nvfp4_gemv`, and `mxfp4_gemv` parity."""
+    torch.manual_seed(404)
+    x = torch.randn(1, 512, device="cuda", dtype=torch.bfloat16) * 0.25
+    w = torch.randn(256, 512, device="cuda", dtype=torch.bfloat16) * (512 ** -0.5)
+    with torch.no_grad():
+        y_ref = torch.nn.functional.linear(x, w)
+        y_bf = cubeans.ops.bf16_decode_gemv(x, w)
+        w_nv, s_nv, g_nv = cubeans.ops.pack_nvfp4(w)
+        y_nv = cubeans.ops.nvfp4_gemv(x, w_nv, s_nv, g_nv)
+        w_mx, s_mx = cubeans.ops.pack_mxfp4(w)
+        y_mx = cubeans.ops.mxfp4_gemv(x, w_mx, s_mx)
+
+        assert ((y_bf.float() - y_ref.float()).norm() / (y_ref.float().norm() + 1e-6)).item() < 0.01
+        assert ((y_nv.float() - y_ref.float()).norm() / (y_ref.float().norm() + 1e-6)).item() < 0.15
+        assert ((y_mx.float() - y_ref.float()).norm() / (y_ref.float().norm() + 1e-6)).item() < 0.18
+
+
+def test_tile_scan_backward_and_chunked_ssd_exact_parity():
+    """Verify exact Fwd+Bwd VJP of Bean `linear_recurrence_scan`/`grn_decay_scan` & `ChunkedSSDAttention`."""
+    torch.manual_seed(505)
+    B, H, T = 2, 4, 64
+    a = torch.sigmoid(torch.randn(B, H, T, device="cuda", dtype=torch.float32) - 1.0).requires_grad_(True)
+    u = (torch.randn(B, H, T, device="cuda", dtype=torch.float32) * 0.2).requires_grad_(True)
+    dy = torch.randn(B, H, T, device="cuda", dtype=torch.float32) * 0.1
+    a2, u2 = a.detach().clone().requires_grad_(True), u.detach().clone().requires_grad_(True)
+
+    y_b = cubeans.ops.linear_recurrence_scan(a, u)
+    y_b.backward(dy)
+    h = torch.zeros(B, H, device="cuda")
+    ys = []
+    for t in range(T):
+        h = a2[:, :, t] * h + u2[:, :, t]
+        ys.append(h)
+    y_r = torch.stack(ys, dim=2)
+    y_r.backward(dy)
+    assert (y_b - y_r).abs().max().item() < 1e-4
+    assert (a.grad - a2.grad).abs().max().item() < 1e-4
+    assert (u.grad - u2.grad).abs().max().item() < 1e-4
+
+    # Exact ChunkedSSDAttention vs sequential matrix-state recurrence S[t] = exp(la)*S[t-1] + k^T v
+    ssd = cubeans.nn.ChunkedSSDAttention(hidden_size=64, num_heads=2, chunk_size=16, dtype=torch.float32).cuda()
+    q = (torch.randn(1, 2, 64, 32, device="cuda") * 0.2).requires_grad_(True)
+    k = (torch.randn(1, 2, 64, 32, device="cuda") * 0.2).requires_grad_(True)
+    v = (torch.randn(1, 2, 64, 32, device="cuda") * 0.2).requires_grad_(True)
+    la = (-torch.nn.functional.softplus(torch.randn(1, 2, 64, device="cuda") - 2.0)).detach().requires_grad_(True)
+    qr, kr, vr, lar = [t.detach().clone().requires_grad_(True) for t in (q, k, v, la)]
+    ys1 = ssd.forward_qkv(q, k, v, la)
+    dys = torch.randn_like(ys1)
+    ys1.backward(dys)
+
+    S = torch.zeros(1, 2, 32, 32, device="cuda")
+    outs = []
+    for t in range(64):
+        S = torch.exp(lar[:, :, t])[:, :, None, None] * S + torch.einsum("bhd,bhe->bhde", kr[:, :, t], vr[:, :, t])
+        outs.append(torch.einsum("bhd,bhde->bhe", qr[:, :, t], S))
+    ys2 = torch.stack(outs, dim=2)
+    ys2.backward(dys)
+    assert (ys1 - ys2).abs().max().item() < 1e-4
+    assert (q.grad - qr.grad).abs().max().item() < 1e-4
+    assert (k.grad - kr.grad).abs().max().item() < 1e-4
+    assert (v.grad - vr.grad).abs().max().item() < 1e-4
+    assert (la.grad - lar.grad).abs().max().item() < 1e-4
+
+
+def test_mla_absorbed_decode_and_rope_fp8_kv_parity():
+    """Verify DeepSeek-style `MLAAbsorbedDecode` algebraic equivalence to decompressed MHA + `rope_kv_fp8_quant`."""
+    torch.manual_seed(606)
+    B, H, Dn, Dr, Dv, Dc, Nkv = 2, 8, 64, 32, 64, 128, 128
+    mla = cubeans.nn.MLAAbsorbedDecode(H, Dn, Dr, Dc, Dv, fp8_kv=False, dtype=torch.bfloat16).cuda()
+    qn = torch.randn(B, H, Dn, device="cuda", dtype=torch.bfloat16) * 0.2
+    qp = torch.randn(B, H, Dr, device="cuda", dtype=torch.bfloat16) * 0.2
+    ckv = torch.randn(B, Nkv, Dc, device="cuda", dtype=torch.bfloat16) * 0.2
+    kpe = torch.randn(B, Nkv, Dr, device="cuda", dtype=torch.bfloat16) * 0.2
+    cl = torch.tensor([Nkv, Nkv // 2], dtype=torch.int32, device="cuda")
+
+    with torch.no_grad():
+        o_abs = mla(qn, qp, ckv, kpe, cl)
+        kn = torch.einsum("bnc,hdc->bhnd", ckv.float(), mla.w_uk.float())
+        vv = torch.einsum("bnc,hvc->bhnv", ckv.float(), mla.w_uv.float())
+        s = (torch.einsum("bhd,bhnd->bhn", qn.float(), kn) + torch.einsum("bhr,bnr->bhn", qp.float(), kpe.float())) * mla.scale
+        pos = torch.arange(Nkv, device="cuda")[None, None, :]
+        s = s.masked_fill(pos >= cl[:, None, None], float("-inf"))
+        o_ref = torch.einsum("bhn,bhnv->bhv", torch.softmax(s, dim=-1), vv)
+        rel = ((o_abs.float() - o_ref).norm() / (o_ref.norm() + 1e-6)).item()
+        assert rel < 0.02, f"MLAAbsorbedDecode parity failed: rel_l2={rel:.4f}"
+
+        # Also verify Bean fused RoPE + FP8 KV quantization
+        k_in = torch.randn(4, 64, 2, 32, device="cuda", dtype=torch.bfloat16) * 0.5
+        v_in = torch.randn(4, 64, 2, 32, device="cuda", dtype=torch.bfloat16) * 0.5
+        cos = torch.cos(torch.linspace(0, 1, 64, device="cuda")[:, None].expand(64, 32)).contiguous()
+        sin = torch.sin(torch.linspace(0, 1, 64, device="cuda")[:, None].expand(64, 32)).contiguous()
+        ks = torch.full((4,), 0.01, device="cuda", dtype=torch.float32)
+        vs = torch.full((4,), 0.01, device="cuda", dtype=torch.float32)
+        k8, v8 = cubeans.ops.rope_kv_fp8_quant(k_in, v_in, cos, sin, ks, vs)
+        assert k8.dtype == torch.float8_e4m3fn and v8.dtype == torch.float8_e4m3fn
+        v_deq = v8.float() * vs[:, None, None, None]
+        assert ((v_deq - v_in.float()).norm() / (v_in.float().norm() + 1e-6)).item() < 0.06

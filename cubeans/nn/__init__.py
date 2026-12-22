@@ -20,6 +20,7 @@ from cubeans.nn.sparse import (
     prune_24_magnitude,
     supports_sparse_24,
 )
+from cubeans.nn.ssm import ChunkedSSDAttention, MLAAbsorbedDecode
 
 
 class RMSNorm(nn.Module):
@@ -318,6 +319,7 @@ __all__ = [
     "ATTN_SPARSITY_MODES",
     "AdaptiveLinear",
     "AdaptiveSparseAttention",
+    "ChunkedSSDAttention",
     "CrossEntropyLoss",
     "FP8FusedSwiGLUMLP",
     "FP8Linear",
@@ -329,6 +331,7 @@ __all__ = [
     "GRNScan",
     "LINEAR_MODES",
     "LayerNorm",
+    "MLAAbsorbedDecode",
     "Mamba2Scan",
     "QKNormRoPE",
     "RMSNorm",
