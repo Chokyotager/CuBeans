@@ -1,0 +1,17 @@
+// Multi-LoRA Batched SGMV Shrink Forward (Pure BF16, Bit-Exact Heterogeneous Adapter Serving!)
+// For each token `m` routed to adapter `a = AdapterIds[m]`, computes low-rank projection:
+//   Mid[m, r] = sum_k X[m, k] * A[a, r, k]   (A: bf16[NumAdapters, R, K])
+bean multi_lora_shrink_fwd(
+    X: bf16[M, K],
+    A: bf16[NumAdapters, R, K],
+    AdapterIds: i32[M]
+) -> (Mid: bf16[M, R]) {
+  par m in 0..M {
+    par r in 0..R {
+      let acc = tile_fold k in 0..K using Sum {
+        X[m, k] * A[clamp_idx(AdapterIds[m], NumAdapters), r, k]
+      }
+      Mid[m, r] := bf16(acc)
+    }
+  }
+}

@@ -1,0 +1,19 @@
+// Multi-LoRA Batched SGMV Expand + Base Add Forward (Pure BF16, Bit-Exact Heterogeneous Adapter Serving!)
+// For each token `m` routed to adapter `a = AdapterIds[m]`, fuses rank-R expand + scale + base output:
+//   Y[m, n] = Y_base[m, n] + Scales[a] * sum_r Mid[m, r] * B[a, n, r]
+bean multi_lora_expand_add_fwd(
+    Y_base: bf16[M, N],
+    Mid: bf16[M, R],
+    B: bf16[NumAdapters, N, R],
+    AdapterIds: i32[M],
+    Scales: f32[NumAdapters]
+) -> (Y: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = tile_fold r in 0..R using Sum {
+        Mid[m, r] * B[clamp_idx(AdapterIds[m], NumAdapters), n, r]
+      }
+      Y[m, n] := bf16(Y_base[m, n] + Scales[clamp_idx(AdapterIds[m], NumAdapters)] * acc)
+    }
+  }
+}

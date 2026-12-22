@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "total_specs": 148,
-  "specs_with_evolved_schedules": 131,
+  "total_specs": 152,
+  "specs_with_evolved_schedules": 135,
   "kernels": {
     "act/fused_swiglu_linear_fwd": {
       "category": "act",
@@ -13743,6 +13743,114 @@
       "rel_path": "specs/infer/mla_absorbed_decode_fp8_fwd.bean",
       "spec_hash": "30ff626a0de8edba",
       "schedules": {}
+    },
+    "attention/gqa_flash_attn_varlen_fwd": {
+      "category": "attention",
+      "name": "gqa_flash_attn_varlen_fwd",
+      "rel_path": "specs/attention/gqa_flash_attn_varlen_fwd.bean",
+      "spec_hash": "969b61f5ee59341d",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            2,
+            0,
+            1,
+            3,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            1,
+            1
+          ],
+          "cand_ms": 14.5224,
+          "default_ms": 53.7109,
+          "speedup_vs_default": 3.699,
+          "regs": 122,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "attention/gqa_speculative_tree_attn_fwd": {
+      "category": "attention",
+      "name": "gqa_speculative_tree_attn_fwd",
+      "rel_path": "specs/attention/gqa_speculative_tree_attn_fwd.bean",
+      "spec_hash": "d299f57f02541103",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            2,
+            1,
+            3,
+            1,
+            0,
+            0,
+            1,
+            0,
+            3,
+            1,
+            1,
+            1
+          ],
+          "cand_ms": 1.8964,
+          "default_ms": 1.8964,
+          "speedup_vs_default": 1.0,
+          "regs": 168,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "gemm/multi_lora_shrink_fwd": {
+      "category": "gemm",
+      "name": "multi_lora_shrink_fwd",
+      "rel_path": "specs/gemm/multi_lora_shrink_fwd.bean",
+      "spec_hash": "e69bf9a70d947ff7",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            1,
+            2
+          ],
+          "cand_ms": 0.0491,
+          "default_ms": 0.0686,
+          "speedup_vs_default": 1.396,
+          "regs": 27,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "gemm/multi_lora_expand_add_fwd": {
+      "category": "gemm",
+      "name": "multi_lora_expand_add_fwd",
+      "rel_path": "specs/gemm/multi_lora_expand_add_fwd.bean",
+      "spec_hash": "87d2675dc6c9da9b",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            0,
+            1
+          ],
+          "cand_ms": 1.0998,
+          "default_ms": 3.5666,
+          "speedup_vs_default": 3.243,
+          "regs": 26,
+          "spill_bytes": 0
+        }
+      }
     }
   }
 }

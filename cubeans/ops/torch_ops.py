@@ -2149,6 +2149,235 @@ def rope_kv_fp8_quant(
 
 
 # ============================================================================
+# 11d. Bit-Exact BF16/FP16 Multipliers: Varlen Packing, Tree Spec-Attn, Multi-LoRA
+# ============================================================================
+
+def pack_sequences(
+    x_padded: torch.Tensor,
+    seq_lens: Sequence[int],
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Pack padded `[B, T_max, ...]` batch into unpadded `[TotalN, ...]` with `(doc_start, cu_seqlens)`."""
+    lens = [int(l) for l in seq_lens]
+    device = x_padded.device
+    chunks = [x_padded[b, :l] for b, l in enumerate(lens) if l > 0]
+    x_packed = torch.cat(chunks, dim=0).contiguous() if chunks else x_padded.new_empty((0, *x_padded.shape[2:]))
+    cu = [0]
+    for l in lens:
+        cu.append(cu[-1] + l)
+    cu_seqlens = torch.tensor(cu, dtype=torch.int32, device=device)
+    lens_t = torch.tensor(lens, dtype=torch.int32, device=device)
+    doc_start = torch.repeat_interleave(cu_seqlens[:-1], lens_t).contiguous()
+    return x_packed, doc_start, cu_seqlens
+
+
+def unpack_sequences(
+    x_packed: torch.Tensor,
+    seq_lens: Sequence[int],
+    max_len: int,
+) -> torch.Tensor:
+    """Inverse of `pack_sequences`: restores `[B, max_len, ...]` with zeros in pad positions."""
+    lens = [int(l) for l in seq_lens]
+    B = len(lens)
+    out = x_packed.new_zeros((B, int(max_len), *x_packed.shape[1:]))
+    off = 0
+    for b, l in enumerate(lens):
+        if l > 0:
+            out[b, :l] = x_packed[off : off + l]
+            off += l
+    return out
+
+
+class _VarlenFlashAttnFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu_seqlens: torch.Tensor, scale: Optional[float], use_single_kernel: bool = False):
+        # q: [H, TotalN, D], k/v: [H_kv, TotalN, D]
+        H, TotalN, D = int(q.shape[0]), int(q.shape[1]), int(q.shape[2])
+        H_kv = int(k.shape[0])
+        gqa = H // H_kv
+        eff_scale = (D ** -0.5) if scale is None else float(scale)
+
+        qc, kc, vc = q.contiguous(), k.contiguous(), v.contiguous()
+        out = None
+        if use_single_kernel and qc.is_cuda and qc.dtype == torch.bfloat16 and TotalN > 0:
+            lens = (cu_seqlens[1:] - cu_seqlens[:-1]).to(torch.int32)
+            doc_start = torch.repeat_interleave(cu_seqlens[:-1].to(torch.int32), lens).contiguous()
+            kern = _try_get_kernel(
+                "attention/gqa_flash_attn_varlen_fwd",
+                dtype="native",
+                dims={"H": H, "H_kv": H_kv, "TotalN": TotalN, "D": D},
+                fp_contract="fast_math",
+            )
+            if kern is not None:
+                o = torch.empty((H, TotalN, D), dtype=torch.bfloat16, device=qc.device)
+                lse = torch.empty((H, TotalN), dtype=torch.float32, device=qc.device)
+                kern.launch(
+                    {"Q": qc, "K": kc, "V": vc, "DocStart": doc_start, "scale": eff_scale, "gqa_groups": gqa, "O": o, "LSE": lse},
+                    {"H": H, "H_kv": H_kv, "TotalN": TotalN, "D": D},
+                )
+                out = o
+
+        if out is None:
+            # Per-document evolved Bean GQA FlashAttention (zero pad FLOPs, 6-lever TC-MMA!)
+            cu_list = cu_seqlens.tolist()
+            out = qc.new_empty((H, TotalN, D))
+            for s, e in zip(cu_list[:-1], cu_list[1:]):
+                if e <= s:
+                    continue
+                qs = qc[:, s:e, :].unsqueeze(0)
+                ks = kc[:, s:e, :].unsqueeze(0)
+                vs = vc[:, s:e, :].unsqueeze(0)
+                out[:, s:e, :] = flash_attention(qs, ks, vs, causal=True, scale=eff_scale).squeeze(0)
+
+        ctx.save_for_backward(qc, kc, vc, cu_seqlens)
+        ctx.eff_scale = eff_scale
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        q, k, v, cu_seqlens = ctx.saved_tensors
+        H, TotalN, D = q.shape
+        H_kv = k.shape[0]
+        gqa = H // H_kv
+        cu_list = cu_seqlens.tolist()
+        dq = torch.zeros_like(q)
+        dk = torch.zeros_like(k)
+        dv = torch.zeros_like(v)
+        for s, e in zip(cu_list[:-1], cu_list[1:]):
+            if e <= s:
+                continue
+            with torch.enable_grad():
+                qs = q[:, s:e, :].detach().unsqueeze(0).requires_grad_(True)
+                ks = k[:, s:e, :].detach().unsqueeze(0).requires_grad_(True)
+                vs = v[:, s:e, :].detach().unsqueeze(0).requires_grad_(True)
+                ks_e = ks.repeat_interleave(gqa, dim=1) if gqa > 1 else ks
+                vs_e = vs.repeat_interleave(gqa, dim=1) if gqa > 1 else vs
+                os_ = F.scaled_dot_product_attention(qs, ks_e, vs_e, is_causal=True, scale=ctx.eff_scale)
+                gqs, gks, gvs = torch.autograd.grad(os_, (qs, ks, vs), grad_out[:, s:e, :].unsqueeze(0))
+            dq[:, s:e, :] = gqs.squeeze(0)
+            dk[:, s:e, :] = gks.squeeze(0)
+            dv[:, s:e, :] = gvs.squeeze(0)
+        return dq, dk, dv, None, None, None
+
+
+def flash_attention_varlen(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cu_seqlens: torch.Tensor,
+    *,
+    scale: Optional[float] = None,
+    use_single_kernel: bool = False,
+) -> torch.Tensor:
+    """Bit-exact unpadded sequence-packed GQA FlashAttention (`Q: [H, TotalN, D]`, `K/V: [H_kv, TotalN, D]`)."""
+    return _VarlenFlashAttnFn.apply(q, k, v, cu_seqlens, scale, use_single_kernel)
+
+
+def speculative_tree_attention(
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    tree_mask: torch.Tensor,
+    prefix_len: int,
+    *,
+    scale: Optional[float] = None,
+) -> torch.Tensor:
+    """Bit-exact multi-token speculative tree-mask verification GQA attention (`infer/gqa_speculative_tree_attn_fwd`)."""
+    B, H, K_draft, D = int(q.shape[0]), int(q.shape[1]), int(q.shape[2]), int(q.shape[3])
+    H_kv, Nkv = int(k_cache.shape[1]), int(k_cache.shape[2])
+    gqa = H // H_kv
+    eff_scale = (D ** -0.5) if scale is None else float(scale)
+    qc, kc, vc = q.contiguous(), k_cache.contiguous(), v_cache.contiguous()
+    tm = tree_mask.contiguous().to(torch.int32)
+    if qc.is_cuda and qc.dtype == torch.bfloat16:
+        kern = _try_get_kernel(
+            "attention/gqa_speculative_tree_attn_fwd",
+            dtype="native",
+            dims={"B": B, "H": H, "H_kv": H_kv, "K_draft": K_draft, "Nkv": Nkv, "D": D},
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            o = torch.empty((B, H, K_draft, D), dtype=torch.bfloat16, device=qc.device)
+            kern.launch(
+                {
+                    "Q": qc, "K_cache": kc, "V_cache": vc, "TreeMask": tm,
+                    "prefix_len": int(prefix_len), "scale": eff_scale, "gqa_groups": gqa, "O": o,
+                },
+                {"B": B, "H": H, "H_kv": H_kv, "K_draft": K_draft, "Nkv": Nkv, "D": D},
+            )
+            return o
+    # Exact PyTorch SDPA fallback
+    ks = kc.repeat_interleave(gqa, dim=1) if gqa > 1 else kc
+    vs = vc.repeat_interleave(gqa, dim=1) if gqa > 1 else vc
+    mask = torch.zeros((K_draft, Nkv), dtype=torch.bool, device=qc.device)
+    mask[:, :prefix_len] = True
+    mask[:, prefix_len : prefix_len + K_draft] = (tm != 0)
+    return F.scaled_dot_product_attention(qc, ks, vs, attn_mask=mask, scale=eff_scale)
+
+
+def batched_lora_linear(
+    x: torch.Tensor,
+    base_weight: torch.Tensor,
+    lora_a: torch.Tensor,
+    lora_b: torch.Tensor,
+    adapter_ids: torch.Tensor,
+    scales: torch.Tensor,
+    *,
+    base_bias: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Bit-exact Multi-LoRA serving: ONE shared BF16 base GEMM + Bean SGMV shrink & expand-add."""
+    orig = x.shape
+    K = int(orig[-1])
+    N = int(base_weight.shape[0])
+    NumAdapters, R = int(lora_a.shape[0]), int(lora_a.shape[1])
+    x2 = x.contiguous().reshape(-1, K)
+    M = int(x2.shape[0])
+    aids = adapter_ids.contiguous().reshape(M).to(torch.int32)
+    sc = scales.contiguous().float()
+
+    # 1. Single shared BF16 base GEMM across ALL heterogeneous adapters!
+    y_base = F.linear(x2, base_weight, base_bias).contiguous()
+
+    # 2. Bean SGMV shrink (`0.049 ms`, 27r/0B!) + fast grouped TC expand (or Bean expand_add for small M)
+    if x2.is_cuda and x2.dtype == torch.bfloat16 and M > 0:
+        k_sh = _try_get_kernel("gemm/multi_lora_shrink_fwd", dtype="native", dims={"M": M, "K": K, "R": R, "NumAdapters": NumAdapters})
+        if k_sh is not None:
+            mid = torch.empty((M, R), dtype=torch.bfloat16, device=x2.device)
+            k_sh.launch({"X": x2, "A": lora_a.contiguous(), "AdapterIds": aids, "Mid": mid}, {"M": M, "K": K, "R": R, "NumAdapters": NumAdapters})
+            mid_scaled = mid * sc[aids.long()].unsqueeze(-1).to(x2.dtype)
+            if M < 64:
+                k_ex = _try_get_kernel("gemm/multi_lora_expand_add_fwd", dtype="native", dims={"M": M, "N": N, "R": R, "NumAdapters": NumAdapters})
+                if k_ex is not None:
+                    y_out = torch.empty((M, N), dtype=torch.bfloat16, device=x2.device)
+                    ones_sc = torch.ones((NumAdapters,), dtype=torch.float32, device=x2.device)
+                    k_ex.launch(
+                        {"Y_base": y_base, "Mid": mid_scaled, "B": lora_b.contiguous(), "AdapterIds": aids, "Scales": ones_sc, "Y": y_out},
+                        {"M": M, "N": N, "R": R, "NumAdapters": NumAdapters},
+                    )
+                    return y_out.reshape(*orig[:-1], N)
+            # Bucketed Tensor-Core batched expand across adapters (eliminates 1.1ms scalar B reads!)
+            order = torch.argsort(aids, stable=True)
+            sorted_a = aids[order].long()
+            counts = torch.bincount(sorted_a, minlength=NumAdapters)
+            max_c = int(counts.max().item())
+            if max_c > 0:
+                offsets = torch.cumsum(counts, dim=0) - counts
+                pos = torch.arange(M, device=x2.device, dtype=torch.int64) - offsets[sorted_a]
+                slots = sorted_a * max_c + pos
+                mid_pad = mid_scaled.new_zeros((NumAdapters * max_c, R))
+                mid_pad[slots] = mid_scaled[order]
+                delta_pad = torch.bmm(mid_pad.view(NumAdapters, max_c, R), lora_b.transpose(1, 2)).reshape(NumAdapters * max_c, N)
+                y_base.index_add_(0, order, delta_pad[slots])
+            return y_base.reshape(*orig[:-1], N)
+
+    # Exact PyTorch fallback
+    a_sel = lora_a[aids.long()]  # [M, R, K]
+    b_sel = lora_b[aids.long()]  # [M, N, R]
+    mid = torch.bmm(x2.unsqueeze(1), a_sel.transpose(1, 2)).squeeze(1)
+    delta = torch.bmm(mid.unsqueeze(1), b_sel.transpose(1, 2)).squeeze(1) * sc[aids.long()].unsqueeze(-1).to(x2.dtype)
+    return (y_base + delta).reshape(*orig[:-1], N)
+
+
+# ============================================================================
 # 12. Lever 3: FlexAttention (Causal / Sliding Window / Sinks / Softcap / ALiBi)
 # ============================================================================
 

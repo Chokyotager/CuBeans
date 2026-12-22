@@ -1,0 +1,25 @@
+// Unpadded Sequence-Packed (Varlen) GQA FlashAttention Forward (Pure BF16, Bit-Exact vs Separate Docs!)
+// Every packed query token `q` belongs to a document starting at `DocStart[q]`, so active KV range is
+// `[DocStart[q], q]` (causal within each document, zero cross-document leakage, zero <pad> FLOPs!).
+bean gqa_flash_attn_varlen_fwd(
+    Q: bf16[H, TotalN, D],
+    K: bf16[H_kv, TotalN, D],
+    V: bf16[H_kv, TotalN, D],
+    DocStart: i32[TotalN],
+    scale: f32,
+    gqa_groups: i32
+) -> (O: bf16[H, TotalN, D], LSE: f32[H, TotalN]) {
+  par h in 0..H {
+    par q in 0..TotalN {
+      let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+      let (m, l, O_vec) = tile_fold kv in 0..TotalN using OnlineSoftmax(D) {
+        let s = contract(Q[h, q, :], K[kv_h, kv, :]^T) * scale
+        mask(kv >= DocStart[q] && kv <= q, (lift_lse(s), V[kv_h, kv, :]), absent)
+      }
+      LSE[h, q] := mask(l > 0.0, m + log(l), -1e30)
+      par d in 0..D {
+        O[h, q, d] := bf16(mask(l > 0.0, O_vec[d] / l, 0.0))
+      }
+    }
+  }
+}

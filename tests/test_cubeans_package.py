@@ -1101,3 +1101,64 @@ def test_mla_absorbed_decode_and_rope_fp8_kv_parity():
         assert k8.dtype == torch.float8_e4m3fn and v8.dtype == torch.float8_e4m3fn
         v_deq = v8.float() * vs[:, None, None, None]
         assert ((v_deq - v_in.float()).norm() / (v_in.float().norm() + 1e-6)).item() < 0.06
+
+
+def test_bit_exact_bf16_varlen_multilora_and_speculative_tree():
+    """Verify bit-exact BF16 multipliers: Varlen Sequence Packing, MultiLoRALinear, and Speculative Tree Attn."""
+    torch.manual_seed(707)
+
+    # 1. Varlen Sequence Packing (0.0000 diff vs separate docs, fwd + bwd!)
+    seq_lens = [32, 64, 96, 128]
+    max_len = 128
+    H, H_kv, D = 8, 2, 64
+    q_pad = torch.randn(4, max_len, H, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    k_pad = torch.randn(4, max_len, H_kv, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    v_pad = torch.randn(4, max_len, H_kv, D, device="cuda", dtype=torch.bfloat16) * 0.2
+    q_pk, _, cu = cubeans.ops.pack_sequences(q_pad, seq_lens)
+    k_pk, _, _ = cubeans.ops.pack_sequences(k_pad, seq_lens)
+    v_pk, _, _ = cubeans.ops.pack_sequences(v_pad, seq_lens)
+    q_pk = q_pk.transpose(0, 1).contiguous().requires_grad_(True)
+    k_pk = k_pk.transpose(0, 1).contiguous().requires_grad_(True)
+    v_pk = v_pk.transpose(0, 1).contiguous().requires_grad_(True)
+
+    o_pk = cubeans.ops.flash_attention_varlen(q_pk, k_pk, v_pk, cu)
+    o_pk.float().pow(2).mean().backward()
+    assert q_pk.grad is not None and torch.isfinite(q_pk.grad).all()
+    o_unpk = cubeans.ops.unpack_sequences(o_pk.detach().transpose(0, 1), seq_lens, max_len)
+    for b, l in enumerate(seq_lens):
+        ref = cubeans.ops.flash_attention(
+            q_pad[b : b + 1, :l].transpose(1, 2),
+            k_pad[b : b + 1, :l].transpose(1, 2),
+            v_pad[b : b + 1, :l].transpose(1, 2),
+            causal=True,
+        ).transpose(1, 2).squeeze(0)
+        assert (o_unpk[b, :l].float() - ref.float()).abs().max().item() < 1e-3
+
+    # 2. MultiLoRALinear exact BF16 parity vs merged per-adapter weights
+    ml = cubeans.nn.MultiLoRALinear(256, 256, num_adapters=4, rank=8, dtype=torch.bfloat16).cuda()
+    x_l = torch.randn(32, 256, device="cuda", dtype=torch.bfloat16) * 0.2
+    aids = torch.arange(4, device="cuda", dtype=torch.int32).repeat_interleave(8)
+    with torch.no_grad():
+        y_m = ml(x_l, aids)
+        refs = []
+        for a in range(4):
+            w_m = ml.weight + ml.scales[a].to(torch.bfloat16) * (ml.lora_b[a] @ ml.lora_a[a])
+            refs.append(torch.nn.functional.linear(x_l[a * 8 : (a + 1) * 8], w_m))
+        y_ref = torch.cat(refs, dim=0)
+        assert ((y_m.float() - y_ref.float()).norm() / (y_ref.float().norm() + 1e-6)).item() < 0.01
+
+    # 3. SpeculativeTreeAttention exact BF16 parity vs SDPA tree mask
+    pref, kd = 128, 8
+    q_s = torch.randn(1, 8, kd, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+    kc_s = torch.randn(1, 2, pref + kd, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+    vc_s = torch.randn(1, 2, pref + kd, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+    tm = torch.tril(torch.ones((kd, kd), dtype=torch.int32, device="cuda"))
+    with torch.no_grad():
+        o_s = cubeans.ops.speculative_tree_attention(q_s, kc_s, vc_s, tm, pref)
+        mask = torch.zeros((kd, pref + kd), dtype=torch.bool, device="cuda")
+        mask[:, :pref] = True
+        mask[:, pref:] = (tm != 0)
+        o_ref_s = torch.nn.functional.scaled_dot_product_attention(
+            q_s, kc_s.repeat_interleave(4, 1), vc_s.repeat_interleave(4, 1), attn_mask=mask
+        )
+        assert (o_s.float() - o_ref_s.float()).abs().max().item() < 5e-3

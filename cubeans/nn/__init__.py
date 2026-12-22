@@ -20,6 +20,7 @@ from cubeans.nn.sparse import (
     prune_24_magnitude,
     supports_sparse_24,
 )
+from cubeans.nn.exact import MultiLoRALinear, SpeculativeTreeAttention, VarlenFlashAttention
 from cubeans.nn.ssm import ChunkedSSDAttention, MLAAbsorbedDecode
 
 
@@ -333,13 +334,16 @@ __all__ = [
     "LayerNorm",
     "MLAAbsorbedDecode",
     "Mamba2Scan",
+    "MultiLoRALinear",
     "QKNormRoPE",
     "RMSNorm",
     "ResidualRMSNorm",
     "RotaryEmbedding",
     "SparseMoE",
+    "SpeculativeTreeAttention",
     "SwiGLU",
     "SwiGLUMLP",
+    "VarlenFlashAttention",
     "prune_24_magnitude",
     "supports_sparse_24",
 ]

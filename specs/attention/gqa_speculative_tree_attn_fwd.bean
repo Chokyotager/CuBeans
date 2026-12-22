@@ -1,0 +1,31 @@
+// Speculative Multi-Token Tree-Mask Verification GQA Attention Forward (Pure BF16, Bit-Exact!)
+// Verifies K draft tokens simultaneously against a shared KV cache of length `Nkv = prefix_len + K`:
+//   - All draft tokens attend to the full prefix `[0, prefix_len)`
+//   - Draft token `q` attends to draft token `j` iff `TreeMask[q, j] != 0` (arbitrary EAGLE-3 / Medusa tree!)
+bean gqa_speculative_tree_attn_fwd(
+    Q: bf16[B, H, K_draft, D],
+    K_cache: bf16[B, H_kv, Nkv, D],
+    V_cache: bf16[B, H_kv, Nkv, D],
+    TreeMask: i32[K_draft, K_draft],
+    prefix_len: i32,
+    scale: f32,
+    gqa_groups: i32
+) -> (O: bf16[B, H, K_draft, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..K_draft {
+        let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+        let (m, l, O_vec) = tile_fold kv in 0..Nkv using OnlineSoftmax(D) {
+          let s = contract(Q[b, h, q, :], K_cache[b, kv_h, kv, :]^T) * scale
+          let in_prefix = kv < prefix_len
+          let draft_idx = clamp_idx(kv - prefix_len, K_draft)
+          let in_tree = (kv >= prefix_len) && (kv < prefix_len + K_draft) && (TreeMask[q, draft_idx] != 0)
+          mask(in_prefix || in_tree, (lift_lse(s), V_cache[b, kv_h, kv, :]), absent)
+        }
+        par d in 0..D {
+          O[b, h, q, d] := bf16(mask(l > 0.0, O_vec[d] / l, 0.0))
+        }
+      }
+    }
+  }
+}

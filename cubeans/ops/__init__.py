@@ -1,10 +1,12 @@
 """PyTorch functional ops (`cubeans.ops.*`) backed by `torch.ops.cubeans.*`."""
 
 from cubeans.ops.torch_ops import (
+    batched_lora_linear,
     bf16_decode_gemv,
     cross_entropy,
     flash_attention,
     flash_attention_bwd_bean,
+    flash_attention_varlen,
     flex_attention,
     fp8_gemm,
     fp8_gemm_prequant,
@@ -27,6 +29,7 @@ from cubeans.ops.torch_ops import (
     nvfp4_gemv,
     pack_mxfp4,
     pack_nvfp4,
+    pack_sequences,
     qknorm_rope,
     residual_rmsnorm,
     residual_rmsnorm_fp8_quant,
@@ -36,15 +39,19 @@ from cubeans.ops.torch_ops import (
     run_spec,
     set_runtime_config,
     softmax,
+    speculative_tree_attention,
     swiglu,
     swiglu_fp8_quant,
+    unpack_sequences,
 )
 
 __all__ = [
+    "batched_lora_linear",
     "bf16_decode_gemv",
     "cross_entropy",
     "flash_attention",
     "flash_attention_bwd_bean",
+    "flash_attention_varlen",
     "flex_attention",
     "fp8_gemm",
     "fp8_gemm_prequant",
@@ -67,6 +74,7 @@ __all__ = [
     "nvfp4_gemv",
     "pack_mxfp4",
     "pack_nvfp4",
+    "pack_sequences",
     "qknorm_rope",
     "residual_rmsnorm",
     "residual_rmsnorm_fp8_quant",
@@ -76,6 +84,8 @@ __all__ = [
     "run_spec",
     "set_runtime_config",
     "softmax",
+    "speculative_tree_attention",
     "swiglu",
     "swiglu_fp8_quant",
+    "unpack_sequences",
 ]
