@@ -1340,6 +1340,8 @@ def test_bio_alphafold3_openbind_primitives_parity():
     z = torch.randn(N, N, 128, device="cuda", dtype=torch.bfloat16) * 0.2
     ta_mod = cubeans.nn.TriangleAttention(128, 4, 32, starting=True, dtype=torch.bfloat16).cuda()
     tm_mod = cubeans.nn.TriangleMultiplication(128, 128, outgoing=True, fp8=False, dtype=torch.bfloat16).cuda()
+    pf_mod = cubeans.nn.PairformerBlock(128, 128, 4, 32, 4, fp8=False, dtype=torch.bfloat16).cuda()
     with torch.no_grad():
         assert ta_mod(z).shape == (N, N, 128)
         assert tm_mod(z).shape == (N, N, 128)
+        assert pf_mod(z).shape == (N, N, 128)

@@ -18,9 +18,13 @@ from cubean.bean_engine import (
     CompiledVariant,
     _bf16_bits_to_float,
     _eval_grid_expr,
+    _f8e4m3_bits_to_float,
+    _f8e5m2_bits_to_float,
     _find_atomic_outputs,
     _float_to_bf16_bits,
     _float_to_f16_bits,
+    _float_to_f8e4m3_bits,
+    _float_to_f8e5m2_bits,
     _pack_fast_bench_bytes,
     default_tol_for_tp,
     generate_inputs,
@@ -40,6 +44,11 @@ ARG_OUT_F16      = 7
 ARG_OUT_BF16     = 8
 ARG_OUT_F32_ATOM = 9
 ARG_DIM          = 10
+ARG_IN_U8        = 11
+ARG_OUT_F8E4M3   = 12
+ARG_OUT_F8E5M2   = 13
+ARG_OUT_U8       = 14
+ARG_OUT_I8       = 15
 
 
 class EvoArgSpec(ct.Structure):
@@ -187,7 +196,7 @@ class HostFixtureData:
                             raw = [0.1 + 0.89 / (1.0 + math.exp(-max(-10.0, min(10.0, float(v))))) for v in raw]
                         elif p.name in ("Beta", "beta"):
                             raw = [0.05 + 0.9 / (1.0 + math.exp(-max(-10.0, min(10.0, float(v))))) for v in raw]
-                        elif p.name == "U" and "gumbel" in tp.program.name.lower():
+                        elif p.name in ("U", "U_rand") and "gumbel" in tp.program.name.lower():
                             raw = [0.05 + 0.9 / (1.0 + math.exp(-max(-10.0, min(10.0, float(v))))) for v in raw]
                         elif p.name in ("Rstd", "rstd"):
                             raw = [abs(float(v)) + 0.25 for v in raw]
@@ -203,6 +212,14 @@ class HostFixtureData:
                         q_inputs[p.name] = [_bf16_bits_to_float(_float_to_bf16_bits(v)) for v in raw]
                     elif p.dtype == "f16":
                         q_inputs[p.name] = [struct.unpack("<e", struct.pack("<e", float(v)))[0] for v in raw]
+                    elif p.dtype == "f8e4m3":
+                        q_inputs[p.name] = [_f8e4m3_bits_to_float(_float_to_f8e4m3_bits(v)) for v in raw]
+                    elif p.dtype == "f8e5m2":
+                        q_inputs[p.name] = [_f8e5m2_bits_to_float(_float_to_f8e5m2_bits(v)) for v in raw]
+                    elif p.dtype == "i8":
+                        q_inputs[p.name] = [max(-128, min(127, int(round(float(v) * 16.0)))) for v in raw]
+                    elif p.dtype in ("u8", "i4x2", "f4e2m1x2"):
+                        q_inputs[p.name] = [int(v) & 0xFF for v in raw]
                     elif p.dtype == "i32":
                         q_inputs[p.name] = [int(v) for v in raw]
                     else:
@@ -226,6 +243,18 @@ class HostFixtureData:
                     elif p.dtype == "f16":
                         b = struct.pack(f"<{len(vals)}H", *[_float_to_f16_bits(v) for v in vals])
                         kind = ARG_IN_F16
+                    elif p.dtype == "f8e4m3":
+                        b = bytes(_float_to_f8e4m3_bits(v) for v in vals)
+                        kind = ARG_IN_U8
+                    elif p.dtype == "f8e5m2":
+                        b = bytes(_float_to_f8e5m2_bits(v) for v in vals)
+                        kind = ARG_IN_U8
+                    elif p.dtype == "i8":
+                        b = struct.pack(f"<{len(vals)}b", *[max(-128, min(127, int(v))) for v in vals])
+                        kind = ARG_IN_U8
+                    elif p.dtype in ("u8", "i4x2", "f4e2m1x2"):
+                        b = bytes(int(v) & 0xFF for v in vals)
+                        kind = ARG_IN_U8
                     elif p.dtype == "i32":
                         b = struct.pack(f"<{len(vals)}i", *[int(v) for v in vals])
                         kind = ARG_IN_I32
@@ -247,7 +276,11 @@ class HostFixtureData:
                     for dsym in p.shape:
                         n_el *= int(dsym) if dsym.isdigit() else int(dims[dsym])
                     b = _pack_fast_bench_bytes(p.dtype, n_el, seed + idx_p * 17, max_i32=min(max_dim, 128))
-                    kind = {"bf16": ARG_IN_BF16, "f16": ARG_IN_F16, "i32": ARG_IN_I32}.get(p.dtype, ARG_IN_F32)
+                    kind = {
+                        "bf16": ARG_IN_BF16, "f16": ARG_IN_F16, "i32": ARG_IN_I32,
+                        "f8e4m3": ARG_IN_U8, "f8e5m2": ARG_IN_U8, "i8": ARG_IN_U8,
+                        "u8": ARG_IN_U8, "i4x2": ARG_IN_U8, "f4e2m1x2": ARG_IN_U8,
+                    }.get(p.dtype, ARG_IN_F32)
                     self.entries.append((kind, n_el, b, 0.0, 0))
 
         atomic_set = set(_find_atomic_outputs(tp.program))
@@ -256,9 +289,16 @@ class HostFixtureData:
             for dsym in p.shape:
                 n_el *= int(dsym) if dsym.isdigit() else int(dims[dsym])
             is_atomic = p.name in atomic_set
-            kind = ARG_OUT_BF16 if p.dtype == "bf16" else (
-                ARG_OUT_F16 if p.dtype == "f16" else (ARG_OUT_F32_ATOM if is_atomic else ARG_OUT_F32)
-            )
+            kind = {
+                "bf16": ARG_OUT_BF16,
+                "f16": ARG_OUT_F16,
+                "f8e4m3": ARG_OUT_F8E4M3,
+                "f8e5m2": ARG_OUT_F8E5M2,
+                "u8": ARG_OUT_U8,
+                "i4x2": ARG_OUT_U8,
+                "f4e2m1x2": ARG_OUT_U8,
+                "i8": ARG_OUT_I8,
+            }.get(p.dtype, ARG_OUT_F32_ATOM if is_atomic else ARG_OUT_F32)
             rb = struct.pack(f"<{len(oracle_out[p.name])}f", *[float(v) for v in oracle_out[p.name]]) if oracle_out is not None else None
             self.entries.append((kind, n_el, rb, 0.0, 0))
 

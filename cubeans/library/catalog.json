@@ -6385,7 +6385,35 @@
       "name": "lora_fused_bwd",
       "rel_path": "specs/gemm/lora_fused_bwd.bean",
       "spec_hash": "e9e859f4b9c813bd",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            4,
+            4,
+            1,
+            0,
+            1,
+            2,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "cand_ms": 0.6646,
+          "regs": 162,
+          "spill_bytes": 0
+        }
+      }
     },
     "gemm/lora_fused_fwd": {
       "category": "gemm",
@@ -7112,7 +7140,20 @@
       "name": "gumbel_max_score_fwd",
       "rel_path": "specs/infer/gumbel_max_score_fwd.bean",
       "spec_hash": "31c0ae0cbbf153aa",
-      "schedules": {}
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [
+            2,
+            2,
+            2
+          ],
+          "cand_ms": 0.0143,
+          "regs": 32,
+          "spill_bytes": 0
+        }
+      }
     },
     "infer/kv_cache_layout_quant_fwd": {
       "category": "infer",
@@ -7566,7 +7607,30 @@
       "name": "flce_bwd_dw",
       "rel_path": "specs/loss/flce_bwd_dw.bean",
       "spec_hash": "a7ff8f99ec66ea0d",
-      "schedules": {}
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [
+            2,
+            1,
+            0,
+            0,
+            0,
+            0,
+            2,
+            0,
+            0,
+            1,
+            0,
+            0,
+            3
+          ],
+          "cand_ms": 14.5111,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
     },
     "loss/flce_fwd": {
       "category": "loss",
@@ -8533,7 +8597,19 @@
       "name": "moe_token_permute_fwd",
       "rel_path": "specs/moe/moe_token_permute_fwd.bean",
       "spec_hash": "5d0b9947d39d36a8",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            2,
+            1
+          ],
+          "cand_ms": 0.0502,
+          "regs": 16,
+          "spill_bytes": 0
+        }
+      }
     },
     "moe/moe_weighted_combine_bwd": {
       "category": "moe",
@@ -8868,7 +8944,30 @@
       "name": "gated_rmsnorm_bwd",
       "rel_path": "specs/norm/gated_rmsnorm_bwd.bean",
       "spec_hash": "f559b3faa44bd686",
-      "schedules": {}
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [
+            2,
+            0,
+            0,
+            1,
+            0,
+            0,
+            1,
+            0,
+            1,
+            2,
+            2,
+            0,
+            0
+          ],
+          "cand_ms": 0.2806,
+          "regs": 54,
+          "spill_bytes": 0
+        }
+      }
     },
     "norm/gated_rmsnorm_fwd": {
       "category": "norm",
@@ -9640,7 +9739,27 @@
       "name": "residual_layernorm_bwd",
       "rel_path": "specs/norm/residual_layernorm_bwd.bean",
       "spec_hash": "410f458a70f950eb",
-      "schedules": {}
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [
+            3,
+            0,
+            2,
+            1,
+            2,
+            1,
+            1,
+            1,
+            0,
+            0
+          ],
+          "cand_ms": 0.2796,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
     },
     "norm/residual_layernorm_fwd": {
       "category": "norm",
@@ -10231,14 +10350,38 @@
       "name": "embedding_bwd",
       "rel_path": "specs/ops/embedding_bwd.bean",
       "spec_hash": "9ceb4f1e787cf090",
-      "schedules": {}
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [
+            2,
+            1
+          ],
+          "cand_ms": 0.0329,
+          "regs": 18,
+          "spill_bytes": 0
+        }
+      }
     },
     "ops/embedding_fwd": {
       "category": "ops",
       "name": "embedding_fwd",
       "rel_path": "specs/ops/embedding_fwd.bean",
       "spec_hash": "0812614f34d6ba8f",
-      "schedules": {}
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [
+            2,
+            0
+          ],
+          "cand_ms": 0.0492,
+          "regs": 20,
+          "spill_bytes": 0
+        }
+      }
     },
     "ops/row_stats_reduce_fwd": {
       "category": "ops",
@@ -10900,7 +11043,19 @@
       "name": "mrope_3d_fwd",
       "rel_path": "specs/pos/mrope_3d_fwd.bean",
       "spec_hash": "a8eee5fd9c2124bb",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            1
+          ],
+          "cand_ms": 0.0561,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
     },
     "pos/qknorm_rope_bwd": {
       "category": "pos",
@@ -12056,7 +12211,31 @@
       "name": "fp8_gemm_bwd_mixed",
       "rel_path": "specs/quant/fp8_gemm_bwd_mixed.bean",
       "spec_hash": "5d840175c9f83bf7",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            4,
+            2,
+            1,
+            1,
+            4,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "cand_ms": 0.1321,
+          "regs": 96,
+          "spill_bytes": 0
+        }
+      }
     },
     "quant/fp8_gemm_fwd": {
       "category": "quant",
@@ -12939,7 +13118,30 @@
       "name": "int8_w8a8_gemm_fwd",
       "rel_path": "specs/quant/int8_w8a8_gemm_fwd.bean",
       "spec_hash": "7621b7ff572705e4",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            4,
+            4,
+            1,
+            0,
+            4,
+            2,
+            1,
+            2,
+            1,
+            0,
+            2,
+            0,
+            0
+          ],
+          "cand_ms": 0.1229,
+          "regs": 102,
+          "spill_bytes": 0
+        }
+      }
     },
     "quant/mxfp4_gemv_fwd": {
       "category": "quant",
@@ -13418,7 +13620,23 @@
       "name": "mamba_selective_state_step",
       "rel_path": "specs/ssm/mamba_selective_state_step.bean",
       "spec_hash": "66726e9acfb3e870",
-      "schedules": {}
+      "schedules": {
+        "sm_89:bf16": {
+          "arch": "sm_89",
+          "dtype": "bf16",
+          "q_vec": [
+            0,
+            0,
+            0,
+            2,
+            0,
+            2
+          ],
+          "cand_ms": 0.0645,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
     },
     "ssm/retnet_ssd_chunk_fwd": {
       "category": "ssm",
@@ -13633,7 +13851,20 @@
       "name": "depthwise_conv2d_3x3_silu_fwd",
       "rel_path": "specs/vision/depthwise_conv2d_3x3_silu_fwd.bean",
       "spec_hash": "beb2d7cec4200816",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            1,
+            1
+          ],
+          "cand_ms": 0.1147,
+          "regs": 48,
+          "spill_bytes": 0
+        }
+      }
     },
     "vision/pool_reduce_fwd": {
       "category": "vision",
@@ -13772,8 +14003,24 @@
       "category": "infer",
       "name": "mla_absorbed_decode_fp8_fwd",
       "rel_path": "specs/infer/mla_absorbed_decode_fp8_fwd.bean",
-      "spec_hash": "30ff626a0de8edba",
-      "schedules": {}
+      "spec_hash": "b3ae785c9c07d30d",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            2,
+            2,
+            1,
+            0,
+            1,
+            2
+          ],
+          "cand_ms": 2.262,
+          "regs": 48,
+          "spill_bytes": 0
+        }
+      }
     },
     "attention/gqa_flash_attn_varlen_fwd": {
       "category": "attention",

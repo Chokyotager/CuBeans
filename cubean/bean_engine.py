@@ -12,6 +12,7 @@ Cleanly separates:
 from __future__ import annotations
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 import struct
 import subprocess
@@ -243,12 +244,71 @@ class CudaAuditResult:
 
 
 def default_tol_for_tp(tp: TypedProgram) -> float:
+    in_dts = {p.dtype for p in tp.program.inputs if p.shape}
     out_dts = {p.dtype for p in tp.program.outputs}
+    if out_dts & {"f8e4m3", "f8e5m2"}:
+        return 0.25
+    if in_dts & {"f8e4m3", "f8e5m2", "i4x2", "f4e2m1x2"}:
+        return 0.15
     if "bf16" in out_dts:
         return 2.0e-2
     if "f16" in out_dts:
         return 3.0e-3
     return 1.0e-3
+
+
+def _f8e4m3_bits_to_float(b: int) -> float:
+    b &= 0xFF
+    s = -1.0 if (b & 0x80) else 1.0
+    e = (b >> 3) & 0xF
+    m = b & 0x7
+    if e == 0:
+        return s * (m / 512.0)
+    if e == 15 and m == 7:
+        return float("nan")
+    return s * (1.0 + m / 8.0) * (2.0 ** (e - 7))
+
+
+def _f8e5m2_bits_to_float(b: int) -> float:
+    return struct.unpack("<e", struct.pack("<H", (b & 0xFF) << 8))[0]
+
+
+_F8E4M3_POS = sorted(
+    ((_f8e4m3_bits_to_float(i), i) for i in range(127)),
+    key=lambda x: x[0],
+)
+_F8E5M2_POS = sorted(
+    ((_f8e5m2_bits_to_float(i), i) for i in range(124)),
+    key=lambda x: x[0],
+)
+
+
+def _float_to_f8e4m3_bits(v: float) -> int:
+    fv = float(v)
+    if math.isnan(fv):
+        return 0x7F
+    sign = 0x80 if math.copysign(1.0, fv) < 0.0 else 0
+    av = min(abs(fv), 448.0)
+    best_i, best_d = 0, float("inf")
+    for val, idx in _F8E4M3_POS:
+        d = abs(val - av)
+        if d < best_d:
+            best_d, best_i = d, idx
+    return sign | best_i
+
+
+def _float_to_f8e5m2_bits(v: float) -> int:
+    fv = float(v)
+    if math.isnan(fv):
+        return 0x7F
+    sign = 0x80 if math.copysign(1.0, fv) < 0.0 else 0
+    av = min(abs(fv), 57344.0)
+    best_i, best_d = 0, float("inf")
+    for val, idx in _F8E5M2_POS:
+        d = abs(val - av)
+        if d < best_d:
+            best_d, best_i = d, idx
+    return sign | best_i
 
 
 @dataclass
@@ -284,6 +344,18 @@ def _pack_fast_bench_bytes(dtype: str, n_el: int, seed: int, max_i32: int = 64) 
         hi = max(1, int(max_i32))
         tile = struct.pack(f"<{tile_n}i", *[r.randrange(hi) for _ in range(tile_n)])
         es = 4
+    elif dtype == "f8e4m3":
+        tile = bytes(_float_to_f8e4m3_bits(r.uniform(-1.0, 1.0)) for _ in range(tile_n))
+        es = 1
+    elif dtype == "f8e5m2":
+        tile = bytes(_float_to_f8e5m2_bits(r.uniform(-1.0, 1.0)) for _ in range(tile_n))
+        es = 1
+    elif dtype == "i8":
+        tile = struct.pack(f"<{tile_n}b", *[r.randint(-16, 16) for _ in range(tile_n)])
+        es = 1
+    elif dtype in ("u8", "i4x2", "f4e2m1x2"):
+        tile = bytes(r.randint(0, 63) for _ in range(tile_n))
+        es = 1
     else:
         tile = struct.pack(f"<{tile_n}f", *[r.uniform(-1.0, 1.0) for _ in range(tile_n)])
         es = 4

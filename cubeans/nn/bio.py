@@ -140,9 +140,47 @@ class AtomWindowPairAttention(nn.Module):
         return ops.atom_window_pair_attn(q, k, v, atom_bias, gate, half_win=self.half_win, scale=self.scale)
 
 
+class PairformerBlock(nn.Module):
+    """Full AlphaFold3 / Boltz-2 / OpenBind-0 Pairformer pair-track block:
+    `TriMultOut -> TriMultIn -> TriAttnStart -> TriAttnEnd -> SwiGLU Transition`."""
+
+    def __init__(
+        self,
+        c_z: int = 128,
+        c_hidden_tri: int = 128,
+        num_heads: int = 4,
+        head_dim: int = 32,
+        transition_n: int = 4,
+        *,
+        fp8: bool = False,
+        device=None,
+        dtype=None,
+    ) -> None:
+        super().__init__()
+        self.tri_mult_out = TriangleMultiplication(c_z, c_hidden_tri, outgoing=True, fp8=fp8, device=device, dtype=dtype)
+        self.tri_mult_in = TriangleMultiplication(c_z, c_hidden_tri, outgoing=False, fp8=fp8, device=device, dtype=dtype)
+        self.tri_attn_start = TriangleAttention(c_z, num_heads, head_dim, starting=True, device=device, dtype=dtype)
+        self.tri_attn_end = TriangleAttention(c_z, num_heads, head_dim, starting=False, device=device, dtype=dtype)
+        self.trans_norm = _BeanLayerNorm(c_z, device=device, dtype=dtype)
+        c_mid = c_z * int(transition_n)
+        self.trans_gate = nn.Linear(c_z, c_mid, bias=False, device=device, dtype=dtype)
+        self.trans_up = nn.Linear(c_z, c_mid, bias=False, device=device, dtype=dtype)
+        self.trans_down = nn.Linear(c_mid, c_z, bias=False, device=device, dtype=dtype)
+
+    def forward(self, z: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
+        z = z + self.tri_mult_out(z, mask=mask)
+        z = z + self.tri_mult_in(z, mask=mask)
+        z = z + self.tri_attn_start(z)
+        z = z + self.tri_attn_end(z)
+        h = self.trans_norm(z)
+        z = z + self.trans_down(ops.swiglu(self.trans_gate(h), self.trans_up(h)))
+        return z
+
+
 __all__ = [
     "AtomBlockPairAttention",
     "AtomWindowPairAttention",
+    "PairformerBlock",
     "TriangleAttention",
     "TriangleMultiplication",
 ]

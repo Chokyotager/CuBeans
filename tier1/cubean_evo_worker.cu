@@ -83,6 +83,25 @@ __device__ __forceinline__ float dev_bf16_to_f32(uint16_t b) {
     return __uint_as_float((uint32_t)b << 16);
 }
 
+__device__ __forceinline__ float dev_f8e4m3_to_f32(uint8_t b) {
+    float s = (b & 0x80u) ? -1.0f : 1.0f;
+    uint32_t e = (b >> 3) & 0xFu;
+    uint32_t m = b & 0x7u;
+    if (e == 0u) return s * ((float)m * (1.0f / 512.0f));
+    if (e == 15u && m == 7u) return __uint_as_float(0x7FC00000u);
+    return s * (1.0f + (float)m * 0.125f) * exp2f((float)((int)e - 7));
+}
+
+__device__ __forceinline__ float dev_f8e5m2_to_f32(uint8_t b) {
+    return dev_f16_to_f32((uint16_t)b << 8);
+}
+
+__global__ void fill_u8_k(uint8_t *dst, size_t n, uint8_t val) {
+    size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = (size_t)gridDim.x * blockDim.x;
+    for (; i < n; i += stride) dst[i] = val;
+}
+
 __global__ void fill_u32_k(uint32_t *dst, size_t n, uint32_t val) {
     size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     size_t stride = (size_t)gridDim.x * blockDim.x;
@@ -137,6 +156,17 @@ __global__ void fused_audit_k(
             float d = fabsf(v - ref_f32[i]);
             if (d > local_max) local_max = d;
         }
+    } else if (out_kind == 12 || out_kind == 13 || out_kind == 14 || out_kind == 15) {
+        const uint8_t *p8 = reinterpret_cast<const uint8_t *>(payload);
+        for (size_t i = tid; i < count; i += stride) {
+            float v = (out_kind == 12) ? dev_f8e4m3_to_f32(p8[i])
+                    : (out_kind == 13) ? dev_f8e5m2_to_f32(p8[i])
+                    : (out_kind == 15) ? (float)((int8_t)p8[i])
+                    : (float)p8[i];
+            if (!isfinite(v)) { local_nf = true; break; }
+            float d = fabsf(v - ref_f32[i]);
+            if (d > local_max) local_max = d;
+        }
     } else {
         const float *p32 = reinterpret_cast<const float *>(payload);
         for (size_t i = tid; i < count; i += stride) {
@@ -171,7 +201,18 @@ enum ArgKind : int {
     ARG_OUT_BF16      = 8,
     ARG_OUT_F32_ATOM  = 9,
     ARG_DIM           = 10,
+    ARG_IN_U8         = 11,
+    ARG_OUT_F8E4M3    = 12,
+    ARG_OUT_F8E5M2    = 13,
+    ARG_OUT_U8        = 14,
+    ARG_OUT_I8        = 15,
 };
+
+static inline bool is_out_arg_kind(int k) {
+    return k == ARG_OUT_F32 || k == ARG_OUT_F16 || k == ARG_OUT_BF16 ||
+           k == ARG_OUT_F32_ATOM || k == ARG_OUT_F8E4M3 || k == ARG_OUT_F8E5M2 ||
+           k == ARG_OUT_U8 || k == ARG_OUT_I8;
+}
 
 struct EvoCtx {
     int gpu_id = 0;
@@ -210,15 +251,18 @@ static void set_detail(EvoResult *r, const char *msg) {
 
 static void poison_fixture_outputs(EvoCtx *ctx, EvoFixture *fix) {
     for (auto &a : fix->args) {
-        if (a.kind == ARG_OUT_F32 || a.kind == ARG_OUT_F16 ||
-            a.kind == ARG_OUT_BF16 || a.kind == ARG_OUT_F32_ATOM) {
+        if (is_out_arg_kind(a.kind)) {
+            bool is_8  = (a.kind == ARG_OUT_F8E4M3 || a.kind == ARG_OUT_F8E5M2 || a.kind == ARG_OUT_U8 || a.kind == ARG_OUT_I8);
             bool is_16 = (a.kind == ARG_OUT_F16 || a.kind == ARG_OUT_BF16);
             bool zero_init = (a.kind == ARG_OUT_F32_ATOM);
             size_t tot = a.payload_u32 + 2 * kCanaryU32;
             int g_tot = (int)std::min<size_t>((tot + 255) / 256, 1024);
             fill_u32_k<<<g_tot, 256, 0, ctx->stream>>>(a.d_raw, tot, kCanaryPat);
             int g_out = (int)std::min<size_t>((a.count + 255) / 256, 1024);
-            if (is_16) {
+            if (is_8) {
+                uint8_t pat = (a.kind == ARG_OUT_F8E4M3 || a.kind == ARG_OUT_F8E5M2) ? 0x7Fu : 0xA5u;
+                fill_u8_k<<<g_out, 256, 0, ctx->stream>>>(reinterpret_cast<uint8_t *>(a.d_ptr), a.count, pat);
+            } else if (is_16) {
                 uint16_t pat = (a.kind == ARG_OUT_F16) ? kPoisonF16 : kPoisonBF16;
                 fill_u16_k<<<g_out, 256, 0, ctx->stream>>>(reinterpret_cast<uint16_t *>(a.d_ptr), a.count, pat);
             } else {
@@ -259,8 +303,7 @@ static bool audit_fixture_run_gpu(
 
     cudaMemsetAsync(ctx->d_audit_status, 0, 2 * sizeof(uint32_t), ctx->stream);
     for (auto &a : fix->args) {
-        if (a.kind != ARG_OUT_F32 && a.kind != ARG_OUT_F16 &&
-            a.kind != ARG_OUT_BF16 && a.kind != ARG_OUT_F32_ATOM) {
+        if (!is_out_arg_kind(a.kind)) {
             continue;
         }
         size_t n_work = std::max(a.count, kCanaryU32);
@@ -353,8 +396,9 @@ void *evo_fixture_create(void *vctx, int n_args, const EvoArgSpec *specs) {
         a.fval = s.fval;
         a.ival = s.ival;
 
-        if (s.kind == ARG_IN_F32 || s.kind == ARG_IN_F16 || s.kind == ARG_IN_BF16 || s.kind == ARG_IN_I32) {
-            size_t es = (s.kind == ARG_IN_F16 || s.kind == ARG_IN_BF16) ? 2 : 4;
+        if (s.kind == ARG_IN_F32 || s.kind == ARG_IN_F16 || s.kind == ARG_IN_BF16 ||
+            s.kind == ARG_IN_I32 || s.kind == ARG_IN_U8) {
+            size_t es = (s.kind == ARG_IN_U8) ? 1 : ((s.kind == ARG_IN_F16 || s.kind == ARG_IN_BF16) ? 2 : 4);
             size_t nbytes = std::max<size_t>(a.count * es, 4);
             cudaMalloc(&a.d_ptr, nbytes);
             if (s.host_ptr && a.count > 0) {
@@ -365,10 +409,10 @@ void *evo_fixture_create(void *vctx, int n_args, const EvoArgSpec *specs) {
             fix->kargs.push_back(&a.fval);
         } else if (s.kind == ARG_SCALAR_I32 || s.kind == ARG_DIM) {
             fix->kargs.push_back(&a.ival);
-        } else if (s.kind == ARG_OUT_F32 || s.kind == ARG_OUT_F16 ||
-                   s.kind == ARG_OUT_BF16 || s.kind == ARG_OUT_F32_ATOM) {
+        } else if (is_out_arg_kind(s.kind)) {
+            bool is_8  = (s.kind == ARG_OUT_F8E4M3 || s.kind == ARG_OUT_F8E5M2 || s.kind == ARG_OUT_U8 || s.kind == ARG_OUT_I8);
             bool is_16 = (s.kind == ARG_OUT_F16 || s.kind == ARG_OUT_BF16);
-            a.payload_u32 = is_16 ? ((a.count + 1) / 2) : a.count;
+            a.payload_u32 = is_8 ? ((a.count + 3) / 4) : (is_16 ? ((a.count + 1) / 2) : a.count);
             size_t tot = a.payload_u32 + 2 * kCanaryU32;
             cudaMalloc(&a.d_raw, tot * sizeof(uint32_t));
             a.d_ptr = reinterpret_cast<void *>(a.d_raw + kCanaryU32);

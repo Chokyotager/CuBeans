@@ -152,6 +152,18 @@ def tri_in_gate_transpose(
     return a_out.permute(2, 0, 1).contiguous(), b_out.permute(2, 0, 1).contiguous()
 
 
+_UNIT_SCALE_CACHE: dict[tuple[int, int, torch.device], torch.Tensor] = {}
+
+
+def _get_unit_scales(C: int, N: int, device: torch.device) -> torch.Tensor:
+    key = (C, N, device)
+    t = _UNIT_SCALE_CACHE.get(key)
+    if t is None:
+        t = torch.ones((C, N), dtype=torch.float32, device=device)
+        _UNIT_SCALE_CACHE[key] = t
+    return t
+
+
 def triangle_mult_contract(
     a_ch: torch.Tensor,
     b_ch: torch.Tensor,
@@ -160,12 +172,12 @@ def triangle_mult_contract(
 ) -> torch.Tensor:
     """`O(N^3 * C)` Triangle Contraction `T[c, i, j] = sum_k A[c, i, k] * B[c, j, k]` (BF16 or FP8 E4M3 TC-MMA)."""
     C, N, _ = [int(x) for x in a_ch.shape]
-    ac, bc = a_ch.contiguous(), b_ch.contiguous()
+    ac = a_ch if a_ch.is_contiguous() else a_ch.contiguous()
+    bc = b_ch if b_ch.is_contiguous() else b_ch.contiguous()
     if fp8 and ac.is_cuda and ac.dtype in (torch.bfloat16, torch.float8_e4m3fn):
         if ac.dtype == torch.float8_e4m3fn:
             aq, bq = ac, bc
-            sa = torch.ones((C, N), dtype=torch.float32, device=ac.device)
-            sb = torch.ones((C, N), dtype=torch.float32, device=ac.device)
+            sa = sb = _get_unit_scales(C, N, ac.device)
         else:
             aq, sa = fp8_quant_rowwise(ac.reshape(C * N, N))
             bq, sb = fp8_quant_rowwise(bc.reshape(C * N, N))
