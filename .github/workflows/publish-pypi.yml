@@ -1,0 +1,119 @@
+name: Publish CuBeans to PyPI
+
+on:
+  release:
+    types: [published]
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Package index to publish to"
+        required: true
+        default: "pypi"
+        type: choice
+        options:
+          - pypi
+          - testpypi
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build sdist & wheel
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build & check tools
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Stage prepackaged .bean/.gbean specs into package data
+        run: |
+          rm -rf cubeans/library/specs
+          cp -r specs cubeans/library/specs
+
+      - name: Build sdist and wheel
+        run: python -m build
+
+      - name: Verify distributions with twine
+        run: twine check dist/*
+
+      - name: Smoke-test wheel install in clean environment
+        run: |
+          python -m venv /tmp/cubeans-smoke
+          /tmp/cubeans-smoke/bin/pip install --no-deps dist/*.whl
+          cd /tmp
+          /tmp/cubeans-smoke/bin/python -c '
+          import cubeans
+          kernels = cubeans.list_kernels()
+          print("cubeans version:", cubeans.__version__)
+          print("packaged kernels:", len(kernels))
+          assert len(kernels) >= 150, f"Expected >= 150 bundled specs, got {len(kernels)}"
+          src = cubeans.resolve_spec("bio/triangle_attention_fwd").read_source()
+          assert "triangle_attention_fwd" in src
+          '
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [build]
+    if: >-
+      github.event_name == 'release' ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/cubeans
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish package distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # Uses PyPI Trusted Publishing (OIDC) by default; falls back to
+          # PYPI_API_TOKEN secret automatically if configured in repo secrets.
+          password: ${{ secrets.PYPI_API_TOKEN }}
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    needs: [build]
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/cubeans
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish package distributions to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          password: ${{ secrets.TEST_PYPI_API_TOKEN }}

@@ -2,6 +2,7 @@
 build/
 dist/
 *.egg-info/
+cubeans/library/specs/
 arch_cache/
 checkpoints/
 *.o

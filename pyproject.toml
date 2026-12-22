@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Evolutionarily optimised, formally verified GPU ML kernel library and PyTorch compiler backend powered by Bean"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
 authors = [
     { name = "CuBeans Contributors" },
 ]
@@ -18,9 +18,17 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Chokyotager/CuBeans"
+Repository = "https://github.com/Chokyotager/CuBeans"
+Issues = "https://github.com/Chokyotager/CuBeans/issues"
 
 [project.optional-dependencies]
 torch = ["torch>=2.2"]

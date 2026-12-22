@@ -11,7 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 REPO_ROOT = PACKAGE_ROOT.parent
-SPECS_ROOT = REPO_ROOT / "specs"
+_BUNDLED_SPECS_ROOT = Path(__file__).resolve().parent / "specs"
+SPECS_ROOT = (REPO_ROOT / "specs") if (REPO_ROOT / "specs").exists() else _BUNDLED_SPECS_ROOT
 CATALOG_PATH = Path(__file__).resolve().parent / "catalog.json"
 
 
@@ -54,7 +55,7 @@ def discover_specs(specs_root: Path = SPECS_ROOT) -> Dict[str, KernelSpecInfo]:
                 spec_id=spec_id,
                 category=category,
                 name=p.stem,
-                rel_path=str(p.relative_to(REPO_ROOT)),
+                rel_path=f"specs/{rel.as_posix()}",
                 abs_path=p,
                 spec_hash=_sha256_file(p),
             )

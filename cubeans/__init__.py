@@ -20,39 +20,47 @@ from __future__ import annotations
 
 __version__ = "0.1.0"
 
-from cubeans import bench, evolve as _evolve_mod, integrations, library, mega, nn, ops, optim, runtime
-from cubeans.bench import BenchmarkReport, benchmark
-from cubeans.evolve import (
-    AutotuneResult,
-    EvolutionResult,
-    MegaEvolutionResult,
-    MegaParetoEntry,
-    MemoryParetoEntry,
-    MemoryPolicyResult,
-    ParetoEntry,
-    PolicyParetoEntry,
-    PolicySearchResult,
-    apply_memory_policy,
-    apply_model_policy,
-    autotune,
-    evolve,
-    evolve_megakernel,
-    evolve_memory_policy,
-    evolve_model_policy,
-    evolve_precision,
-    evolve_sparsity,
-)
-from cubeans.integrations import (
-    apply_to_model,
-    backend,
-    backend_eager,
-    backend_min_memory,
-    backend_min_memory_eager,
-    compile,
-)
+from cubeans import library, runtime
 from cubeans.library import KernelSpecInfo, list_kernels, resolve_spec
-from cubeans.ops import get_runtime_config as get_config, set_runtime_config as set_config
 from cubeans.runtime import get_default_cache, get_hardware_summary as hardware_info
+
+try:
+    from cubeans import bench, evolve as _evolve_mod, integrations, mega, nn, ops, optim
+    from cubeans.bench import BenchmarkReport, benchmark
+    from cubeans.evolve import (
+        AutotuneResult,
+        EvolutionResult,
+        MegaEvolutionResult,
+        MegaParetoEntry,
+        MemoryParetoEntry,
+        MemoryPolicyResult,
+        ParetoEntry,
+        PolicyParetoEntry,
+        PolicySearchResult,
+        apply_memory_policy,
+        apply_model_policy,
+        autotune,
+        evolve,
+        evolve_megakernel,
+        evolve_memory_policy,
+        evolve_model_policy,
+        evolve_precision,
+        evolve_sparsity,
+    )
+    from cubeans.integrations import (
+        apply_to_model,
+        backend,
+        backend_eager,
+        backend_min_memory,
+        backend_min_memory_eager,
+        compile,
+    )
+    from cubeans.ops import get_runtime_config as get_config, set_runtime_config as set_config
+    _HAS_TORCH = True
+except ModuleNotFoundError as _e:
+    if _e.name != "torch":
+        raise
+    _HAS_TORCH = False
 
 
 def cache_stats():
@@ -62,8 +70,9 @@ def cache_stats():
 
 def clear_cache(*, clear_tuned: bool = False) -> None:
     """Clear compiled `.so` kernels (and optionally locally autotuned schedules)."""
-    from cubeans.ops.torch_ops import clear_fast_kernel_cache
-    clear_fast_kernel_cache()
+    if _HAS_TORCH:
+        from cubeans.ops.torch_ops import clear_fast_kernel_cache
+        clear_fast_kernel_cache()
     get_default_cache().clear(clear_tuned=clear_tuned)
 
 
