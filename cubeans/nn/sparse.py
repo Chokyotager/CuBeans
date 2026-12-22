@@ -1061,7 +1061,8 @@ class ShortlistLMHead(nn.Module):
         self.lm_head = lm_head
         self._mode: str = "full"
         self.register_buffer("_vocab_idx", None)
-        self._short_cache: Dict[Tuple[int, int], Tuple[torch.Tensor, Optional[torch.Tensor]]] = {}
+        self._last_active_idx: Optional[torch.Tensor] = None
+        self._short_cache: Dict[Tuple[int, int], Tuple[torch.Tensor, Optional[torch.Tensor], torch.Tensor]] = {}
         self.set_mode(mode)
 
     @property
@@ -1071,6 +1072,9 @@ class ShortlistLMHead(nn.Module):
     def set_mode(self, mode: str) -> None:
         if mode not in LM_HEAD_MODES:
             raise ValueError(f"Unknown ShortlistLMHead mode {mode!r}; expected one of {LM_HEAD_MODES}")
+        if mode != self._mode and not mode.startswith("shortlist"):
+            self._short_cache.clear()
+            self._last_active_idx = None
         self._mode = mode
 
     def set_active_vocab(self, vocab_indices: torch.Tensor) -> None:
@@ -1080,14 +1084,17 @@ class ShortlistLMHead(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         m = self._mode
         if m == "full" or torch.is_grad_enabled():
+            self._last_active_idx = None
             return self.lm_head(x)
         if m == "last_token" and x.dim() == 3:
+            self._last_active_idx = None
             return self.lm_head(x[:, -1:, :])
         if m in ("shortlist_32k", "shortlist_16k"):
             k_v = 32768 if m == "shortlist_32k" else 16384
             w = self.lm_head.weight
             V = int(w.shape[0])
             if k_v >= V:
+                self._last_active_idx = None
                 return self.lm_head(x)
             ver = int(w._version)
             key = (ver, k_v)
@@ -1103,9 +1110,12 @@ class ShortlistLMHead(nn.Module):
                         self.lm_head.bias.detach().index_select(0, idx).contiguous()
                         if getattr(self.lm_head, "bias", None) is not None else None
                     )
-                cached = (ws, bs)
+                self._short_cache.clear()
+                cached = (ws, bs, idx)
                 self._short_cache[key] = cached
+            self._last_active_idx = cached[2]
             return F.linear(x, cached[0], cached[1])
+        self._last_active_idx = None
         return self.lm_head(x)
 
 
@@ -1125,6 +1135,7 @@ def calibrate_model_salience(model: nn.Module, sample_inputs: Any) -> Dict[str, 
     n_mlps = 0
     n_linears = 0
     n_blocks = 0
+    n_lm_heads = 0
     redundancy: Dict[str, float] = {}
 
     for name, mod in model.named_modules():
@@ -1155,6 +1166,22 @@ def calibrate_model_salience(model: nn.Module, sample_inputs: Any) -> Dict[str, 
                     l_ref.set_input_rms(xf.pow(2).mean(dim=0).sqrt())
                 return _hook
             hooks.append(mod.register_forward_hook(_make_lin_hook(mod)))
+        elif isinstance(mod, ShortlistLMHead):
+            n_lm_heads += 1
+            def _make_lmh_hook(h_ref: ShortlistLMHead):
+                def _hook(_mod, _inp, out):
+                    if not isinstance(out, torch.Tensor) or out.dim() < 2:
+                        return
+                    V = int(h_ref.lm_head.weight.shape[0])
+                    if int(out.shape[-1]) != V:
+                        return
+                    # Rank vocab tokens by calibration probability mass (mean softmax + max logit bonus)
+                    logits_2d = out.detach().float().reshape(-1, V)
+                    probs_mean = F.softmax(logits_2d, dim=-1).mean(dim=0)
+                    order = probs_mean.argsort(descending=True)
+                    h_ref.set_active_vocab(order)
+                return _hook
+            hooks.append(mod.register_forward_hook(_make_lmh_hook(mod)))
         elif isinstance(mod, MoDBlock):
             n_blocks += 1
             def _make_blk_hook(b_name: str, b_ref: MoDBlock):
@@ -1191,6 +1218,7 @@ def calibrate_model_salience(model: nn.Module, sample_inputs: Any) -> Dict[str, 
         "calibrated_mlps": n_mlps,
         "calibrated_linears": n_linears,
         "calibrated_blocks": n_blocks,
+        "calibrated_lm_heads": n_lm_heads,
         "block_redundancy": redundancy,
     }
 

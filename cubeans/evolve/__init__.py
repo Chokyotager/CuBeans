@@ -25,6 +25,7 @@ from cubeans.evolve.policy import (
     kl_divergence_error,
     materialize_sparse_model,
     prepare_adaptive_blocks,
+    prepare_adaptive_lm_head,
     prepare_adaptive_model,
 )
 from cubeans.evolve.surrogate import HAS_SKLEARN, SurrogateMAPElites
@@ -56,5 +57,6 @@ __all__ = [
     "kl_divergence_error",
     "materialize_sparse_model",
     "prepare_adaptive_blocks",
+    "prepare_adaptive_lm_head",
     "prepare_adaptive_model",
 ]

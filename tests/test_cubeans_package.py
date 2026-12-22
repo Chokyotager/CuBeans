@@ -1927,6 +1927,47 @@ def test_calibrated_sparse_modblock_band_pareto_and_distill():
     assert math.isfinite(dres["final_loss"]) and dres["final_loss"] < dres["initial_loss"]
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_shortlist_lm_head_evolve_policy():
+    """Verify `ShortlistLMHead` is calibrated and evolved directly inside `evolve_model_policy`."""
+    from cubeans.nn.sparse import ShortlistLMHead
+
+    class TinyVocabLM(torch.nn.Module):
+        def __init__(self, d=256, vocab=40000):
+            super().__init__()
+            self.proj = torch.nn.Linear(d, d, bias=False)
+            self.lm_head = torch.nn.Linear(d, vocab, bias=False)
+
+        def forward(self, x):
+            return self.lm_head(torch.nn.functional.silu(self.proj(x)))
+
+    torch.manual_seed(11)
+    m = TinyVocabLM().to(device="cuda", dtype=torch.bfloat16).eval()
+    x = torch.randn(4, 256, 256, device="cuda", dtype=torch.bfloat16) * 0.25
+
+    res = cubeans.evolve_model_policy(
+        m,
+        x,
+        linear_modes=("bf16",),
+        attn_modes=("dense",),
+        mlp_modes=(),
+        block_modes=(),
+        lm_head_modes=("full", "shortlist_32k", "shortlist_16k", "last_token"),
+        allow_lossy=True,
+        max_error=10.0,
+        max_candidates=8,
+        warmup=2,
+        iters=5,
+        seed=11,
+    )
+    assert isinstance(m.lm_head, ShortlistLMHead)
+    assert m.lm_head._vocab_idx is not None and int(m.lm_head._vocab_idx.numel()) == 40000
+    assert res.evaluated >= 4
+    assert res.best_policy.get("lm_head") == "last_token"
+    assert res.speedup_vs_bf16 > 1.5
+
+
+
 
 
 

@@ -2,12 +2,49 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 import json
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from gemm.regimes import GEMM_REGIMES, GEMMRegime, REGIME_BY_NAME, default_gemm_warm_starts
+from gemm.regimes import (
+    GEMM_REGIMES,
+    GEMMRegime,
+    REGIME_BY_NAME,
+    classify_shape,
+    default_gemm_warm_starts,
+    eval_router_tree,
+    fit_router_tree,
+)
+
+# 24-shape calibration grid spanning decode, small batch, primes/odds, small GEMM, tall, wide, deep-K, large square
+ROUTER_CALIB_SHAPES: List[Dict[str, int]] = [
+    {"M": 1, "N": 1536, "K": 1536},
+    {"M": 1, "N": 4096, "K": 4096},
+    {"M": 4, "N": 8960, "K": 1536},
+    {"M": 8, "N": 1536, "K": 8960},
+    {"M": 7, "N": 1021, "K": 773},
+    {"M": 16, "N": 4096, "K": 4096},
+    {"M": 32, "N": 8960, "K": 1536},
+    {"M": 32, "N": 1536, "K": 8960},
+    {"M": 64, "N": 4096, "K": 4096},
+    {"M": 64, "N": 8960, "K": 1536},
+    {"M": 128, "N": 256, "K": 256},
+    {"M": 256, "N": 512, "K": 512},
+    {"M": 512, "N": 512, "K": 512},
+    {"M": 512, "N": 2048, "K": 2048},
+    {"M": 1024, "N": 2048, "K": 2048},
+    {"M": 1024, "N": 8960, "K": 1536},
+    {"M": 1024, "N": 1536, "K": 8960},
+    {"M": 2048, "N": 2048, "K": 2048},
+    {"M": 2048, "N": 8960, "K": 1536},
+    {"M": 2048, "N": 1536, "K": 8960},
+    {"M": 4096, "N": 512, "K": 512},
+    {"M": 137, "N": 509, "K": 311},
+    {"M": 317, "N": 1021, "K": 773},
+    {"M": 769, "N": 2053, "K": 1019},
+]
 
 PORTFOLIOS_DIR = Path(__file__).resolve().parent / "portfolios"
 
@@ -43,6 +80,101 @@ def load_portfolio(path: Path) -> Dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def fit_gemm_router(
+    portfolio: Dict[str, Any],
+    *,
+    shapes: Optional[Sequence[Dict[str, int]]] = None,
+    max_depth: int = 4,
+    warmup: int = 10,
+    iters: int = 30,
+    out_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Benchmark every unique kernel in `portfolio` across `shapes` on GPU and fit a regret-minimizing router tree."""
+    import math
+    import torch
+    from cubeans.ops.torch_ops import _try_get_kernel
+
+    variant = portfolio["variant"]
+    vcfg = GEMM_VARIANTS[variant]
+    calib_shapes = list(shapes) if shapes is not None else list(ROUTER_CALIB_SHAPES)
+
+    # Gather unique kernels (kernel_id -> schedule_dict) and regime->kernel_id mapping
+    unique_scheds: Dict[str, Dict[str, Any]] = {}
+    regime_to_kid: Dict[str, str] = {}
+    for rname, entry in portfolio.get("regimes", {}).items():
+        if entry.get("passed") and entry.get("schedule_dict"):
+            kid = entry.get("kernel_id") or rname
+            regime_to_kid[rname] = kid
+            if kid not in unique_scheds:
+                unique_scheds[kid] = dict(entry["schedule_dict"])
+
+    if len(unique_scheds) < 2:
+        return portfolio
+
+    compiled = {
+        kid: _try_get_kernel(vcfg["spec_id"], dtype=vcfg["dtype"], schedule_overrides=sched, fp_contract="fast_math")
+        for kid, sched in unique_scheds.items()
+    }
+    compiled = {k: v for k, v in compiled.items() if v is not None}
+
+    def _time_kern(kern, args, dims) -> float:
+        for _ in range(warmup):
+            kern.launch(args, dims)
+        torch.cuda.synchronize()
+        s, e = torch.cuda.Event(True), torch.cuda.Event(True)
+        s.record()
+        for _ in range(iters):
+            kern.launch(args, dims)
+        e.record()
+        torch.cuda.synchronize()
+        return s.elapsed_time(e) / iters
+
+    samples = []
+    for sh in calib_shapes:
+        M, N, K = int(sh["M"]), int(sh["N"]), int(sh["K"])
+        dims = {"M": M, "N": N, "K": K}
+        if variant == "fp8":
+            A = (torch.randn(M, K, device="cuda", dtype=torch.bfloat16) * 0.25).to(torch.float8_e4m3fn)
+            B = (torch.randn(N, K, device="cuda", dtype=torch.bfloat16) * 0.25).to(torch.float8_e4m3fn)
+            sa = torch.ones((M,), device="cuda", dtype=torch.float32)
+            sb = torch.ones((N,), device="cuda", dtype=torch.float32)
+            bias = torch.zeros((N,), device="cuda", dtype=torch.float32)
+            C = torch.empty((M, N), device="cuda", dtype=torch.bfloat16)
+            args = {"A": A, "B": B, "ScaleA": sa, "ScaleB": sb, "Bias": bias, "bias_scale": 0.0, "C": C}
+        else:
+            A = torch.randn(M, K, device="cuda", dtype=torch.bfloat16) * 0.25
+            B = torch.randn(N, K, device="cuda", dtype=torch.bfloat16) * 0.25
+            bias = torch.zeros((N,), device="cuda", dtype=torch.bfloat16)
+            res = torch.zeros((M, N), device="cuda", dtype=torch.bfloat16)
+            C = torch.empty((M, N), device="cuda", dtype=torch.bfloat16)
+            args = {"A": A, "B": B, "Bias": bias, "Res": res, "alpha": 1.0, "beta": 0.0, "bias_scale": 0.0, "act_mode": 0, "C": C}
+        timings = {kid: _time_kern(kern, args, dims) for kid, kern in compiled.items()}
+        samples.append((M, N, K, timings))
+
+    tree = fit_router_tree(samples, max_depth=max_depth)
+
+    # Compute geomean speedup of learned router vs static heuristic vs oracle
+    heur_ratios, learn_ratios = [], []
+    for M, N, K, tm in samples:
+        oracle_ms = min(tm.values())
+        h_reg = classify_shape(M, N, K)
+        h_kid = regime_to_kid.get(h_reg, next(iter(tm)))
+        l_kid = eval_router_tree(tree, M, N, K)
+        heur_ratios.append(tm[h_kid] / oracle_ms)
+        learn_ratios.append(tm[l_kid] / oracle_ms)
+
+    portfolio["learned_router"] = {
+        "max_depth": max_depth,
+        "num_calib_shapes": len(samples),
+        "heuristic_geomean_overhead": round(math.exp(sum(math.log(x) for x in heur_ratios) / len(heur_ratios)), 4),
+        "learned_geomean_overhead": round(math.exp(sum(math.log(x) for x in learn_ratios) / len(learn_ratios)), 4),
+        "tree": tree,
+    }
+    saved = save_portfolio(portfolio, out_path or (Path(portfolio["portfolio_path"]) if "portfolio_path" in portfolio else None))
+    portfolio["portfolio_path"] = str(saved)
+    return portfolio
+
+
 def evolve_gemm_portfolio(
     variant: str = "fp8",
     *,
@@ -52,6 +184,7 @@ def evolve_gemm_portfolio(
     seed: int = 20261222,
     verify_strict: bool = False,
     allow_fast_math: bool = True,
+    fit_router: bool = True,
     out_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Evolve a multi-regime generalized GEMM portfolio across all canonical `(M, N, K)` regimes.
@@ -78,6 +211,7 @@ def evolve_gemm_portfolio(
     t0 = time.perf_counter()
     regime_entries: Dict[str, Dict[str, Any]] = {}
     ctx = PersistentGpuContext(gpu_id)
+    compile_pool = ProcessPoolExecutor(max_workers=4) if budget_per_regime >= 64 else None
     try:
         for idx, reg in enumerate(selected):
             warm = default_gemm_warm_starts(reg.warm_start_tags)
@@ -98,10 +232,11 @@ def evolve_gemm_portfolio(
                 optimize=True,
                 verify_strict=verify_strict,
                 allow_fast_math=allow_fast_math,
-                batch_size=min(32, max(16, budget_per_regime // 2)),
+                batch_size=min(64, max(24, budget_per_regime // 4)),
                 run_random_baseline=False,
                 sampler="pt_emc",
                 persistent_ctx=ctx,
+                compile_pool=compile_pool,
                 warm_start_schedules=warm,
             )
             eb = rep["evolved_best"]
@@ -122,6 +257,8 @@ def evolve_gemm_portfolio(
                 "wall_s": round(float(rep.get("gpu_wall_s", 0.0)), 2),
             }
     finally:
+        if compile_pool is not None:
+            compile_pool.shutdown(wait=True)
         ctx.close()
 
     # Deduplicate unique champion schedules across regimes for minimal compiled footprint
@@ -153,4 +290,6 @@ def evolve_gemm_portfolio(
     }
     saved = save_portfolio(portfolio, out_path)
     portfolio["portfolio_path"] = str(saved)
+    if fit_router and len(unique_map) >= 2:
+        portfolio = fit_gemm_router(portfolio, out_path=saved)
     return portfolio

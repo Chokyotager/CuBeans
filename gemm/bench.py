@@ -9,7 +9,7 @@ from typing import List, Tuple
 import torch
 import torch.nn.functional as F
 
-from gemm.evolver import evolve_gemm_portfolio
+from gemm.evolver import default_portfolio_path, evolve_gemm_portfolio, fit_gemm_router, load_portfolio
 from gemm.router import GeneralizedGEMM
 
 # 14 diverse shapes spanning decode, primes/odds, small matrices, Qwen2.5, Llama-3, and large square
@@ -115,6 +115,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Evolve and benchmark CuBeans GeneralizedGEMM")
     ap.add_argument("--variant", choices=["fp8", "bf16_epilogue"], default="fp8")
     ap.add_argument("--evolve", action="store_true", help="Run multi-regime evolution before benchmarking")
+    ap.add_argument("--fit-router", action="store_true", help="Fit GPU latency-regret decision-tree router on existing portfolio")
     ap.add_argument("--budget", type=int, default=64, help="PT-EMC budget per regime")
     ap.add_argument("--bench", action="store_true", help="Run seen+unseen shape benchmark")
     args = ap.parse_args()
@@ -122,7 +123,17 @@ def main() -> None:
     if args.evolve:
         p = evolve_gemm_portfolio(args.variant, budget_per_regime=args.budget)
         print(f"\nSaved portfolio ({p['unique_kernels']} unique kernels, {p['total_wall_s']}s) -> {p['portfolio_path']}")
-    if args.bench or not args.evolve:
+    elif args.fit_router:
+        from cubeans.runtime.dispatch import get_hardware_summary
+        pp = default_portfolio_path(args.variant, get_hardware_summary().arch)
+        p = fit_gemm_router(load_portfolio(pp), out_path=pp)
+        lr = p.get("learned_router", {})
+        print(
+            f"\nFitted GPU router ({lr.get('num_calib_shapes')} shapes): "
+            f"heuristic_overhead={lr.get('heuristic_geomean_overhead')}x -> "
+            f"learned_overhead={lr.get('learned_geomean_overhead')}x -> {pp}"
+        )
+    if args.bench or (not args.evolve and not args.fit_router):
         benchmark_portfolio(args.variant)
 
 

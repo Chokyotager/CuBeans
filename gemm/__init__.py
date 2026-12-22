@@ -14,9 +14,12 @@ from gemm.regimes import (
     GEMM_REGIMES,
     classify_shape,
     default_gemm_warm_starts,
+    eval_router_tree,
+    fit_router_tree,
 )
 from gemm.evolver import (
     evolve_gemm_portfolio,
+    fit_gemm_router,
     load_portfolio,
     save_portfolio,
 )
@@ -27,7 +30,10 @@ __all__ = [
     "GEMM_REGIMES",
     "classify_shape",
     "default_gemm_warm_starts",
+    "eval_router_tree",
+    "fit_router_tree",
     "evolve_gemm_portfolio",
+    "fit_gemm_router",
     "load_portfolio",
     "save_portfolio",
     "GeneralizedGEMM",
