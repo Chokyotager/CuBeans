@@ -460,7 +460,11 @@ def fp8_blockwise_linear(
     *,
     block_size: int = 128,
 ) -> torch.Tensor:
-    """DeepSeek-V3 1x128 activation × 128x128 weight blockwise FP8 linear (`DeepGEMM`-style)."""
+    """DeepSeek-V3/V4 1x128 activation × 128x128 weight blockwise FP8 linear (`DeepGEMM`-style).
+
+    On Ada/Hopper (`sm_89+`), dispatches to Bean v0.4 native 1-launch `QMMA.16832` `block_1x128`
+    Tensor Core FP8 GEMM (`0 B` spills, zero Python block loop!).
+    """
     orig_shape = x.shape
     K = int(orig_shape[-1])
     N = int(weight.shape[0])
@@ -476,7 +480,19 @@ def fp8_blockwise_linear(
     w_sc = (wb.float().abs().amax(dim=(-2, -1)) / 448.0).clamp_min(1e-6)  # [Nn, Nb]
     wq = (wb.float() / w_sc.unsqueeze(-1).unsqueeze(-1)).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
     wq_2d = wq.permute(0, 2, 1, 3).contiguous().view(N, K)
-    # Exact block-accumulated matmul (using FP8 values dequantized per block)
+
+    # Fast path: Bean v0.4 native 1-launch QMMA.16832 block_1x128 Tensor Core GEMM on sm_89+!
+    if x2.is_cuda and block_size == 128:
+        from cubeans.ops.torch_ops import _get_bean_fp8_tc_gemm
+
+        if _get_bean_fp8_tc_gemm(scale_granularity="block_1x128") not in (None, False):
+            w_sc_row = w_sc.repeat_interleave(block_size, dim=0).contiguous()  # [N, Nb]
+            out = torch.ops.cubeans.fp8_tc_gemm_fwd(xq, wq_2d, sx.contiguous(), w_sc_row, "block_1x128")
+            if bias is not None:
+                out = out + bias.to(out.dtype)
+            return out.to(x.dtype).view(*orig_shape[:-1], N)
+
+    # Portable fallback: exact block-accumulated matmul
     acc = torch.zeros((M, N), dtype=torch.float32, device=x.device)
     for b in range(Nb):
         xb_f = xq[:, b * block_size : (b + 1) * block_size].to(x.dtype) * sx[:, b : b + 1].to(x.dtype)

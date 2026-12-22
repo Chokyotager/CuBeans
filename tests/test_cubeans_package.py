@@ -1788,4 +1788,72 @@ def test_deepseek_v4_and_qwen4_frontier_primitives():
             assert isinstance(fn(None), dict)
 
 
+def test_cuda_graph_mode_capture_multishape_and_parity():
+    """Verify `cubeans.compile(model, mode='cuda-graph')` & `CUDAGraphModule` exact parity + multi-shape replay."""
+    from cubeans.nn import RMSNorm, SwiGLUMLP
+
+    class _MiniLlama(nn.Module):
+        def __init__(self, d=256, inter=512):
+            super().__init__()
+            self.norm = RMSNorm(d, dtype=torch.bfloat16)
+            self.q = nn.Linear(d, d, bias=False, dtype=torch.bfloat16)
+            self.k = nn.Linear(d, d // 2, bias=False, dtype=torch.bfloat16)
+            self.v = nn.Linear(d, d // 2, bias=False, dtype=torch.bfloat16)
+            self.o = nn.Linear(d, d, bias=False, dtype=torch.bfloat16)
+            self.mlp = SwiGLUMLP(d, inter, dtype=torch.bfloat16)
+
+        def forward(self, x):
+            B, T, D = x.shape
+            h = self.norm(x)
+            q = self.q(h).view(B, T, 4, 64).transpose(1, 2)
+            k = self.k(h).view(B, T, 2, 64).transpose(1, 2)
+            v = self.v(h).view(B, T, 2, 64).transpose(1, 2)
+            a = cubeans.ops.flash_attention(q, k, v, causal=True).transpose(1, 2).contiguous().view(B, T, D)
+            x = x + self.o(a)
+            return x + self.mlp(x)
+
+    torch.manual_seed(123)
+    m = _MiniLlama().cuda().eval()
+    x1 = torch.randn(1, 1, 256, device="cuda", dtype=torch.bfloat16) * 0.2
+    x2 = torch.randn(1, 64, 256, device="cuda", dtype=torch.bfloat16) * 0.2
+    x1_b = torch.randn(1, 1, 256, device="cuda", dtype=torch.bfloat16) * 0.2
+
+    with torch.no_grad():
+        ref1 = m(x1).clone()
+        ref2 = m(x2).clone()
+        ref1_b = m(x1_b).clone()
+
+    cg = cubeans.compile(m, mode="cuda-graph", inductor=False, example_inputs=x1)
+    assert isinstance(cg, cubeans.CUDAGraphModule)
+    assert cg.num_captured_graphs == 1
+
+    with torch.no_grad():
+        out1 = cg(x1).clone()
+        out2 = cg(x2).clone()
+        out1_b = cg(x1_b).clone()
+
+    assert cg.num_captured_graphs == 2
+    assert (out1.float() - ref1.float()).abs().max().item() < 1e-3
+    assert (out2.float() - ref2.float()).abs().max().item() < 1e-3
+    assert (out1_b.float() - ref1_b.float()).abs().max().item() < 1e-3
+
+    # Also verify full-step CUDA Graph capture (Fwd+Loss+Bwd+MK3 in ONE replay) on ThreeMegaLlamaTrainer
+    from cubeans.mega import ThreeMegaLlamaTrainer
+
+    tr = ThreeMegaLlamaTrainer(
+        batch_size=2, seq_len=64, num_layers=2, num_heads=4, head_dim=64,
+        intermediate_size=512, vocab_size=256, dtype="bf16", lr=2e-3, max_grad_norm=1.0,
+        gemm_backend="cublas", use_cuda_graph=True, use_compile=False, seed=11,
+    )
+    assert tr._step_graph is not None and tr._hybrid_graph is not None
+    h = torch.randn(128, 256, device="cuda", dtype=torch.bfloat16) * 0.25
+    t = torch.randint(0, 256, (128,), device="cuda", dtype=torch.int32)
+    l1 = tr.step(h, t)
+    tr.step(h, t, return_loss=False)
+    l3 = tr.step(h, t)
+    assert math.isfinite(l1) and math.isfinite(l3) and l3 < l1
+
+
+
+
 

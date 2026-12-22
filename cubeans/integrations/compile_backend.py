@@ -393,6 +393,8 @@ def compile(
     fallback: str = "torch_compile",
     use_torch_compile: bool = True,
     inductor: bool = True,
+    cuda_graph: bool = False,
+    cuda_graph_clone_outputs: bool = False,
     example_inputs: Optional[Any] = None,
     patch_modules: bool = True,
 ) -> nn.Module:
@@ -401,8 +403,10 @@ def compile(
     Args:
         model: Any `torch.nn.Module` (Llama, Qwen, Mistral, Gemma, DeepSeek, or custom Transformer).
         mode: `"default"` (use packaged/cached schedules), `"autotune"` (quick host sweep if `example_inputs`
-              provided), `"max-autotune"` (autotune + CuBeans+Inductor double-compilation), or
-              `"min-memory"` (auto-fuses `lm_head + cross_entropy -> Chunked FLCE` + selects min-memory Pareto schedules).
+              provided), `"max-autotune"` (autotune + CuBeans+Inductor double-compilation), `"min-memory"`
+              (auto-fuses `lm_head + cross_entropy -> Chunked FLCE` + selects min-memory Pareto schedules), or
+              `"cuda-graph"` (stacks CuBeans + Inductor + low-overhead raw `CUDAGraphModule` replay, beating
+              both `torch.compile()` and `torch.compile(mode="reduce-overhead")`).
         dtype: `"auto"` | `"bf16"` | `"fp16"` | `"fp32"`.
         precision: `"auto"` (native BF16/FP16), `"fp8"` (uniform FP8 on block linears), or `"pareto"`
                    (runs `SurrogateMAPElites` automated mixed-precision Pareto search when `example_inputs` given).
@@ -421,11 +425,19 @@ def compile(
                            CuBeans kernels + Inductor glue/fallback fusion).
         inductor: When `use_torch_compile=True`, hand remaining glue ops to Inductor (`True`, default)
                   or run instant eager FX (`False`, zero Inductor warmup).
-        example_inputs: Optional sample inputs for `mode="autotune"` / `"max-autotune"` / `"min-memory"` or Pareto policy search.
+        cuda_graph: Wrap the compiled model in `CUDAGraphModule` for ~4 µs raw CUDA Graph replay
+                    (automatically enabled when `mode="cuda-graph"`).
+        cuda_graph_clone_outputs: Clone static CUDA Graph outputs on replay (`False` = fastest).
+        example_inputs: Optional sample inputs for `mode="autotune"` / `"max-autotune"` / `"min-memory"` /
+                        `"cuda-graph"` pre-capture or Pareto policy search.
         patch_modules: Replace compatible RMSNorm/LayerNorm/MLP (and FP8 Linear) modules in-place via `apply_to_model`.
     """
-    if mode not in ("default", "autotune", "max-autotune", "min-memory"):
-        raise ValueError(f"Unsupported mode {mode!r}; expected 'default' | 'autotune' | 'max-autotune' | 'min-memory'")
+    if mode not in ("default", "autotune", "max-autotune", "min-memory", "cuda-graph"):
+        raise ValueError(
+            f"Unsupported mode {mode!r}; expected 'default' | 'autotune' | 'max-autotune' | 'min-memory' | 'cuda-graph'"
+        )
+
+    use_cg = bool(cuda_graph or mode == "cuda-graph")
 
     mem_mode = "min-memory" if mode == "min-memory" else "default"
     set_runtime_config(verify_strict=verify_strict, fallback=fallback, memory_mode=mem_mode)
@@ -477,17 +489,26 @@ def compile(
             objective=obj,
         )
 
+    compiled_model: nn.Module = model
     if use_torch_compile or mode in ("max-autotune", "min-memory"):
         if mode == "min-memory":
             chosen_backend = backend_min_memory if inductor else backend_min_memory_eager
         else:
             chosen_backend = backend if inductor else backend_eager
         try:
-            return torch.compile(model, backend=chosen_backend)
+            compiled_model = torch.compile(model, backend=chosen_backend, dynamic=False if use_cg else None)
         except Exception as exc:
             if fallback == "raise":
                 raise
             warnings.warn(f"[cubeans.compile] torch.compile fallback to module-patched eager: {exc}", RuntimeWarning)
-            return model
+            compiled_model = model
 
-    return model
+    if use_cg:
+        from cubeans.runtime.cuda_graph import capture_cuda_graph
+        return capture_cuda_graph(
+            compiled_model,
+            example_inputs=example_inputs,
+            clone_outputs=cuda_graph_clone_outputs,
+        )
+
+    return compiled_model

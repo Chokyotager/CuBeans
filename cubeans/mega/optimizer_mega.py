@@ -31,15 +31,26 @@ from cubeans.runtime.jit import ensure_bean_on_path, get_bean_version
 
 
 def _grad_l2_accum_bean(dtype: str) -> str:
-    g_load = "f32(G[i])" if dtype != "f32" else "G[i]"
+    """Multi-CTA chunked 1D associative L2 norm^2 reduction (Bean v0.4 Surgical Add. 2).
+
+    Each CTA reduces `CHUNK` elements in registers + warp-shuffle + SMEM tree -> 1 `atomicAdd` into `S[0]`.
+    Large tensors spread across `NB = cdiv(N, CHUNK)` CTAs while small tensors execute concurrently
+    across `p_idx` (`parallel_entries=True`), enabling 1-launch 200M+ param `MegaClipAdamW`!
+    """
+    g_load = "f32(G[clamp_idx(idx, N)])" if dtype != "f32" else "G[clamp_idx(idx, N)]"
     return f"""
-bean pt_grad_l2_accum_{dtype}(G: {dtype}[N]) -> (S: f32[ONE]) {{
-  par r in 0..ONE {{
-    let s = tile_fold i in 0..N using Sum {{
-      let g = {g_load}
+bean pt_grad_l2_chunked_{dtype}(
+    G: {dtype}[N],
+    Cfg: f32[NB, CHUNK]
+) -> (S: f32[ONE]) {{
+  par blk in 0..NB {{
+    let z = Cfg[clamp_idx(0, NB), clamp_idx(0, CHUNK)] * 0.0
+    let s = tile_fold j in 0..CHUNK using Sum {{
+      let idx = blk * CHUNK + j
+      let g = mask(idx < N, {g_load}, 0.0)
       g * g
     }}
-    scatter_add S[r] += s
+    scatter_add S[clamp_idx(0, ONE)] += s + z
   }}
 }}
 """
@@ -97,8 +108,10 @@ def build_optimizer_megagraph(
     dtype: str = "bf16",
     name: Optional[str] = None,
     vec_width: int = 4,
+    chunk_elems: int = 4096,
+    parallel_entries: bool = True,
 ) -> Any:
-    """Build Megakernel 3 (`MegaGraph` + P2-12 `MegaParamTableLoop`): Global L2 Clip + AdamW."""
+    """Build Megakernel 3 (`MegaGraph` + Bean v0.4 parallel `MegaParamTableLoop`): Global L2 Clip + AdamW."""
     ensure_bean_on_path()
     from bean_mega_ir import (
         BufferBinding,
@@ -118,17 +131,18 @@ def build_optimizer_megagraph(
         MegaBuffer("H_in", "f32", (8,), kind="input"),
         MegaBuffer("H_eff", "f32", (8,), kind="scratch"),
         MegaBuffer("S", "f32", (1,), kind="scratch"),
+        MegaBuffer("Cfg", "f32", (1,), kind="input"),
         MegaBuffer("param_lengths", "i32", ("NUM_PARAMS",), kind="input"),
     ]
     nodes = [
         MegaNode(
             node_id="n_norm",
-            op_name=f"pt_grad_l2_accum_{dtype}",
+            op_name=f"pt_grad_l2_chunked_{dtype}",
             bean_source=_grad_l2_accum_bean(dtype),
             grid_dims=("auto", "auto", "auto"),
-            input_bindings={"G": BufferBinding("G", version=0)},
+            input_bindings={"G": BufferBinding("G", version=0), "Cfg": BufferBinding("Cfg", version=0)},
             output_bindings={"S": BufferBinding("S", version=1, is_atomic=True)},
-            dim_bindings={"N": "N", "ONE": 1},
+            dim_bindings={"N": "N", "NB": f"cdiv(N, {int(chunk_elems)})", "CHUNK": int(chunk_elems), "ONE": 1},
             stage=0,
         ),
         MegaNode(
@@ -178,6 +192,7 @@ def build_optimizer_megagraph(
             param_var="p_idx",
             table_buffers=("G",),
             require_disjoint_entries=True,
+            parallel_entries=bool(parallel_entries),
         ),
         MegaParamTableLoop(
             loop_id="pt_adamw",
@@ -188,6 +203,7 @@ def build_optimizer_megagraph(
             param_var="p_idx",
             table_buffers=("P", "G", "M", "V"),
             require_disjoint_entries=True,
+            parallel_entries=bool(parallel_entries),
         ),
     ]
     graph = MegaGraph(
@@ -197,7 +213,7 @@ def build_optimizer_megagraph(
         edges=edges,
         dim_args=("NUM_PARAMS",),
         param_table_loops=pt_loops,
-        metadata={"architecture": "mega_pt_clip_adamw_v04_alpha2", "dtype": dtype},
+        metadata={"architecture": "mega_pt_clip_adamw_v04_parallel", "dtype": dtype},
     )
     graph.validate()
     return graph
@@ -261,6 +277,7 @@ def build_optimizer_adamw_only_megagraph(
             param_var="p_idx",
             table_buffers=("P", "G", "M", "V"),
             require_disjoint_entries=True,
+            parallel_entries=True,
         ),
     ]
     graph = MegaGraph(
@@ -270,7 +287,7 @@ def build_optimizer_adamw_only_megagraph(
         edges=[],
         dim_args=("NUM_PARAMS",),
         param_table_loops=pt_loops,
-        metadata={"architecture": "mega_pt_adamw_only_v04_alpha2", "dtype": dtype},
+        metadata={"architecture": "mega_pt_adamw_only_v04_parallel", "dtype": dtype},
     )
     graph.validate()
     return graph
@@ -410,16 +427,15 @@ class MegaClipAdamW(Optimizer):
             n_params = len(ps)
             p_ptrs = torch.tensor([p.data_ptr() for p in ps], device=dev, dtype=torch.int64)
             g_ptrs = torch.tensor([p.grad.data_ptr() for p in ps], device=dev, dtype=torch.int64)
+            g_ptrs_pin = torch.tensor([p.grad.data_ptr() for p in ps], dtype=torch.int64, pin_memory=True)
             m_ptrs = torch.tensor([t.data_ptr() for t in m_list], device=dev, dtype=torch.int64)
             v_ptrs = torch.tensor([t.data_ptr() for t in v_list], device=dev, dtype=torch.int64)
             g_ptrs_cache = [p.grad.data_ptr() for p in ps]
             lens_dev = torch.tensor(lens, device=dev, dtype=torch.int32)
 
-            tot_elems = sum(lens)
-            # For <= 2M params: fuse norm + clip + AdamW in ONE single persistent P2-12 launch.
-            # For > 2M params: parallel multi-SM norm (`_foreach_norm`) + 624 GB/s P2-12 `pt_adamw` launch
-            # avoids 1-CTA-per-tensor norm serialization on huge vocab/MLP weight matrices!
-            use_fused_norm = (group["max_grad_norm"] > 0.0) and (tot_elems <= 2_000_000)
+            # Bean v0.4 Surgical Add. 2: parallel_entries=True + multi-CTA chunked L2 norm^2
+            # handles arbitrary model sizes (1K -> 500M+ params) in ONE single persistent CUDA launch!
+            use_fused_norm = group["max_grad_norm"] > 0.0
 
             _lib, launch, em, num_ctas = compile_optimizer_megakernel(
                 dtype=bdt,
@@ -430,9 +446,10 @@ class MegaClipAdamW(Optimizer):
             counters = torch.zeros(max(256, em.num_counters + 32), device=dev, dtype=torch.int32)
             cursors = torch.zeros(max(2048, getattr(em, "required_work_cursors", 0) + 256), device=dev, dtype=torch.int32)
             h_in = torch.zeros(8, device=dev, dtype=torch.float32)
-            h_in_pin = torch.zeros(8, dtype=torch.float32, pin_memory=True)
+            h_in_pin_ring = torch.zeros(16, 8, dtype=torch.float32, pin_memory=True)
             h_eff = torch.zeros(8, device=dev, dtype=torch.float32)
             s_buf = torch.zeros(1, device=dev, dtype=torch.float32)
+            cfg_buf = torch.zeros(1, device=dev, dtype=torch.float32)
 
             self._group_state.append({
                 "fallback": False,
@@ -444,6 +461,7 @@ class MegaClipAdamW(Optimizer):
                 "n_params": n_params,
                 "p_ptrs": p_ptrs,
                 "g_ptrs": g_ptrs,
+                "g_ptrs_pin": g_ptrs_pin,
                 "g_ptrs_cache": g_ptrs_cache,
                 "m_ptrs": m_ptrs,
                 "v_ptrs": v_ptrs,
@@ -451,9 +469,10 @@ class MegaClipAdamW(Optimizer):
                 "counters": counters,
                 "cursors": cursors,
                 "h_in": h_in,
-                "h_in_pin": h_in_pin,
+                "h_in_pin_ring": h_in_pin_ring,
                 "h_eff": h_eff,
                 "s_buf": s_buf,
+                "cfg_buf": cfg_buf,
                 "launch": launch,
                 "em": em,
                 "num_ctas": num_ctas,
@@ -470,6 +489,78 @@ class MegaClipAdamW(Optimizer):
                     p.grad = None
                 elif p.grad is not None:
                     p.grad.zero_()
+
+    @torch.no_grad()
+    def reset_state(self) -> None:
+        """Reset step counters and FP32 master moments `(M, V)` to zero (e.g. after CUDA Graph capture warmup)."""
+        for gs in self._group_state:
+            if gs.get("fallback", True):
+                continue
+            gs["step"] = 0
+            for t in gs["m_list"]:
+                t.zero_()
+            for t in gs["v_list"]:
+                t.zero_()
+            gs["s_buf"].zero_()
+
+    @torch.no_grad()
+    def prepare_step_hparams(self) -> None:
+        """Update static device `h_in` buffer with exact step `t` bias-correction & LR before a CUDA Graph replay."""
+        for group, gs in zip(self.param_groups, self._group_state):
+            if gs.get("fallback", True):
+                continue
+            gs["step"] += 1
+            st_step = gs["step"]
+            lr = float(group["lr"])
+            b1, b2 = group["betas"]
+            eps = float(group["eps"])
+            wd = float(group["weight_decay"])
+            max_norm = float(group["max_grad_norm"])
+            ibc1 = 1.0 / (1.0 - (b1 ** st_step))
+            ibc2 = 1.0 / (1.0 - (b2 ** st_step))
+            hp_pin = gs["h_in_pin_ring"][(st_step - 1) & 15]
+            hp_pin[0] = lr; hp_pin[1] = b1; hp_pin[2] = b2; hp_pin[3] = eps
+            hp_pin[4] = wd; hp_pin[5] = ibc1; hp_pin[6] = ibc2
+            hp_pin[7] = max_norm if gs["use_fused_norm"] else 1.0
+            gs["h_in"].copy_(hp_pin, non_blocking=True)
+
+    @torch.no_grad()
+    def launch_step_only(self) -> None:
+        """Graph-capturable GPU-only launch of the persistent `MK3` kernel (assumes static `p.grad` & updated `h_in`)."""
+        stream = torch.cuda.current_stream().cuda_stream
+        for gs in self._group_state:
+            if gs.get("fallback", True):
+                raise RuntimeError("MegaClipAdamW.launch_step_only requires CUDA param-table path (not fallback)")
+            if gs["use_fused_norm"]:
+                gs["s_buf"].zero_()
+            em = gs["em"]
+            bptrs = {
+                "P": gs["p_ptrs"].data_ptr(),
+                "G": gs["g_ptrs"].data_ptr(),
+                "M": gs["m_ptrs"].data_ptr(),
+                "V": gs["v_ptrs"].data_ptr(),
+                "H_in": gs["h_in"].data_ptr(),
+                "H_eff": gs["h_eff"].data_ptr(),
+                "S": gs["s_buf"].data_ptr(),
+                "Cfg": gs["cfg_buf"].data_ptr(),
+                "param_lengths": gs["lens_dev"].data_ptr(),
+            }
+            dims_map = {"NUM_PARAMS": gs["n_params"]}
+            args = (
+                [bptrs[b] for b in em.abi_buffer_order]
+                + [dims_map[d] for d in em.abi_dim_order]
+                + [
+                    gs["counters"].data_ptr(),
+                    gs["cursors"].data_ptr(),
+                    0,
+                    0,
+                    gs["num_ctas"],
+                    stream,
+                ]
+            )
+            rc = gs["launch"](*args)
+            if rc != 0:
+                raise RuntimeError(f"MegaClipAdamW persistent kernel launch failed with code {rc}")
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -515,7 +606,10 @@ class MegaClipAdamW(Optimizer):
                     changed = True
             if changed:
                 gs["g_ptrs_cache"] = cur_gptrs
-                gs["g_ptrs"].copy_(torch.tensor(cur_gptrs, dtype=torch.int64), non_blocking=True)
+                gpin = gs["g_ptrs_pin"]
+                for idx, ptr in enumerate(cur_gptrs):
+                    gpin[idx] = ptr
+                gs["g_ptrs"].copy_(gpin, non_blocking=True)
 
             gs["step"] += 1
             st_step = gs["step"]
@@ -527,7 +621,7 @@ class MegaClipAdamW(Optimizer):
             ibc1 = 1.0 / (1.0 - (b1 ** st_step))
             ibc2 = 1.0 / (1.0 - (b2 ** st_step))
 
-            hp_pin = gs["h_in_pin"]
+            hp_pin = gs["h_in_pin_ring"][(st_step - 1) & 15]
             hp_pin[0] = lr; hp_pin[1] = b1; hp_pin[2] = b2; hp_pin[3] = eps
             hp_pin[4] = wd; hp_pin[5] = ibc1; hp_pin[6] = ibc2
             if gs["use_fused_norm"]:
@@ -560,6 +654,7 @@ class MegaClipAdamW(Optimizer):
                 "H_in": gs["h_in"].data_ptr(),
                 "H_eff": gs["h_eff"].data_ptr(),
                 "S": gs["s_buf"].data_ptr(),
+                "Cfg": gs["cfg_buf"].data_ptr(),
                 "param_lengths": gs["lens_dev"].data_ptr(),
             }
             dims_map = {"NUM_PARAMS": gs["n_params"]}

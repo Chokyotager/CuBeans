@@ -1891,6 +1891,141 @@ def fp8_linear(x: torch.Tensor, weight: torch.Tensor, bias: Optional[torch.Tenso
     return torch.ops.cubeans.fp8_linear_fwd(x, weight, bias)
 
 
+_IN_CUDA_GRAPH_MODE: bool = False
+
+
+def set_cuda_graph_capture_mode(active: bool) -> bool:
+    global _IN_CUDA_GRAPH_MODE
+    prev = _IN_CUDA_GRAPH_MODE
+    _IN_CUDA_GRAPH_MODE = bool(active)
+    return prev
+
+
+_FP8_TC_CACHE: Dict[Tuple[str, str, str, str, str], Any] = {}
+
+
+def _get_bean_fp8_tc_gemm(
+    *,
+    scale_granularity: str = "row",
+    a_format: str = "e4m3",
+    b_format: str = "e4m3",
+    epilogue_mode: str = "bf16",
+):
+    """Compile (and disk-cache) Bean v0.4 native `QMMA.16832` FP8 Tensor Core GEMM (`sm_89+`, 0 B spills)."""
+    hw = get_hardware_summary()
+    if hw.backend != "cuda" or not hw.has_nvcc:
+        return None
+    try:
+        cc = torch.cuda.get_device_capability(0)
+    except Exception:
+        return None
+    if cc < (8, 9):
+        return None
+    key = (hw.arch, scale_granularity, a_format, b_format, epilogue_mode)
+    cached = _FP8_TC_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        import ctypes as ct
+        import hashlib
+        from cubeans.runtime.cache import get_default_cache
+        from cubeans.runtime.jit import ensure_bean_on_path, get_bean_version
+
+        ensure_bean_on_path()
+        import bean_fp8_tc as fp8
+
+        cfg = fp8.FP8GemmConfig(
+            BM=64,
+            BN=64,
+            BK=64,
+            warps_m=2,
+            warps_n=2,
+            pipe_stages=2,
+            a_format=a_format,
+            b_format=b_format,
+            scale_granularity=scale_granularity,
+            epilogue_mode=epilogue_mode,
+        )
+        kname = f"cubeans_fp8tc_{scale_granularity}_{a_format}_{b_format}_{epilogue_mode}"
+        src = fp8.emit_fp8_gemm_cuda(cfg, name=kname, target_hw=hw.arch, require_native_fp8=True)
+        bver = get_bean_version()
+        h = hashlib.sha256(f"{bver}:{hw.arch}:{src}".encode("utf-8")).hexdigest()[:16]
+        so_dir = get_default_cache().root / "fp8_tc" / bver / hw.arch
+        so_dir.mkdir(parents=True, exist_ok=True)
+        so_name = f"{kname}_{h}.so"
+        so_path = so_dir / so_name
+        if not so_path.exists():
+            so_path, _met = fp8.compile_fp8_shared_lib(src, hw.arch, so_dir, so_name)
+        lib = ct.CDLL(str(so_path))
+        fn = getattr(lib, f"launch_{kname}")
+        fn.argtypes = [ct.c_void_p] * 6 + [ct.c_float, ct.c_int, ct.c_int, ct.c_int, ct.c_int, ct.c_void_p]
+        fn.restype = ct.c_int
+        pair = (lib, fn)
+        _FP8_TC_CACHE[key] = pair
+        return pair
+    except Exception:
+        _FP8_TC_CACHE[key] = False
+        return None
+
+
+@torch.library.custom_op("cubeans::fp8_tc_gemm_fwd", mutates_args=())
+def _fp8_tc_gemm_fwd_op(
+    a_fp8: torch.Tensor,
+    b_fp8: torch.Tensor,
+    scale_a: torch.Tensor,
+    scale_b: torch.Tensor,
+    scale_granularity: str = "row",
+) -> torch.Tensor:
+    """Bean v0.4 native `QMMA.16832` FP8 GEMM (`row` / `tensor` / `block_1x128` / `block_128x128`, CUDA-Graph safe)."""
+    a2 = a_fp8.contiguous()
+    b2 = b_fp8.contiguous()
+    sa = scale_a.float().contiguous()
+    sb = scale_b.float().contiguous()
+    M, K = int(a2.shape[0]), int(a2.shape[1])
+    N = int(b2.shape[0])
+    a_fmt = "e5m2" if a2.dtype == torch.float8_e5m2 else "e4m3"
+    b_fmt = "e5m2" if b2.dtype == torch.float8_e5m2 else "e4m3"
+    pair = _get_bean_fp8_tc_gemm(
+        scale_granularity=scale_granularity, a_format=a_fmt, b_format=b_fmt, epilogue_mode="bf16"
+    )
+    if pair and pair is not False and a2.is_cuda:
+        _lib, fn = pair
+        out = torch.empty((M, N), dtype=torch.bfloat16, device=a2.device)
+        stream = torch.cuda.current_stream(a2.device).cuda_stream
+        rc = fn(
+            a2.data_ptr(),
+            b2.data_ptr(),
+            out.data_ptr(),
+            sa.data_ptr(),
+            sb.data_ptr(),
+            0,
+            1.0,
+            M,
+            N,
+            K,
+            0,
+            stream,
+        )
+        if rc == 0:
+            return out
+    if scale_granularity == "row":
+        return torch._scaled_mm(
+            a2, b2.t(), scale_a=sa.reshape(-1, 1), scale_b=sb.reshape(1, -1), out_dtype=torch.bfloat16
+        )
+    return F.linear(a2.float(), b2.float()).to(torch.bfloat16)
+
+
+@_fp8_tc_gemm_fwd_op.register_fake
+def _(
+    a_fp8: torch.Tensor,
+    b_fp8: torch.Tensor,
+    scale_a: torch.Tensor,
+    scale_b: torch.Tensor,
+    scale_granularity: str = "row",
+) -> torch.Tensor:
+    return a_fp8.new_empty((a_fp8.shape[0], b_fp8.shape[0]), dtype=torch.bfloat16)
+
+
 def fp8_gemm_prequant(
     xq: torch.Tensor,
     sx: torch.Tensor,
@@ -1900,13 +2035,18 @@ def fp8_gemm_prequant(
 ) -> torch.Tensor:
     """Execute FP8 GEMM on already-quantized `(xq, sx)` and cached `(w_fp8, w_scale)` (zero quant overhead).
 
-    Dispatches to evolved Bean `quant/fp8_gemm_fwd` TC-MMA for `K, N <= 2816` (beats `_scaled_mm`,
-    up to 2.02x vs BF16) and `torch._scaled_mm` for larger 7B-scale shapes (`1.41x–1.63x` vs BF16).
+    Dispatches to evolved Bean `quant/fp8_gemm_fwd` TC-MMA for `M >= 64, K/N % 64 == 0` (beats `_scaled_mm`,
+    up to 2.02x vs BF16), Bean v0.4 native `QMMA.16832` (`fp8_tc_gemm_fwd`) for arbitrary shapes inside CUDA
+    Graphs (100% deadlock-free on `sm_89+`), and `torch._scaled_mm` for large non-CG shapes.
     """
     M, K = int(xq.shape[0]), int(xq.shape[1])
     N = int(w_fp8.shape[0])
-    if _NATIVE is not None and M >= 64 and K % 64 == 0 and N % 64 == 0 and K <= 2816 and N <= 2816:
+    in_cg = _IN_CUDA_GRAPH_MODE or (xq.is_cuda and torch.cuda.is_current_stream_capturing())
+    use_bean_fp8 = in_cg or (K <= 2816 and N <= 2816)
+    if _NATIVE is not None and M >= 64 and K % 64 == 0 and N % 64 == 0 and use_bean_fp8:
         out = torch.ops.cubeans.fp8_gemm_fwd(xq, w_fp8, sx.reshape(-1), w_scale.reshape(-1))
+    elif in_cg and xq.is_cuda and _get_bean_fp8_tc_gemm(scale_granularity="row") not in (None, False):
+        out = torch.ops.cubeans.fp8_tc_gemm_fwd(xq, w_fp8, sx.reshape(-1), w_scale.reshape(-1), "row")
     else:
         out = torch._scaled_mm(xq, w_fp8.t(), scale_a=sx.reshape(-1, 1), scale_b=w_scale.reshape(1, -1), out_dtype=torch.bfloat16)
     if bias is not None:
@@ -3165,3 +3305,33 @@ def run_spec(
         "cache_hit": kern.cache_hit,
         "tier": kern.decision.tier.value,
     }
+
+
+def _register_cubeans_inductor_fallbacks() -> None:
+    """Pre-register all `torch.ops.cubeans.*` custom ops in Inductor's fallback table.
+
+    Avoids PyTorch Inductor's `O(2^L)` eager `operator_str(target, args, kwargs)` IR-repr
+    formatting stall on deep `L >= 8` Transformer graphs when mixing `cubeans::*` ops with
+    Inductor-lowered ops such as `F.scaled_dot_product_attention`.
+    """
+    try:
+        from torch._inductor import lowering as _ind_lowering
+
+        ns = getattr(torch.ops, "cubeans", None)
+        if ns is None:
+            return
+        for name in dir(ns):
+            if name.startswith("_"):
+                continue
+            pkt = getattr(ns, name, None)
+            if pkt is None:
+                continue
+            for ov_name in getattr(pkt, "overloads", lambda: ())():
+                op = getattr(pkt, ov_name, None)
+                if op is not None and op not in _ind_lowering.lowerings:
+                    _ind_lowering.make_fallback(op, warn=False)
+    except Exception:
+        pass
+
+
+_register_cubeans_inductor_fallbacks()

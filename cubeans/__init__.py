@@ -22,7 +22,12 @@ __version__ = "0.1.0a1"
 
 from cubeans import library, runtime
 from cubeans.library import KernelSpecInfo, list_kernels, resolve_spec
-from cubeans.runtime import get_default_cache, get_hardware_summary as hardware_info
+from cubeans.runtime import (
+    CUDAGraphModule,
+    capture_cuda_graph,
+    get_default_cache,
+    get_hardware_summary as hardware_info,
+)
 
 try:
     from cubeans import bench, evolve as _evolve_mod, integrations, mega, nn, ops, optim
@@ -79,6 +84,7 @@ def clear_cache(*, clear_tuned: bool = False) -> None:
 __all__ = [
     "AutotuneResult",
     "BenchmarkReport",
+    "CUDAGraphModule",
     "EvolutionResult",
     "KernelSpecInfo",
     "MegaEvolutionResult",

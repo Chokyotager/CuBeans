@@ -194,6 +194,7 @@ class AdaptiveLinear(nn.Module):
         self._mxfp4_cache = None
         self._lowrank_cache.clear()
 
+    @torch.compiler.disable
     def _get_fp8_weight(self) -> Tuple[torch.Tensor, torch.Tensor]:
         ver = int(self.weight._version)
         if self._fp8_cache is not None and self._fp8_cache[0] == ver:
@@ -203,6 +204,7 @@ class AdaptiveLinear(nn.Module):
         self._fp8_cache = (ver, wq, sw)
         return wq, sw
 
+    @torch.compiler.disable
     def _get_mxfp4_weight(self) -> Optional[Tuple[torch.Tensor, torch.Tensor]]:
         if not supports_mxfp4(self.in_features, self.out_features, self.weight.dtype, self.weight.device):
             return None
@@ -214,6 +216,7 @@ class AdaptiveLinear(nn.Module):
         self._mxfp4_cache = (ver, w_pk, w_sc)
         return w_pk, w_sc
 
+    @torch.compiler.disable
     def _get_lowrank_factors(self, flop_frac: float, use_fp8: bool) -> Optional[Tuple[Any, ...]]:
         r = _lowrank_rank(self.in_features, self.out_features, flop_frac)
         if r <= 0:
@@ -243,6 +246,7 @@ class AdaptiveLinear(nn.Module):
         self._lowrank_cache[key] = factors
         return factors
 
+    @torch.compiler.disable
     def _get_sparse24_weight(self) -> Optional[torch.Tensor]:
         if not supports_sparse_24(self.in_features, self.out_features, self.weight.dtype, self.weight.device):
             return None
@@ -602,6 +606,7 @@ class AdaptiveMLP(nn.Module):
     def invalidate_cache(self) -> None:
         self._slice_cache.clear()
 
+    @torch.compiler.disable
     def _get_sliced_weights(self, keep_frac: float, use_fp8: bool) -> Tuple[Any, ...]:
         vg = int(self.gate_proj.weight._version)
         vu = int(self.up_proj.weight._version)

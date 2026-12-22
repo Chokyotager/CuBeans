@@ -437,8 +437,8 @@ static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_cuda(
 
 static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_meta(
     const at::Tensor& x, const at::Tensor& /*weight*/, double /*eps*/, double /*weight_offset*/) {
-  int64_t R = x.numel() / x.size(-1);
-  return {at::empty_like(x, at::MemoryFormat::Contiguous), x.new_empty({R})};
+  c10::SymInt R = x.sym_numel() / x.sym_size(-1);
+  return {at::empty_like(x, at::MemoryFormat::Contiguous), x.new_empty_symint({R})};
 }
 
 static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_cpu(
@@ -655,11 +655,11 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_cuda(
 
 static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_meta(
     const at::Tensor& x, const at::Tensor&, const at::Tensor&, double, double) {
-  int64_t R = x.numel() / x.size(-1);
+  c10::SymInt R = x.sym_numel() / x.sym_size(-1);
   return {
       at::empty_like(x, at::MemoryFormat::Contiguous),
       at::empty_like(x, at::MemoryFormat::Contiguous),
-      x.new_empty({R}),
+      x.new_empty_symint({R}),
   };
 }
 
@@ -1104,8 +1104,8 @@ static std::tuple<at::Tensor, at::Tensor> ce_fwd_cuda(
 
 static std::tuple<at::Tensor, at::Tensor> ce_fwd_meta(
     const at::Tensor& logits, const at::Tensor&, double, double, double, bool) {
-  int64_t R = logits.numel() / logits.size(-1);
-  return {logits.new_empty({R}), logits.new_empty({R})};
+  c10::SymInt R = logits.sym_numel() / logits.sym_size(-1);
+  return {logits.new_empty_symint({R}), logits.new_empty_symint({R})};
 }
 
 static std::tuple<at::Tensor, at::Tensor> ce_fwd_cpu(
@@ -1243,7 +1243,7 @@ static std::tuple<at::Tensor, at::Tensor> flash_attn_fwd_meta(
     const at::Tensor& q, const at::Tensor&, const at::Tensor&, bool, double) {
   return {
       at::empty_like(q, at::MemoryFormat::Contiguous),
-      q.new_empty({q.size(0), q.size(1), q.size(2)}, q.options().dtype(at::kFloat)),
+      q.new_empty_symint({q.sym_size(0), q.sym_size(1), q.sym_size(2)}, q.options().dtype(at::kFloat)),
   };
 }
 
@@ -1333,11 +1333,11 @@ static std::tuple<at::Tensor, at::Tensor> fp8_quant_rowwise_cuda(const at::Tenso
 }
 
 static std::tuple<at::Tensor, at::Tensor> fp8_quant_rowwise_meta(const at::Tensor& x, double) {
-  int64_t D = x.size(-1);
-  int64_t R = x.numel() / D;
+  c10::SymInt D = x.sym_size(-1);
+  c10::SymInt R = x.sym_numel() / D;
   return {
-      x.new_empty({R, D}, x.options().dtype(at::kFloat8_e4m3fn)),
-      x.new_empty({R, 1}, x.options().dtype(at::kFloat)),
+      x.new_empty_symint({R, D}, x.options().dtype(at::kFloat8_e4m3fn)),
+      x.new_empty_symint({R, c10::SymInt(1)}, x.options().dtype(at::kFloat)),
   };
 }
 
@@ -1380,12 +1380,12 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fp8_quant_fwd_
 
 static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fp8_quant_fwd_meta(
     const at::Tensor& x, const at::Tensor&, const at::Tensor&, double, double, double, double) {
-  int64_t D = x.size(-1);
-  int64_t R = x.numel() / D;
+  c10::SymInt D = x.sym_size(-1);
+  c10::SymInt R = x.sym_numel() / D;
   return {
       at::empty_like(x, at::MemoryFormat::Contiguous),
-      x.new_empty({R, D}, x.options().dtype(at::kFloat8_e4m3fn)),
-      x.new_empty({R, 1}, x.options().dtype(at::kFloat)),
+      x.new_empty_symint({R, D}, x.options().dtype(at::kFloat8_e4m3fn)),
+      x.new_empty_symint({R, c10::SymInt(1)}, x.options().dtype(at::kFloat)),
   };
 }
 
@@ -1508,7 +1508,7 @@ static at::Tensor fp8_gemm_fwd_cuda(
 
 static at::Tensor fp8_gemm_fwd_meta(
     const at::Tensor& a_fp8, const at::Tensor& b_fp8, const at::Tensor&, const at::Tensor&) {
-  return a_fp8.new_empty({a_fp8.size(0), b_fp8.size(0)}, a_fp8.options().dtype(at::kBFloat16));
+  return a_fp8.new_empty_symint({a_fp8.sym_size(0), b_fp8.sym_size(0)}, a_fp8.options().dtype(at::kBFloat16));
 }
 
 // ============================================================================

@@ -6,7 +6,7 @@ from typing import Dict, Optional, Sequence
 import torch
 import torch.nn as nn
 
-from cubeans.nn import FP8FusedSwiGLUMLP, FP8Linear, GeGLUMLP, LayerNorm, RMSNorm, SwiGLUMLP
+from cubeans.nn import AdaptiveLinear, FP8FusedSwiGLUMLP, FP8Linear, GeGLUMLP, LayerNorm, RMSNorm, SwiGLUMLP
 
 
 _RMSNORM_CLASS_HINTS = (
@@ -26,9 +26,11 @@ _SWIGLU_MLP_HINTS = (
     "llamamlp",
     "qwen2mlp",
     "qwen3mlp",
+    "qwen4mlp",
     "mistralmlp",
     "deepseekmlp",
     "swiglumlp",
+    "swiglu",
 )
 
 _GEGLU_MLP_HINTS = (
@@ -87,14 +89,10 @@ def _wrap_gated_mlp(mod: nn.Module, kind: str) -> Optional[nn.Module]:
     return new_mod
 
 
-def _wrap_fp8_linear(mod: nn.Linear) -> Optional[FP8Linear]:
+def _wrap_fp8_linear(mod: nn.Linear) -> Optional[AdaptiveLinear]:
     if mod.in_features % 16 != 0 or mod.out_features % 16 != 0:
         return None
-    new_mod = FP8Linear(mod.in_features, mod.out_features, bias=mod.bias is not None)
-    new_mod.weight = mod.weight
-    if mod.bias is not None:
-        new_mod.bias = mod.bias
-    return new_mod
+    return AdaptiveLinear.from_linear(mod, mode="fp8_cached")
 
 
 def apply_to_model(
