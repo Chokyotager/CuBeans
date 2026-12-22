@@ -260,8 +260,11 @@ def test_mini_llama_fp8_wrapped_training_convergence():
     fp8_raw = copy.deepcopy(base_model)
     fp8_model = cubeans.compile(fp8_raw, mode="default", dtype="bf16", precision="fp8", use_torch_compile=True)
 
-    fp8_linears = sum(1 for m in fp8_raw.modules() if isinstance(m, cubeans.nn.FP8Linear))
-    assert fp8_linears == 14, f"Expected 14 FP8Linear layers (7/block * 2), got {fp8_linears}"
+    fp8_linears = sum(
+        1 for m in fp8_raw.modules()
+        if isinstance(m, (cubeans.nn.FP8Linear, cubeans.nn.AdaptiveLinear))
+    )
+    assert fp8_linears == 14, f"Expected 14 FP8/Adaptive linear layers (7/block * 2), got {fp8_linears}"
     assert isinstance(fp8_raw.lm_head, nn.Linear)  # lm_head preserved in BF16 for exact logits!
 
     opt_ref = torch.optim.AdamW(ref_model.parameters(), lr=3e-3, weight_decay=0.01)

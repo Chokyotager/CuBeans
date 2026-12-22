@@ -8,6 +8,18 @@ import torch
 import torch.nn as nn
 
 from cubeans import ops
+from cubeans.nn.sparse import (
+    ATTN_SPARSITY_MODES,
+    AdaptiveLinear,
+    AdaptiveSparseAttention,
+    FP8FusedSwiGLUMLP,
+    GRNScan,
+    LINEAR_MODES,
+    Mamba2Scan,
+    SparseMoE,
+    prune_24_magnitude,
+    supports_sparse_24,
+)
 
 
 class RMSNorm(nn.Module):
@@ -303,18 +315,28 @@ class FP8Linear(nn.Module):
 
 
 __all__ = [
+    "ATTN_SPARSITY_MODES",
+    "AdaptiveLinear",
+    "AdaptiveSparseAttention",
     "CrossEntropyLoss",
+    "FP8FusedSwiGLUMLP",
     "FP8Linear",
     "FlashAttention",
     "FlexAttention",
     "FusedLinearCrossEntropyLoss",
     "GeGLU",
     "GeGLUMLP",
+    "GRNScan",
+    "LINEAR_MODES",
     "LayerNorm",
+    "Mamba2Scan",
     "QKNormRoPE",
     "RMSNorm",
     "ResidualRMSNorm",
     "RotaryEmbedding",
+    "SparseMoE",
     "SwiGLU",
     "SwiGLUMLP",
+    "prune_24_magnitude",
+    "supports_sparse_24",
 ]

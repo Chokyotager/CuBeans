@@ -6,7 +6,10 @@ from cubeans.ops.torch_ops import (
     flash_attention_bwd_bean,
     flex_attention,
     fp8_gemm,
+    fp8_gemm_prequant,
     fp8_linear,
+    fp8_linear_all,
+    fp8_linear_prequant,
     fp8_quant_rowwise,
     fused_linear_cross_entropy,
     geglu,
@@ -15,6 +18,8 @@ from cubeans.ops.torch_ops import (
     layernorm,
     linear_recurrence_scan,
     linear_residual,
+    moe_grouped_gemm,
+    moe_token_permute,
     qknorm_rope,
     residual_rmsnorm,
     residual_rmsnorm_fp8_quant,
@@ -24,6 +29,7 @@ from cubeans.ops.torch_ops import (
     set_runtime_config,
     softmax,
     swiglu,
+    swiglu_fp8_quant,
 )
 
 __all__ = [
@@ -32,7 +38,10 @@ __all__ = [
     "flash_attention_bwd_bean",
     "flex_attention",
     "fp8_gemm",
+    "fp8_gemm_prequant",
     "fp8_linear",
+    "fp8_linear_all",
+    "fp8_linear_prequant",
     "fp8_quant_rowwise",
     "fused_linear_cross_entropy",
     "geglu",
@@ -41,6 +50,8 @@ __all__ = [
     "layernorm",
     "linear_recurrence_scan",
     "linear_residual",
+    "moe_grouped_gemm",
+    "moe_token_permute",
     "qknorm_rope",
     "residual_rmsnorm",
     "residual_rmsnorm_fp8_quant",
@@ -50,4 +61,5 @@ __all__ = [
     "set_runtime_config",
     "softmax",
     "swiglu",
+    "swiglu_fp8_quant",
 ]

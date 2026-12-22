@@ -361,11 +361,14 @@ def compile(
     mode: str = "default",
     dtype: str = "auto",
     precision: str = "auto",
+    sparsity: str = "none",
+    max_error: float = 0.05,
+    max_vram_mb: Optional[float] = None,
     verify_strict: bool = False,
     fallback: str = "pytorch",
     use_torch_compile: bool = False,
     inductor: bool = True,
-    example_inputs: Optional[Tuple[Any, ...]] = None,
+    example_inputs: Optional[Any] = None,
     patch_modules: bool = True,
 ) -> nn.Module:
     """Accelerate a PyTorch / HuggingFace model with CuBeans kernels (optionally double-compiled with Inductor).
@@ -376,14 +379,19 @@ def compile(
               provided), `"max-autotune"` (autotune + CuBeans+Inductor double-compilation), or
               `"min-memory"` (auto-fuses `lm_head + cross_entropy -> Chunked FLCE` + selects min-memory Pareto schedules).
         dtype: `"auto"` | `"bf16"` | `"fp16"` | `"fp32"`.
-        precision: `"auto"` (keep native BF16/FP16 linears) or `"fp8"` (dynamic per-row FP8 E4M3 Tensor Cores
-                   via `cubeans.nn.FP8Linear` on Transformer block linears, keeping embeddings & `lm_head` in BF16).
+        precision: `"auto"` (native BF16/FP16), `"fp8"` (uniform FP8 on block linears), or `"pareto"`
+                   (runs `SurrogateMAPElites` automated mixed-precision Pareto search when `example_inputs` given).
+        sparsity: `"none"` | `"auto"` | `"pareto"` (runs `SurrogateMAPElites` sparsity search over Bean
+                  `IntervalSkip` attention & 2:4 `mma.sp`, or joint precision × sparsity when combined with `precision`).
+        max_error: Maximum allowed accuracy error (KL-divergence for logits, rel-L2 otherwise) for `"pareto"` search.
+        max_vram_mb: Optional VRAM budget (MB); when set with `example_inputs`, runs `evolve_memory_policy` for
+                     selective per-layer activation recomputation.
         verify_strict: Require Lean 4 `strict_v1` certificates before caching JIT kernels.
         fallback: `"pytorch"` (4-tier graceful fallback) or `"raise"` (strict error on unsupported ops).
         use_torch_compile: Wrap with `torch.compile(..., backend=cubeans.backend)` (composing CuBeans + Inductor!).
         inductor: When `use_torch_compile=True`, hand remaining glue ops to Inductor (`True`, default)
                   or run instant eager FX (`False`, zero Inductor warmup).
-        example_inputs: Optional sample inputs for `mode="autotune"` / `"max-autotune"` / `"min-memory"`.
+        example_inputs: Optional sample inputs for `mode="autotune"` / `"max-autotune"` / `"min-memory"` or Pareto policy search.
         patch_modules: Replace compatible RMSNorm/LayerNorm/MLP (and FP8 Linear) modules in-place via `apply_to_model`.
     """
     if mode not in ("default", "autotune", "max-autotune", "min-memory"):
@@ -392,8 +400,10 @@ def compile(
     mem_mode = "min-memory" if mode == "min-memory" else "default"
     set_runtime_config(verify_strict=verify_strict, fallback=fallback, memory_mode=mem_mode)
 
-    use_fp8 = precision.lower() == "fp8"
-    if dtype in ("bf16", "bfloat16") or (use_fp8 and dtype == "auto"):
+    prec_l = precision.lower()
+    spar_l = sparsity.lower()
+    use_fp8_uniform = prec_l == "fp8" and spar_l == "none"
+    if dtype in ("bf16", "bfloat16") or (prec_l in ("fp8", "pareto") and dtype == "auto"):
         model = model.to(dtype=torch.bfloat16)
     elif dtype in ("fp16", "f16", "float16"):
         model = model.to(dtype=torch.float16)
@@ -401,14 +411,36 @@ def compile(
         model = model.to(dtype=torch.float32)
 
     if patch_modules:
-        apply_to_model(model, inplace=True, fp8=use_fp8)
+        apply_to_model(model, inplace=True, fp8=use_fp8_uniform)
+
+    if (prec_l == "pareto" or spar_l in ("auto", "pareto")) and example_inputs is not None:
+        from cubeans.evolve.policy import evolve_model_policy, evolve_precision, evolve_sparsity
+        if prec_l in ("pareto", "fp8") and spar_l in ("auto", "pareto"):
+            evolve_model_policy(
+                model, example_inputs, max_error=max_error, max_candidates=16, apply_best=True
+            )
+        elif prec_l == "pareto":
+            evolve_precision(
+                model, example_inputs, max_error=max_error, max_candidates=16, apply_best=True
+            )
+        else:
+            evolve_sparsity(
+                model, example_inputs, max_error=max_error, max_candidates=16, apply_best=True
+            )
+
+    if max_vram_mb is not None and example_inputs is not None:
+        from cubeans.evolve.memory import evolve_memory_policy
+        evolve_memory_policy(
+            model, example_inputs, max_vram_mb=max_vram_mb, max_candidates=12, apply_best=True
+        )
 
     if mode in ("autotune", "max-autotune", "min-memory") and example_inputs is not None:
         from cubeans.evolve.engine import autotune
         obj = "min-memory" if mode == "min-memory" else "speed"
+        ex_t = example_inputs if isinstance(example_inputs, tuple) else (example_inputs,)
         autotune(
             model,
-            example_inputs=example_inputs,
+            example_inputs=ex_t,
             max_candidates=16 if mode == "max-autotune" else 6,
             cache=True,
             objective=obj,

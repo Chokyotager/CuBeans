@@ -783,3 +783,221 @@ def test_three_megakernel_split_training_and_mega_clip_adamw():
         lf = tr.step(h_in, tgt)
     assert l0 is not None and lf is not None
     assert lf < l0 * 0.35, f"3-megakernel trainer failed to converge: {l0:.4f} -> {lf:.4f}"
+
+
+def test_fp8_prequant_and_fp8_all_training_parity():
+    """Verify Bean FP8 cached-weight linear (`fp8_linear_prequant`) and full FP8 fwd+bwd (`fp8_linear_all`)."""
+    torch.manual_seed(77)
+    x = (torch.randn(128, 256, device="cuda", dtype=torch.bfloat16) * 0.2).requires_grad_(True)
+    w = (torch.randn(256, 256, device="cuda", dtype=torch.bfloat16) * (256 ** -0.5)).requires_grad_(True)
+    b = (torch.randn(256, device="cuda", dtype=torch.bfloat16) * 0.05).requires_grad_(True)
+
+    # 1. Pre-quantized inference path
+    with torch.no_grad():
+        wq, sw = cubeans.ops.fp8_quant_rowwise(w)
+        y_pre = cubeans.ops.fp8_linear_prequant(x, wq, sw, b)
+        y_ref = torch.nn.functional.linear(x, w, b)
+        rel_err = ((y_pre.float() - y_ref.float()).norm() / (y_ref.float().norm() + 1e-6)).item()
+        assert rel_err < 0.05, f"fp8_linear_prequant rel_err too high: {rel_err:.4f}"
+
+    # 2. Full FP8 forward + backward (`fp8_linear_all`)
+    x_ref = x.detach().clone().requires_grad_(True)
+    w_ref = w.detach().clone().requires_grad_(True)
+    b_ref = b.detach().clone().requires_grad_(True)
+    dy = torch.randn(128, 256, device="cuda", dtype=torch.bfloat16) * 0.1
+
+    y_all = cubeans.ops.fp8_linear_all(x, w, b)
+    y_all.backward(dy)
+    y_bf16 = torch.nn.functional.linear(x_ref, w_ref, b_ref)
+    y_bf16.backward(dy)
+
+    for name, a, ref in (("out", y_all, y_bf16), ("dx", x.grad, x_ref.grad), ("dw", w.grad, w_ref.grad), ("db", b.grad, b_ref.grad)):
+        r = ((a.float() - ref.float()).norm() / (ref.float().norm() + 1e-6)).item()
+        assert r < 0.08, f"fp8_linear_all {name} rel_err too high: {r:.4f}"
+
+
+def test_sparse_moe_and_bean_token_permute():
+    """Verify Bean `moe_token_permute` and drop-in `cubeans.nn.SparseMoE` (BF16 + FP8-stacked)."""
+    torch.manual_seed(91)
+    # 1. Exact token permute with negative padding slots
+    x_tok = torch.randn(64, 128, device="cuda", dtype=torch.bfloat16)
+    pidx = torch.tensor([3, -1, 15, 0, -1, 63, 7, 12], dtype=torch.int32, device="cuda")
+    out_p = cubeans.ops.moe_token_permute(x_tok, pidx)
+    assert torch.allclose(out_p[0], x_tok[3])
+    assert out_p[1].abs().max().item() == 0.0
+    assert torch.allclose(out_p[5], x_tok[63])
+
+    # 2. SparseMoE BF16 vs independent reference + FP8-stacked consistency
+    moe = cubeans.nn.SparseMoE(128, 256, num_experts=4, top_k=2, capacity_factor=2.0, use_fp8=False, dtype=torch.bfloat16).cuda()
+    moe_fp8 = cubeans.nn.SparseMoE(128, 256, num_experts=4, top_k=2, capacity_factor=2.0, use_fp8=True, dtype=torch.bfloat16).cuda()
+    moe_fp8.load_state_dict(moe.state_dict())
+    x = torch.randn(2, 64, 128, device="cuda", dtype=torch.bfloat16) * 0.2
+    with torch.no_grad():
+        y_bf16 = moe(x)
+        y_fp8 = moe_fp8(x)
+        # Independent per-token reference
+        x2 = x.reshape(-1, 128)
+        logits = moe.router(x2)
+        tk_v, tk_i = torch.topk(logits, 2, dim=-1)
+        tk_w = torch.softmax(tk_v.float(), dim=-1).to(x.dtype)
+        y_ref = torch.zeros_like(x2)
+        for t in range(x2.shape[0]):
+            for k in range(2):
+                e = int(tk_i[t, k].item())
+                g = torch.nn.functional.linear(x2[t], moe.w_gate[e])
+                u = torch.nn.functional.linear(x2[t], moe.w_up[e])
+                h = torch.nn.functional.silu(g.float()).to(x.dtype) * u
+                y_ref[t] += tk_w[t, k] * torch.nn.functional.linear(h, moe.w_down[e])
+        y_ref = y_ref.reshape_as(x)
+        rel_bf16 = ((y_bf16.float() - y_ref.float()).norm() / (y_ref.float().norm() + 1e-6)).item()
+        rel_fp8 = ((y_fp8.float() - y_bf16.float()).norm() / (y_bf16.float().norm() + 1e-6)).item()
+        assert rel_bf16 < 0.02, f"SparseMoE BF16 rel_err={rel_bf16:.4f}"
+        assert rel_fp8 < 0.08, f"SparseMoE FP8 rel_err={rel_fp8:.4f}"
+
+
+def test_automated_mixed_precision_and_sparsity_pareto_search(tmp_path: Path, monkeypatch):
+    """Verify `SurrogateMAPElites` mixed-precision & joint sparsity Pareto search on a mini Transformer."""
+    monkeypatch.setenv("CUBEANS_CACHE_DIR", str(tmp_path / "pol_cache"))
+    torch.manual_seed(123)
+
+    class MiniBlock(nn.Module):
+        def __init__(self, d=256, inter=512, h=4, hkv=2):
+            super().__init__()
+            self.h, self.hkv, self.hd = h, hkv, d // h
+            self.q_proj = nn.Linear(d, d, bias=False, dtype=torch.bfloat16)
+            self.k_proj = nn.Linear(d, hkv * self.hd, bias=False, dtype=torch.bfloat16)
+            self.v_proj = nn.Linear(d, hkv * self.hd, bias=False, dtype=torch.bfloat16)
+            self.o_proj = nn.Linear(d, d, bias=False, dtype=torch.bfloat16)
+            self.attn = cubeans.nn.AdaptiveSparseAttention(mode="dense")
+            self.gate_proj = nn.Linear(d, inter, bias=False, dtype=torch.bfloat16)
+            self.up_proj = nn.Linear(d, inter, bias=False, dtype=torch.bfloat16)
+            self.down_proj = nn.Linear(inter, d, bias=False, dtype=torch.bfloat16)
+            for m in (self.q_proj, self.k_proj, self.v_proj, self.o_proj, self.gate_proj, self.up_proj, self.down_proj):
+                nn.init.normal_(m.weight, std=m.in_features ** -0.5)
+
+        def forward(self, x):
+            B, T, D = x.shape
+            q = self.q_proj(x).view(B, T, self.h, self.hd).transpose(1, 2).contiguous()
+            k = self.k_proj(x).view(B, T, self.hkv, self.hd).transpose(1, 2).contiguous()
+            v = self.v_proj(x).view(B, T, self.hkv, self.hd).transpose(1, 2).contiguous()
+            ao = self.attn(q, k, v).transpose(1, 2).contiguous().view(B, T, D)
+            x = x + self.o_proj(ao)
+            return x + self.down_proj(cubeans.ops.swiglu(self.gate_proj(x), self.up_proj(x)))
+
+    class MiniModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = nn.ModuleList([MiniBlock(), MiniBlock()])
+            self.lm_head = nn.Linear(256, 256, bias=False, dtype=torch.bfloat16)
+            nn.init.normal_(self.lm_head.weight, std=256 ** -0.5)
+
+        def forward(self, x):
+            for blk in self.layers:
+                x = blk(x)
+            return self.lm_head(x)
+
+    m = MiniModel().cuda()
+    x = torch.randn(2, 256, 256, device="cuda", dtype=torch.bfloat16) * 0.25
+    res = cubeans.evolve_model_policy(
+        m, x,
+        linear_modes=("bf16", "fp8_cached", "sparse_24"),
+        attn_modes=("dense", "sink4_win128"),
+        training=False,
+        max_error=0.25,
+        max_candidates=10,
+        group_by="layer",
+        warmup=1,
+        iters=3,
+        seed=5,
+        save_name="mini_test",
+    )
+    assert res.evaluated >= 6
+    assert len(res.pareto_front) >= 1
+    assert res.best_error <= res.max_error + 1e-9
+    assert (tmp_path / "pol_cache" / "tuned" / "model_policies.json").exists()
+    counts = cubeans.apply_model_policy(m, res.best_policy, group_by="layer")
+    assert sum(counts.values()) >= 15
+
+
+def test_swiglu_fp8_quant_and_fused_mlp():
+    """Verify Bean `quant/swiglu_fp8_quant_fwd` and shared-quant `FP8FusedSwiGLUMLP`."""
+    torch.manual_seed(202)
+    g = torch.randn(256, 512, device="cuda", dtype=torch.bfloat16) * 0.4
+    u = torch.randn(256, 512, device="cuda", dtype=torch.bfloat16) * 0.4
+    q, sc = cubeans.ops.swiglu_fp8_quant(g, u)
+    ref = torch.nn.functional.silu(g.float()) * u.float()
+    rel = ((q.float() * sc - ref).norm() / (ref.norm() + 1e-6)).item()
+    assert rel < 0.05, f"swiglu_fp8_quant rel_err={rel:.4f}"
+
+    mlp_bf16 = cubeans.nn.SwiGLUMLP(256, 512, dtype=torch.bfloat16).cuda()
+    for p in (mlp_bf16.gate_proj, mlp_bf16.up_proj, mlp_bf16.down_proj):
+        nn.init.normal_(p.weight, std=p.in_features ** -0.5)
+    mlp_fu = cubeans.nn.FP8FusedSwiGLUMLP.from_swiglu_mlp(mlp_bf16)
+    x = torch.randn(2, 128, 256, device="cuda", dtype=torch.bfloat16) * 0.25
+    with torch.no_grad():
+        y_ref = mlp_bf16(x)
+        y_fu = mlp_fu(x)
+        rel_mlp = ((y_fu.float() - y_ref.float()).norm() / (y_ref.float().norm() + 1e-6)).item()
+        assert rel_mlp < 0.09, f"FP8FusedSwiGLUMLP rel_err={rel_mlp:.4f}"
+
+
+def test_evolve_memory_policy_and_ssm_compile():
+    """Verify `cubeans.evolve_memory_policy`, `Mamba2Scan`/`GRNScan`, and `cubeans.compile(..., precision='pareto')`."""
+    torch.manual_seed(303)
+
+    # 1. SSM/GRN drop-in modules vs sequential PyTorch reference (`[B, H, T]`)
+    B, H, T = 4, 16, 128
+    a = torch.sigmoid(torch.randn(B, H, T, device="cuda", dtype=torch.float32) - 1.0)
+    u = torch.randn(B, H, T, device="cuda", dtype=torch.float32) * 0.2
+    m2 = cubeans.nn.Mamba2Scan()
+    grn = cubeans.nn.GRNScan()
+    y_m2 = m2(a, u)
+    y_grn = grn(a, u)
+    h_ref = torch.zeros(B, H, device="cuda", dtype=torch.float32)
+    g_ref = torch.zeros(B, H, device="cuda", dtype=torch.float32)
+    ys, gs = [], []
+    for t in range(T):
+        h_ref = a[:, :, t] * h_ref + u[:, :, t]
+        g_ref = a[:, :, t] * g_ref + (1.0 - a[:, :, t]) * u[:, :, t]
+        ys.append(h_ref)
+        gs.append(g_ref)
+    assert (y_m2 - torch.stack(ys, dim=2)).abs().max().item() < 1e-4
+    assert (y_grn - torch.stack(gs, dim=2)).abs().max().item() < 1e-4
+
+    # 2. Selective recomputation Pareto search (`evolve_memory_policy`)
+    class TinyBlock(nn.Module):
+        def __init__(self, d=256):
+            super().__init__()
+            self.n = cubeans.nn.RMSNorm(d, dtype=torch.bfloat16)
+            self.fc1 = nn.Linear(d, 512, bias=False, dtype=torch.bfloat16)
+            self.fc2 = nn.Linear(512, d, bias=False, dtype=torch.bfloat16)
+        def forward(self, x):
+            return x + self.fc2(torch.nn.functional.silu(self.fc1(self.n(x))))
+
+    class TinyStack(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = nn.ModuleList([TinyBlock() for _ in range(4)])
+            self.head = nn.Linear(256, 1024, bias=False, dtype=torch.bfloat16)
+        def forward(self, x):
+            for l in self.layers:
+                x = l(x)
+            return self.head(x)
+
+    m = TinyStack().cuda()
+    x = torch.randn(2, 128, 256, device="cuda", dtype=torch.bfloat16) * 0.2
+    mem_res = cubeans.evolve_memory_policy(
+        m, x, max_vram_mb=None, max_candidates=6, warmup=1, iters=2, seed=9,
+    )
+    assert mem_res.evaluated >= 3
+    assert len(mem_res.pareto_front) >= 1
+    assert mem_res.full_ckpt_vram_mb <= mem_res.baseline_vram_mb + 1.0
+
+    # 3. One-line `cubeans.compile(model, precision='pareto', example_inputs=x)` with KL gate
+    m2_comp = TinyStack().cuda()
+    compiled = cubeans.compile(
+        m2_comp, precision="pareto", max_error=0.25, example_inputs=x, patch_modules=False,
+    )
+    with torch.no_grad():
+        out = compiled(x)
+        assert out.shape == (2, 128, 1024) and torch.isfinite(out).all()

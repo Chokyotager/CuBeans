@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "total_specs": 146,
-  "specs_with_evolved_schedules": 124,
+  "total_specs": 147,
+  "specs_with_evolved_schedules": 127,
   "kernels": {
     "act/fused_swiglu_linear_fwd": {
       "category": "act",
@@ -456,7 +456,128 @@
       "name": "fp8_gqa_flash_attn_fwd",
       "rel_path": "specs/attention/fp8_gqa_flash_attn_fwd.bean",
       "spec_hash": "9a121f054789a2fb",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native:fp8_d128_causal": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            1,
+            1,
+            0,
+            3,
+            0,
+            0,
+            0,
+            2,
+            0,
+            0,
+            0
+          ],
+          "cand_ms": 28.4037,
+          "default_ms": 101.932,
+          "speedup_vs_default": 3.589,
+          "regs": 122,
+          "spill_bytes": 0,
+          "smem_bytes": 28672,
+          "pareto_front": [
+            {
+              "q_vec": [
+                1,
+                1,
+                0,
+                3,
+                0,
+                0,
+                0,
+                2,
+                0,
+                0,
+                0
+              ],
+              "cand_ms": 28.4037,
+              "regs": 122,
+              "smem_bytes": 28672,
+              "mem_score": 44288
+            },
+            {
+              "q_vec": [
+                0,
+                1,
+                0,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "cand_ms": 37.6341,
+              "regs": 122,
+              "smem_bytes": 20480,
+              "mem_score": 36096
+            },
+            {
+              "q_vec": [
+                2,
+                0,
+                1,
+                2,
+                0,
+                1,
+                0,
+                1,
+                1,
+                1,
+                1
+              ],
+              "cand_ms": 41.6369,
+              "regs": 112,
+              "smem_bytes": 18432,
+              "mem_score": 32768
+            },
+            {
+              "q_vec": [
+                2,
+                0,
+                0,
+                1,
+                1,
+                2,
+                0,
+                3,
+                1,
+                0,
+                1
+              ],
+              "cand_ms": 74.3987,
+              "regs": 119,
+              "smem_bytes": 17408,
+              "mem_score": 32640
+            },
+            {
+              "q_vec": [
+                1,
+                1,
+                1,
+                0,
+                1,
+                2,
+                2,
+                1,
+                0,
+                2,
+                2
+              ],
+              "cand_ms": 87.9534,
+              "regs": 40,
+              "smem_bytes": 0,
+              "mem_score": 5120
+            }
+          ]
+        }
+      }
     },
     "attention/gated_attn_fwd": {
       "category": "attention",
@@ -8123,7 +8244,152 @@
       "name": "moe_grouped_gemm_fwd",
       "rel_path": "specs/moe/moe_grouped_gemm_fwd.bean",
       "spec_hash": "a2d710178a6b9f7f",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            1,
+            3,
+            1,
+            2,
+            4,
+            2,
+            1,
+            0,
+            1,
+            0,
+            0,
+            1,
+            0,
+            1,
+            0
+          ],
+          "cand_ms": 0.7219,
+          "default_ms": 3.329,
+          "speedup_vs_default": 4.611,
+          "regs": 56,
+          "spill_bytes": 0,
+          "smem_bytes": 10240,
+          "pareto_front": [
+            {
+              "q_vec": [
+                1,
+                3,
+                1,
+                2,
+                4,
+                2,
+                1,
+                0,
+                1,
+                0,
+                0,
+                1,
+                0,
+                1,
+                0
+              ],
+              "cand_ms": 0.7219,
+              "regs": 56,
+              "smem_bytes": 10240,
+              "mem_score": 17408
+            },
+            {
+              "q_vec": [
+                0,
+                1,
+                1,
+                2,
+                4,
+                2,
+                1,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "cand_ms": 1.145,
+              "regs": 40,
+              "smem_bytes": 4096,
+              "mem_score": 9216
+            },
+            {
+              "q_vec": [
+                1,
+                1,
+                1,
+                1,
+                3,
+                2,
+                2,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "cand_ms": 2.4177,
+              "regs": 35,
+              "smem_bytes": 2048,
+              "mem_score": 6528
+            },
+            {
+              "q_vec": [
+                2,
+                4,
+                0,
+                0,
+                2,
+                0,
+                1,
+                2,
+                1,
+                0,
+                1,
+                1,
+                4,
+                0,
+                1
+              ],
+              "cand_ms": 8.3149,
+              "regs": 46,
+              "smem_bytes": 0,
+              "mem_score": 5888
+            },
+            {
+              "q_vec": [
+                1,
+                3,
+                1,
+                2,
+                3,
+                0,
+                2,
+                2,
+                0,
+                0,
+                1,
+                0,
+                1,
+                0,
+                1
+              ],
+              "cand_ms": 8.5299,
+              "regs": 40,
+              "smem_bytes": 0,
+              "mem_score": 5120
+            }
+          ]
+        }
+      }
     },
     "moe/moe_router_probs_zloss_fwd": {
       "category": "moe",
@@ -12471,125 +12737,67 @@
           "dtype": "native",
           "q_vec": [
             4,
-            4,
+            3,
             1,
             1,
             4,
-            1,
+            0,
             1,
             0,
             1,
             1,
             2,
+            0,
             0
           ],
-          "cand_ms": 1.4005,
-          "regs": 168,
+          "cand_ms": 0.7772,
+          "default_ms": 1.2462,
+          "speedup_vs_default": 1.603,
+          "regs": 96,
           "spill_bytes": 0,
-          "smem_bytes": 32768,
-          "speedup_vs_ref": 0.971,
-          "err": 0.0002,
-          "unseen_err": 0.0,
+          "smem_bytes": 24576,
           "pareto_front": [
             {
               "q_vec": [
                 4,
                 3,
                 1,
-                2,
+                1,
                 4,
-                2,
-                2,
+                0,
                 1,
                 0,
                 1,
+                1,
                 2,
+                0,
                 0
               ],
-              "us": 890.88,
-              "regs": 121,
-              "smem_bytes": 24576,
-              "mem_score": 40064
-            },
-            {
-              "q_vec": [
-                3,
-                4,
-                1,
-                1,
-                2,
-                1,
-                1,
-                0,
-                0,
-                1,
-                3,
-                0
-              ],
-              "us": 905.216,
+              "cand_ms": 0.7772,
               "regs": 96,
+              "smem_bytes": 24576,
+              "mem_score": 36864
+            },
+            {
+              "q_vec": [
+                3,
+                2,
+                1,
+                1,
+                3,
+                0,
+                1,
+                0,
+                1,
+                1,
+                2,
+                0,
+                0
+              ],
+              "cand_ms": 0.9871,
+              "regs": 40,
               "smem_bytes": 12288,
-              "mem_score": 24576
-            },
-            {
-              "q_vec": [
-                3,
-                3,
-                1,
-                1,
-                3,
-                2,
-                1,
-                0,
-                0,
-                1,
-                3,
-                0
-              ],
-              "us": 923.648,
-              "regs": 64,
-              "smem_bytes": 8192,
-              "mem_score": 16384
-            },
-            {
-              "q_vec": [
-                3,
-                3,
-                1,
-                1,
-                3,
-                1,
-                2,
-                1,
-                0,
-                1,
-                0,
-                0
-              ],
-              "us": 970.752,
-              "regs": 56,
-              "smem_bytes": 8192,
-              "mem_score": 15360
-            },
-            {
-              "q_vec": [
-                3,
-                3,
-                1,
-                1,
-                2,
-                2,
-                2,
-                0,
-                0,
-                0,
-                2,
-                0
-              ],
-              "us": 1027.072,
-              "regs": 40,
-              "smem_bytes": 8192,
-              "mem_score": 13312
+              "mem_score": 17408
             },
             {
               "q_vec": [
@@ -12597,36 +12805,38 @@
                 2,
                 1,
                 1,
-                3,
-                0,
+                4,
                 2,
                 1,
                 0,
+                0,
                 1,
                 2,
+                0,
                 0
               ],
-              "us": 1192.96,
-              "regs": 40,
+              "cand_ms": 1.2052,
+              "regs": 48,
               "smem_bytes": 6144,
-              "mem_score": 11264
+              "mem_score": 12288
             },
             {
               "q_vec": [
-                3,
-                3,
-                1,
-                0,
-                0,
+                2,
+                2,
                 1,
                 1,
+                4,
                 2,
                 0,
                 0,
-                3,
+                0,
+                0,
+                0,
+                0,
                 0
               ],
-              "us": 1425.408,
+              "cand_ms": 1.2462,
               "regs": 40,
               "smem_bytes": 4096,
               "mem_score": 9216
@@ -12634,105 +12844,178 @@
             {
               "q_vec": [
                 3,
-                3,
-                1,
-                0,
                 2,
                 1,
                 2,
+                4,
+                0,
                 2,
                 0,
-                0,
+                1,
+                1,
                 2,
-                0
+                0,
+                1
               ],
-              "us": 1788.928,
-              "regs": 38,
-              "smem_bytes": 4096,
-              "mem_score": 8960
+              "cand_ms": 52.6971,
+              "regs": 62,
+              "smem_bytes": 0,
+              "mem_score": 7936
             },
             {
               "q_vec": [
-                3,
-                2,
-                1,
                 0,
-                4,
+                0,
+                0,
                 1,
                 0,
                 2,
                 0,
                 0,
-                3,
+                0,
+                1,
+                1,
+                0,
                 0
               ],
-              "us": 2016.256,
+              "cand_ms": 97.2575,
+              "regs": 29,
+              "smem_bytes": 4096,
+              "mem_score": 7808
+            }
+          ]
+        },
+        "sm_89:native:fp8_4096x11008": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            4,
+            2,
+            1,
+            1,
+            4,
+            2,
+            1,
+            0,
+            0,
+            0,
+            2,
+            1,
+            0
+          ],
+          "cand_ms": 2.3398,
+          "default_ms": 3.7694,
+          "speedup_vs_default": 1.611,
+          "regs": 64,
+          "spill_bytes": 0,
+          "smem_bytes": 18432,
+          "pareto_front": [
+            {
+              "q_vec": [
+                4,
+                2,
+                1,
+                1,
+                4,
+                2,
+                1,
+                0,
+                0,
+                0,
+                2,
+                1,
+                0
+              ],
+              "cand_ms": 2.3398,
+              "regs": 64,
+              "smem_bytes": 18432,
+              "mem_score": 26624
+            },
+            {
+              "q_vec": [
+                4,
+                2,
+                1,
+                1,
+                3,
+                1,
+                2,
+                0,
+                0,
+                1,
+                2,
+                1,
+                0
+              ],
+              "cand_ms": 2.7197,
               "regs": 40,
-              "smem_bytes": 3072,
+              "smem_bytes": 18432,
+              "mem_score": 23552
+            },
+            {
+              "q_vec": [
+                2,
+                2,
+                1,
+                1,
+                4,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "cand_ms": 3.7694,
+              "regs": 40,
+              "smem_bytes": 4096,
+              "mem_score": 9216
+            },
+            {
+              "q_vec": [
+                1,
+                1,
+                0,
+                1,
+                1,
+                1,
+                0,
+                0,
+                2,
+                0,
+                0,
+                1,
+                1
+              ],
+              "cand_ms": 157.2043,
+              "regs": 64,
+              "smem_bytes": 0,
               "mem_score": 8192
             },
             {
               "q_vec": [
-                2,
-                2,
-                1,
+                0,
+                0,
                 0,
                 1,
-                1,
                 0,
                 2,
                 0,
                 0,
-                3,
-                0
-              ],
-              "us": 2763.776,
-              "regs": 40,
-              "smem_bytes": 2048,
-              "mem_score": 7168
-            },
-            {
-              "q_vec": [
-                2,
-                2,
-                1,
-                0,
-                0,
-                2,
-                2,
-                2,
                 0,
                 1,
-                1,
-                0
-              ],
-              "us": 2883.584,
-              "regs": 39,
-              "smem_bytes": 2048,
-              "mem_score": 7040
-            },
-            {
-              "q_vec": [
-                2,
-                2,
-                1,
-                0,
-                3,
-                2,
-                2,
-                2,
-                0,
                 1,
                 0,
                 0
               ],
-              "us": 3020.8,
-              "regs": 36,
-              "smem_bytes": 2048,
-              "mem_score": 6656
+              "cand_ms": 262.9396,
+              "regs": 29,
+              "smem_bytes": 4096,
+              "mem_score": 7808
             }
-          ],
-          "source_report": "overnight_surrogate_v03_bean_7194933"
+          ]
         }
       }
     },
@@ -13149,6 +13432,34 @@
           "spill_bytes": 0,
           "smem_bytes": 0,
           "source_report": "overnight_core_v03_bean_7194933"
+        },
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            1,
+            1,
+            2
+          ],
+          "cand_ms": 0.0195,
+          "default_ms": 0.0399,
+          "speedup_vs_default": 2.052,
+          "regs": 22,
+          "spill_bytes": 0,
+          "smem_bytes": 0,
+          "pareto_front": [
+            {
+              "q_vec": [
+                1,
+                1,
+                2
+              ],
+              "cand_ms": 0.0195,
+              "regs": 22,
+              "smem_bytes": 0,
+              "mem_score": 2816
+            }
+          ]
         }
       }
     },
@@ -13171,6 +13482,34 @@
           "spill_bytes": 0,
           "smem_bytes": 0,
           "source_report": "overnight_core_v03_bean_7194933"
+        },
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            1,
+            1,
+            2
+          ],
+          "cand_ms": 0.0195,
+          "default_ms": 0.0389,
+          "speedup_vs_default": 2.0,
+          "regs": 22,
+          "spill_bytes": 0,
+          "smem_bytes": 0,
+          "pareto_front": [
+            {
+              "q_vec": [
+                1,
+                1,
+                2
+              ],
+              "cand_ms": 0.0195,
+              "regs": 22,
+              "smem_bytes": 0,
+              "mem_score": 2816
+            }
+          ]
         }
       }
     },
@@ -13437,6 +13776,80 @@
           "smem_bytes": 0,
           "strict_v1_ok": true,
           "source_report": "wave2_p5_pool_reduce_fwd_f32_report.json"
+        }
+      }
+    },
+    "quant/swiglu_fp8_quant_fwd": {
+      "category": "quant",
+      "name": "swiglu_fp8_quant_fwd",
+      "rel_path": "specs/quant/swiglu_fp8_quant_fwd.bean",
+      "spec_hash": "59f08a949101f1f4",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            3,
+            0,
+            0,
+            1,
+            1,
+            2,
+            3
+          ],
+          "cand_ms": 0.1147,
+          "default_ms": 0.1208,
+          "speedup_vs_default": 1.054,
+          "regs": 35,
+          "spill_bytes": 0,
+          "smem_bytes": 0,
+          "pareto_front": [
+            {
+              "q_vec": [
+                3,
+                0,
+                0,
+                1,
+                1,
+                2,
+                3
+              ],
+              "cand_ms": 0.1147,
+              "regs": 35,
+              "smem_bytes": 0,
+              "mem_score": 4480
+            },
+            {
+              "q_vec": [
+                3,
+                0,
+                0,
+                1,
+                0,
+                2,
+                2
+              ],
+              "cand_ms": 0.1178,
+              "regs": 32,
+              "smem_bytes": 0,
+              "mem_score": 4096
+            },
+            {
+              "q_vec": [
+                2,
+                0,
+                0,
+                2,
+                0,
+                1,
+                0
+              ],
+              "cand_ms": 0.1341,
+              "regs": 30,
+              "smem_bytes": 0,
+              "mem_score": 3840
+            }
+          ]
         }
       }
     }

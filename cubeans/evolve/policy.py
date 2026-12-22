@@ -1,0 +1,667 @@
+"""Automated Mixed-Precision & Sparsity Pareto Search (`cubeans.evolve_precision`, `cubeans.evolve_sparsity`, `cubeans.evolve_model_policy`).
+
+Uses `SurrogateMAPElites` (ExtraTrees + 2D Expected Hypervolume Improvement) to evolve per-layer /
+per-module precision (`bf16`, `fp8_cached`, `fp8_fwd`, `fp8_all`) and sparsity (`sparse_24` hardware
+`mma.sp`, Bean `IntervalSkip` sliding-window + sink attention) policies on any PyTorch model,
+returning the full non-dominated `(latency_ms, quality_error)` Pareto frontier and auto-selecting
+the fastest policy within the caller's accuracy budget `max_error`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from cubeans.evolve.surrogate import HAS_SKLEARN, SurrogateMAPElites
+from cubeans.nn.sparse import (
+    ATTN_SPARSITY_MODES,
+    AdaptiveLinear,
+    AdaptiveSparseAttention,
+    supports_sparse_24,
+)
+
+
+@dataclass
+class _PolicyKnob:
+    name: str
+    choices: Tuple[str, ...]
+    group_kind: str  # "linear" | "attention"
+    module_names: Tuple[str, ...]
+
+    @property
+    def limit(self) -> int:
+        return len(self.choices)
+
+    @property
+    def cardinality(self) -> int:
+        return len(self.choices)
+
+    @property
+    def values(self) -> Tuple[str, ...]:
+        return self.choices
+
+
+@dataclass
+class _PolicySchema:
+    knobs: List[_PolicyKnob]
+
+    def default_vector(self) -> List[int]:
+        return [0 for _ in self.knobs]
+
+
+@dataclass
+class PolicyParetoEntry:
+    policy: Dict[str, str]
+    latency_ms: float
+    speedup_vs_bf16: float
+    quality_error: float
+    peak_mem_mb: float
+    q_vec: List[int] = field(default_factory=list)
+
+
+@dataclass
+class PolicySearchResult:
+    """Result of automated mixed-precision and/or sparsity Pareto search."""
+
+    baseline_ms: float
+    baseline_mem_mb: float
+    best_ms: float
+    best_error: float
+    best_mem_mb: float
+    speedup_vs_bf16: float
+    best_policy: Dict[str, str]
+    max_error: float
+    pareto_front: List[PolicyParetoEntry]
+    evaluated: int
+    elapsed_sec: float
+    mode_counts: Dict[str, int] = field(default_factory=dict)
+    applied: bool = False
+
+
+def _policy_cache_path() -> Path:
+    base = Path(os.environ.get("CUBEANS_CACHE_DIR", str(Path.home() / ".cache" / "cubeans")))
+    return base / "tuned" / "model_policies.json"
+
+
+def _set_submodule(root: nn.Module, qualname: str, new_mod: nn.Module) -> None:
+    parts = qualname.split(".")
+    parent = root
+    for p in parts[:-1]:
+        parent = getattr(parent, p)
+    setattr(parent, parts[-1], new_mod)
+
+
+def prepare_adaptive_model(
+    model: nn.Module,
+    *,
+    min_features: int = 64,
+    include_linear: bool = True,
+    include_attention: bool = True,
+) -> Tuple[Dict[str, AdaptiveLinear], Dict[str, AdaptiveSparseAttention]]:
+    """Wrap eligible `nn.Linear` submodules with zero-copy `AdaptiveLinear` and discover `AdaptiveSparseAttention`."""
+    linears: Dict[str, AdaptiveLinear] = {}
+    attns: Dict[str, AdaptiveSparseAttention] = {}
+
+    for name, mod in list(model.named_modules()):
+        if not name:
+            continue
+        if include_linear:
+            if isinstance(mod, AdaptiveLinear):
+                linears[name] = mod
+            elif (
+                isinstance(mod, nn.Linear)
+                and mod.in_features >= min_features
+                and mod.out_features >= min_features
+                and mod.in_features % 16 == 0
+                and mod.out_features % 16 == 0
+            ):
+                wrapped = AdaptiveLinear.from_linear(mod, mode="bf16")
+                _set_submodule(model, name, wrapped)
+                linears[name] = wrapped
+        if include_attention and isinstance(mod, AdaptiveSparseAttention):
+            attns[name] = mod
+
+    return linears, attns
+
+
+def _infer_group_key(mod_name: str, group_by: str) -> str:
+    """Group module names into clean, interpretable policy knobs (`module`, `layer`, or `role`)."""
+    if group_by == "module":
+        return mod_name
+    low = mod_name.lower()
+    if any(k in low for k in ("lm_head", "head", "classifier", "embed")):
+        return mod_name
+    # Extract transformer block prefix e.g. `layers.0`, `blocks.3`, `h.2`
+    m = re.match(r"^((?:[a-zA-Z0-9_]+\.)*(?:layers|blocks|h)\.\d+)(?:\.(.*))?$", mod_name)
+    if m:
+        layer_prefix = m.group(1)
+        tail = (m.group(2) or "").lower()
+        if group_by == "layer":
+            return layer_prefix
+        # group_by == "role": separate Q vs KV vs O vs MLP gate/up vs MLP down per layer
+        if any(k in tail for k in ("k_proj", "v_proj")):
+            return f"{layer_prefix}.attn_kv"
+        if any(k in tail for k in ("q_proj", "qkv")):
+            return f"{layer_prefix}.attn_q"
+        if any(k in tail for k in ("o_proj", "out_proj", "c_proj")):
+            return f"{layer_prefix}.attn_out"
+        if any(k in tail for k in ("gate_proj", "up_proj", "w1", "w3", "fc1")):
+            return f"{layer_prefix}.mlp_up"
+        if any(k in tail for k in ("down_proj", "w2", "fc2")):
+            return f"{layer_prefix}.mlp_down"
+        return f"{layer_prefix}.{tail}" if tail else layer_prefix
+    return mod_name
+
+
+def _build_policy_schema(
+    linears: Dict[str, AdaptiveLinear],
+    attns: Dict[str, AdaptiveSparseAttention],
+    *,
+    linear_modes: Sequence[str],
+    attn_modes: Sequence[str],
+    group_by: str = "role",
+) -> Tuple[_PolicySchema, Dict[str, List[AdaptiveLinear]], Dict[str, List[AdaptiveSparseAttention]]]:
+    lin_groups: Dict[str, List[Tuple[str, AdaptiveLinear]]] = {}
+    for name, mod in linears.items():
+        gk = _infer_group_key(name, group_by)
+        lin_groups.setdefault(gk, []).append((name, mod))
+
+    knobs: List[_PolicyKnob] = []
+    lin_map: Dict[str, List[AdaptiveLinear]] = {}
+    attn_map: Dict[str, List[AdaptiveSparseAttention]] = {}
+
+    for gk, items in lin_groups.items():
+        mods = [m for _, m in items]
+        names = tuple(n for n, _ in items)
+        valid_choices: List[str] = []
+        for mode in linear_modes:
+            if mode == "sparse_24":
+                if all(supports_sparse_24(m.in_features, m.out_features, m.weight.dtype, m.weight.device) for m in mods):
+                    valid_choices.append(mode)
+            else:
+                valid_choices.append(mode)
+        if not valid_choices:
+            valid_choices = ["bf16"]
+        if "bf16" not in valid_choices:
+            valid_choices.insert(0, "bf16")
+        if len(valid_choices) >= 2:
+            knobs.append(_PolicyKnob(name=gk, choices=tuple(valid_choices), group_kind="linear", module_names=names))
+            lin_map[gk] = mods
+
+    if len(attn_modes) >= 2:
+        for name, mod in attns.items():
+            choices = tuple(m for m in attn_modes if m in ATTN_SPARSITY_MODES)
+            if "dense" not in choices:
+                choices = ("dense",) + choices
+            if len(choices) >= 2:
+                knobs.append(_PolicyKnob(name=name, choices=choices, group_kind="attention", module_names=(name,)))
+                attn_map[name] = [mod]
+
+    return _PolicySchema(knobs=knobs), lin_map, attn_map
+
+
+def apply_model_policy(
+    model: nn.Module,
+    policy: Dict[str, str],
+    *,
+    group_by: str = "role",
+) -> Dict[str, int]:
+    """Apply a named precision/sparsity policy dictionary onto `model` (wrapping `nn.Linear` if needed)."""
+    linears, attns = prepare_adaptive_model(model)
+    counts: Dict[str, int] = {}
+    for name, mod in linears.items():
+        gk = _infer_group_key(name, group_by)
+        mode = policy.get(name, policy.get(gk))
+        if mode is not None:
+            mod.set_mode(mode)
+            counts[mode] = counts.get(mode, 0) + 1
+    for name, mod in attns.items():
+        mode = policy.get(name)
+        if mode is not None:
+            mod.set_mode(mode)
+            counts[mode] = counts.get(mode, 0) + 1
+    return counts
+
+
+def _extract_primary_tensor(out: Any) -> torch.Tensor:
+    if isinstance(out, torch.Tensor):
+        return out
+    if isinstance(out, (tuple, list)) and out and isinstance(out[0], torch.Tensor):
+        return out[0]
+    if hasattr(out, "logits") and isinstance(out.logits, torch.Tensor):
+        return out.logits
+    if isinstance(out, dict):
+        for k in ("logits", "loss", "last_hidden_state"):
+            if k in out and isinstance(out[k], torch.Tensor):
+                return out[k]
+    raise TypeError(f"Cannot extract primary tensor from model output of type {type(out).__name__}")
+
+
+def kl_divergence_error(out: Any, ref: Any) -> float:
+    """Mean token-level KL divergence `KL(softmax(ref) || softmax(out))` for vocabulary logits."""
+    t = _extract_primary_tensor(out).detach().float()
+    r = _extract_primary_tensor(ref).detach().float()
+    if not torch.isfinite(t).all():
+        return float("inf")
+    log_p_ref = F.log_softmax(r, dim=-1)
+    log_p_cand = F.log_softmax(t, dim=-1)
+    p_ref = log_p_ref.exp()
+    kl = (p_ref * (log_p_ref - log_p_cand)).sum(dim=-1).mean()
+    return float(max(0.0, kl.item()))
+
+
+def _default_quality_error(out: Any, ref: Any) -> float:
+    """Relative L2 error (or token-level KL divergence when outputs look like vocabulary logits `[B, T, V>=1024]`)."""
+    t = _extract_primary_tensor(out).detach().float()
+    r = _extract_primary_tensor(ref).detach().float()
+    if not torch.isfinite(t).all():
+        return float("inf")
+    if t.dim() == 3 and t.shape[-1] >= 1024:
+        return kl_divergence_error(t, r)
+    rel_l2 = float((t - r).norm() / (r.norm() + 1e-6))
+    return rel_l2
+
+
+def _call_model(model: nn.Module, sample_inputs: Any) -> Any:
+    if isinstance(sample_inputs, torch.Tensor):
+        return model(sample_inputs)
+    if isinstance(sample_inputs, dict):
+        return model(**sample_inputs)
+    if isinstance(sample_inputs, (tuple, list)):
+        return model(*sample_inputs)
+    return model(sample_inputs)
+
+
+def _pareto_front_entries(entries: Sequence[PolicyParetoEntry]) -> List[PolicyParetoEntry]:
+    """Compute non-dominated 2D frontier minimizing `(latency_ms, quality_error)`."""
+    ordered = sorted(entries, key=lambda e: (e.latency_ms, e.quality_error))
+    front: List[PolicyParetoEntry] = []
+    best_err = float("inf")
+    for e in ordered:
+        if e.quality_error < best_err - 1e-12:
+            front.append(e)
+            best_err = e.quality_error
+    return front
+
+
+def evolve_model_policy(
+    model: nn.Module,
+    sample_inputs: Any,
+    *,
+    linear_modes: Optional[Sequence[str]] = None,
+    attn_modes: Optional[Sequence[str]] = None,
+    training: bool = False,
+    loss_fn: Optional[Callable[[Any], torch.Tensor]] = None,
+    error_fn: Optional[Callable[[Any, Any], float]] = None,
+    max_error: float = 0.08,
+    max_candidates: int = 24,
+    group_by: str = "role",
+    warmup: int = 2,
+    iters: int = 8,
+    seed: int = 42,
+    apply_best: bool = True,
+    save_name: Optional[str] = None,
+) -> PolicySearchResult:
+    """Run `SurrogateMAPElites` 2D Pareto search over mixed-precision & sparsity policies on `model`.
+
+    Minimizes `(latency_ms, quality_error)` directly on the host GPU, returning the full
+    non-dominated Pareto frontier and applying the fastest policy satisfying `quality_error <= max_error`.
+    """
+    t0 = time.perf_counter()
+    if linear_modes is None:
+        linear_modes = ("bf16", "fp8_fwd", "fp8_all") if training else ("bf16", "fp8_cached", "sparse_24")
+    if attn_modes is None:
+        attn_modes = ("dense",) if training else ("dense", "window_512", "sink4_win256", "sink4_win128")
+
+    linears, attns = prepare_adaptive_model(
+        model,
+        include_linear=len(linear_modes) >= 1,
+        include_attention=len(attn_modes) >= 1,
+    )
+    schema, lin_map, attn_map = _build_policy_schema(
+        linears, attns, linear_modes=linear_modes, attn_modes=attn_modes, group_by=group_by,
+    )
+
+    def _apply_q(q: Sequence[int]) -> Dict[str, str]:
+        pol: Dict[str, str] = {}
+        for knob, idx in zip(schema.knobs, q):
+            choice = knob.choices[int(idx) % knob.limit]
+            pol[knob.name] = choice
+            if knob.group_kind == "linear":
+                for m in lin_map[knob.name]:
+                    m.set_mode(choice)
+            else:
+                for m in attn_map[knob.name]:
+                    m.set_mode(choice)
+        return pol
+
+    def _measure_step() -> Tuple[Any, float, float]:
+        is_cuda = next(model.parameters()).is_cuda
+        if training:
+            model.train()
+            # Warmup
+            for _ in range(max(1, warmup)):
+                model.zero_grad(set_to_none=True)
+                out = _call_model(model, sample_inputs)
+                loss = loss_fn(out) if loss_fn is not None else _extract_primary_tensor(out).float().pow(2).mean()
+                loss.backward()
+            if is_cuda:
+                torch.cuda.synchronize()
+                torch.cuda.reset_peak_memory_stats()
+                s, e = torch.cuda.Event(True), torch.cuda.Event(True)
+                s.record()
+                for _ in range(max(1, iters)):
+                    model.zero_grad(set_to_none=True)
+                    out = _call_model(model, sample_inputs)
+                    loss = loss_fn(out) if loss_fn is not None else _extract_primary_tensor(out).float().pow(2).mean()
+                    loss.backward()
+                e.record()
+                torch.cuda.synchronize()
+                ms = s.elapsed_time(e) / max(1, iters)
+                mem_mb = torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)
+            else:
+                ts = time.perf_counter()
+                for _ in range(max(1, iters)):
+                    model.zero_grad(set_to_none=True)
+                    out = _call_model(model, sample_inputs)
+                    loss = loss_fn(out) if loss_fn is not None else _extract_primary_tensor(out).float().pow(2).mean()
+                    loss.backward()
+                ms = (time.perf_counter() - ts) * 1000.0 / max(1, iters)
+                mem_mb = 0.0
+            return out, float(ms), float(mem_mb)
+
+        model.eval()
+        with torch.no_grad():
+            for _ in range(max(1, warmup)):
+                out = _call_model(model, sample_inputs)
+            if is_cuda:
+                torch.cuda.synchronize()
+                torch.cuda.reset_peak_memory_stats()
+                s, e = torch.cuda.Event(True), torch.cuda.Event(True)
+                s.record()
+                for _ in range(max(1, iters)):
+                    out = _call_model(model, sample_inputs)
+                e.record()
+                torch.cuda.synchronize()
+                ms = s.elapsed_time(e) / max(1, iters)
+                mem_mb = torch.cuda.max_memory_allocated() / (1024.0 * 1024.0)
+            else:
+                ts = time.perf_counter()
+                for _ in range(max(1, iters)):
+                    out = _call_model(model, sample_inputs)
+                ms = (time.perf_counter() - ts) * 1000.0 / max(1, iters)
+                mem_mb = 0.0
+        return out, float(ms), float(mem_mb)
+
+    # 1. Exact BF16 dense baseline
+    default_q = schema.default_vector()
+    base_policy = _apply_q(default_q)
+    ref_out, baseline_ms, baseline_mem_mb = _measure_step()
+    ref_tensor = _extract_primary_tensor(ref_out).detach().clone()
+
+    if not schema.knobs:
+        entry = PolicyParetoEntry(base_policy, baseline_ms, 1.0, 0.0, baseline_mem_mb, [])
+        return PolicySearchResult(
+            baseline_ms=baseline_ms, baseline_mem_mb=baseline_mem_mb,
+            best_ms=baseline_ms, best_error=0.0, best_mem_mb=baseline_mem_mb,
+            speedup_vs_bf16=1.0, best_policy=base_policy, max_error=max_error,
+            pareto_front=[entry], evaluated=1, elapsed_sec=time.perf_counter() - t0,
+            mode_counts={}, applied=apply_best,
+        )
+
+    # 2. Construct high-signal warm-start anchor policies
+    warm_starts: List[List[int]] = [list(default_q)]
+
+    def _uniform_q(target_lin: Optional[str] = None, target_attn: Optional[str] = None, keep_head_bf16: bool = False) -> List[int]:
+        q = list(default_q)
+        for i, kb in enumerate(schema.knobs):
+            if kb.group_kind == "linear" and target_lin is not None:
+                if keep_head_bf16 and any(h in kb.name.lower() for h in ("lm_head", "head", "classifier")):
+                    q[i] = 0
+                elif target_lin in kb.choices:
+                    q[i] = kb.choices.index(target_lin)
+            elif kb.group_kind == "attention" and target_attn is not None:
+                if target_attn in kb.choices:
+                    q[i] = kb.choices.index(target_attn)
+        return q
+
+    for lm in linear_modes:
+        if lm != "bf16":
+            warm_starts.append(_uniform_q(target_lin=lm, keep_head_bf16=False))
+            warm_starts.append(_uniform_q(target_lin=lm, keep_head_bf16=True))
+    for am in attn_modes:
+        if am != "dense":
+            warm_starts.append(_uniform_q(target_attn=am))
+            if "fp8_cached" in linear_modes:
+                warm_starts.append(_uniform_q(target_lin="fp8_cached", target_attn=am, keep_head_bf16=True))
+            elif "fp8_fwd" in linear_modes:
+                warm_starts.append(_uniform_q(target_lin="fp8_fwd", target_attn=am, keep_head_bf16=True))
+    # Also try keeping first & last attention dense while sparsifying middle layers (classic StreamingLLM/hybrid pattern!)
+    attn_indices = [i for i, kb in enumerate(schema.knobs) if kb.group_kind == "attention"]
+    if len(attn_indices) >= 3:
+        for am in ("sink4_win256", "window_512"):
+            q_hyb = _uniform_q(target_lin="fp8_cached" if "fp8_cached" in linear_modes else None, keep_head_bf16=True)
+            for idx_pos, ki in enumerate(attn_indices):
+                if 0 < idx_pos < len(attn_indices) - 1 and am in schema.knobs[ki].choices:
+                    q_hyb[ki] = schema.knobs[ki].choices.index(am)
+            warm_starts.append(q_hyb)
+
+    # 3. Run SurrogateMAPElites minimizing (latency_ms, error_score)
+    err_eval = error_fn if error_fn is not None else _default_quality_error
+    evaluated_entries: List[PolicyParetoEntry] = [
+        PolicyParetoEntry(
+            policy=dict(base_policy),
+            latency_ms=baseline_ms,
+            speedup_vs_bf16=1.0,
+            quality_error=0.0,
+            peak_mem_mb=baseline_mem_mb,
+            q_vec=list(default_q),
+        )
+    ]
+
+    if HAS_SKLEARN:
+        proposer = SurrogateMAPElites(schema, objective="pareto", seed=seed, beta=1.25, pool_size=1024)
+        proposer.seen.add(tuple(default_q))
+        proposer.tell(default_q, feasible=True, latency_ms=baseline_ms, mem_score=0)
+        budget_rem = max(0, int(max_candidates) - 1)
+        init_n = min(budget_rem, max(6, min(12, len(warm_starts))))
+        batch = proposer.initial_batch(init_n, warm_starts=warm_starts)
+    else:
+        proposer = None
+        seen = {tuple(default_q)}
+        batch = []
+        for ws in warm_starts:
+            t = tuple(ws)
+            if t not in seen and len(batch) < max(0, int(max_candidates) - 1):
+                seen.add(t)
+                batch.append(list(ws))
+
+    def _eval_batch(qs: Sequence[Sequence[int]]) -> None:
+        for q in qs:
+            pol = _apply_q(q)
+            try:
+                out, ms, mem_mb = _measure_step()
+                err = float(err_eval(out, ref_tensor))
+                ok = math.isfinite(ms) and ms > 0.0 and math.isfinite(err)
+            except Exception:
+                ms, mem_mb, err, ok = float("inf"), 0.0, float("inf"), False
+            if proposer is not None:
+                # Scale error by 1000 so log1p(err*1000) resolves 0.001..1.0 cleanly in 2D EHVI!
+                proposer.tell(
+                    q,
+                    feasible=ok,
+                    latency_ms=ms if ok else None,
+                    mem_score=int(round(min(err, 1e6) * 1000.0)) if ok else None,
+                )
+            if ok:
+                evaluated_entries.append(
+                    PolicyParetoEntry(
+                        policy=dict(pol),
+                        latency_ms=ms,
+                        speedup_vs_bf16=baseline_ms / max(ms, 1e-9),
+                        quality_error=err,
+                        peak_mem_mb=mem_mb,
+                        q_vec=list(q),
+                    )
+                )
+
+    _eval_batch(batch)
+    while proposer is not None and len(proposer.all_q) < max_candidates:
+        rem = max_candidates - len(proposer.all_q)
+        nxt = proposer.ask(min(4, rem))
+        if not nxt:
+            break
+        _eval_batch(nxt)
+
+    pareto_front = _pareto_front_entries(evaluated_entries)
+    feasible = [e for e in evaluated_entries if e.quality_error <= max_error]
+    best = min(feasible, key=lambda e: e.latency_ms) if feasible else evaluated_entries[0]
+
+    mode_counts: Dict[str, int] = {}
+    if apply_best:
+        _apply_q(best.q_vec)
+        for v in best.policy.values():
+            mode_counts[v] = mode_counts.get(v, 0) + 1
+    else:
+        _apply_q(default_q)
+
+    if save_name:
+        try:
+            cp = _policy_cache_path()
+            cp.parent.mkdir(parents=True, exist_ok=True)
+            data = json.loads(cp.read_text()) if cp.exists() else {}
+            data[save_name] = {
+                "best_policy": best.policy,
+                "baseline_ms": baseline_ms,
+                "best_ms": best.latency_ms,
+                "speedup_vs_bf16": best.speedup_vs_bf16,
+                "best_error": best.quality_error,
+                "max_error": max_error,
+                "pareto_front": [
+                    {
+                        "latency_ms": e.latency_ms,
+                        "speedup_vs_bf16": e.speedup_vs_bf16,
+                        "quality_error": e.quality_error,
+                        "policy": e.policy,
+                    }
+                    for e in pareto_front
+                ],
+            }
+            cp.write_text(json.dumps(data, indent=2))
+        except Exception:
+            pass
+
+    return PolicySearchResult(
+        baseline_ms=baseline_ms,
+        baseline_mem_mb=baseline_mem_mb,
+        best_ms=best.latency_ms,
+        best_error=best.quality_error,
+        best_mem_mb=best.peak_mem_mb,
+        speedup_vs_bf16=best.speedup_vs_bf16,
+        best_policy=best.policy,
+        max_error=max_error,
+        pareto_front=pareto_front,
+        evaluated=len(evaluated_entries),
+        elapsed_sec=time.perf_counter() - t0,
+        mode_counts=mode_counts,
+        applied=apply_best,
+    )
+
+
+def evolve_precision(
+    model: nn.Module,
+    sample_inputs: Any,
+    *,
+    training: bool = False,
+    include_sparse_24: bool = False,
+    loss_fn: Optional[Callable[[Any], torch.Tensor]] = None,
+    error_fn: Optional[Callable[[Any, Any], float]] = None,
+    max_error: float = 0.05,
+    max_candidates: int = 20,
+    group_by: str = "role",
+    warmup: int = 2,
+    iters: int = 8,
+    seed: int = 42,
+    apply_best: bool = True,
+    save_name: Optional[str] = None,
+) -> PolicySearchResult:
+    """Automated Mixed-Precision Pareto Search (`BF16` vs Bean `FP8` per layer/role)."""
+    if training:
+        l_modes: Tuple[str, ...] = ("bf16", "fp8_fwd", "fp8_all")
+    else:
+        l_modes = ("bf16", "fp8_cached", "sparse_24") if include_sparse_24 else ("bf16", "fp8_cached")
+    return evolve_model_policy(
+        model,
+        sample_inputs,
+        linear_modes=l_modes,
+        attn_modes=("dense",),
+        training=training,
+        loss_fn=loss_fn,
+        error_fn=error_fn,
+        max_error=max_error,
+        max_candidates=max_candidates,
+        group_by=group_by,
+        warmup=warmup,
+        iters=iters,
+        seed=seed,
+        apply_best=apply_best,
+        save_name=save_name,
+    )
+
+
+def evolve_sparsity(
+    model: nn.Module,
+    sample_inputs: Any,
+    *,
+    include_sparse_24: bool = True,
+    attn_modes: Sequence[str] = ("dense", "window_512", "sink4_win256", "sink4_win128"),
+    error_fn: Optional[Callable[[Any, Any], float]] = None,
+    max_error: float = 0.15,
+    max_candidates: int = 20,
+    group_by: str = "role",
+    warmup: int = 2,
+    iters: int = 8,
+    seed: int = 42,
+    apply_best: bool = True,
+    save_name: Optional[str] = None,
+) -> PolicySearchResult:
+    """Automated Sparsity Pareto Search (Bean `IntervalSkip` attention windows/sinks + 2:4 weight `mma.sp`)."""
+    l_modes: Tuple[str, ...] = ("bf16", "sparse_24") if include_sparse_24 else ("bf16",)
+    return evolve_model_policy(
+        model,
+        sample_inputs,
+        linear_modes=l_modes,
+        attn_modes=attn_modes,
+        training=False,
+        error_fn=error_fn,
+        max_error=max_error,
+        max_candidates=max_candidates,
+        group_by=group_by,
+        warmup=warmup,
+        iters=iters,
+        seed=seed,
+        apply_best=apply_best,
+        save_name=save_name,
+    )
+
+
+__all__ = [
+    "PolicyParetoEntry",
+    "PolicySearchResult",
+    "apply_model_policy",
+    "evolve_model_policy",
+    "evolve_precision",
+    "evolve_sparsity",
+    "kl_divergence_error",
+    "prepare_adaptive_model",
+]

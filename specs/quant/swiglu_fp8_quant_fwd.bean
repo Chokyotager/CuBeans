@@ -1,0 +1,22 @@
+// Fused SwiGLU + Per-Row Dynamic FP8 E4M3 Quantization (eliminates BF16 [R, D] round-trip before down_proj).
+//   Y[r, d] = silu(G[r, d]) * U[r, d]
+//   Scale[r] = max(max_d |Y[r, d]| / 448.0, q_eps)
+//   Q[r, d] = quant_f8e4m3(Y[r, d], Scale[r])
+bean swiglu_fp8_quant_fwd(
+    G: bf16[R, D],
+    U: bf16[R, D],
+    q_eps: f32
+) -> (Q: f8e4m3[R, D], Scale: f32[R]) {
+  par r in 0..R {
+    let amax = tile_fold d in 0..D using Max {
+      abs(G[r, d] / (1.0 + exp(-G[r, d])) * U[r, d])
+    }
+    let sc = max(amax / 448.0, q_eps)
+    Scale[r] := sc
+    par d in 0..D {
+      let g = G[r, d]
+      let y = g / (1.0 + exp(-g)) * U[r, d]
+      Q[r, d] := quant_f8e4m3(y, sc)
+    }
+  }
+}

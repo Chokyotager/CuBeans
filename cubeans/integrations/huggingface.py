@@ -6,7 +6,7 @@ from typing import Dict, Optional, Sequence
 import torch
 import torch.nn as nn
 
-from cubeans.nn import FP8Linear, GeGLUMLP, LayerNorm, RMSNorm, SwiGLUMLP
+from cubeans.nn import FP8FusedSwiGLUMLP, FP8Linear, GeGLUMLP, LayerNorm, RMSNorm, SwiGLUMLP
 
 
 _RMSNORM_CLASS_HINTS = (
@@ -145,6 +145,8 @@ def apply_to_model(
                 elif swiglu and any(h in cname for h in _SWIGLU_MLP_HINTS):
                     replacement = _wrap_gated_mlp(child, "swiglu")
                     if replacement is not None:
+                        if fp8 and isinstance(replacement, SwiGLUMLP):
+                            replacement = FP8FusedSwiGLUMLP.from_swiglu_mlp(replacement)
                         counts["swiglu_mlp"] += 1
 
                 elif geglu and any(h in cname for h in _GEGLU_MLP_HINTS):
