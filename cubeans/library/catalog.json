@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "total_specs": 152,
-  "specs_with_evolved_schedules": 135,
+  "total_specs": 153,
+  "specs_with_evolved_schedules": 138,
   "kernels": {
     "act/fused_swiglu_linear_fwd": {
       "category": "act",
@@ -7252,7 +7252,22 @@
       "name": "paged_attention_fwd",
       "rel_path": "specs/infer/paged_attention_fwd.bean",
       "spec_hash": "fde1ac2788dbadaa",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            1,
+            2,
+            0
+          ],
+          "cand_ms": 0.2735,
+          "default_ms": 0.2765,
+          "speedup_vs_default": 1.011,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
     },
     "infer/rope_kv_fp8_quant_fwd": {
       "category": "infer",
@@ -7281,7 +7296,23 @@
       "name": "chunked_grpo_kl_entropy_fwd",
       "rel_path": "specs/loss/chunked_grpo_kl_entropy_fwd.bean",
       "spec_hash": "c3b03ecb69c6de0e",
-      "schedules": {}
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            0,
+            2,
+            1
+          ],
+          "cand_ms": 25.5226,
+          "default_ms": 31.3902,
+          "speedup_vs_default": 1.23,
+          "regs": 33,
+          "spill_bytes": 0
+        }
+      }
     },
     "loss/cross_entropy_bwd": {
       "category": "loss",
@@ -13848,6 +13879,29 @@
           "default_ms": 3.5666,
           "speedup_vs_default": 3.243,
           "regs": 26,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "attention/lse_merge_2way_fwd": {
+      "category": "attention",
+      "name": "lse_merge_2way_fwd",
+      "rel_path": "specs/attention/lse_merge_2way_fwd.bean",
+      "spec_hash": "6e0875dcad5bde63",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "cand_ms": 0.0896,
+          "default_ms": 0.1449,
+          "speedup_vs_default": 1.617,
+          "regs": 29,
           "spill_bytes": 0
         }
       }

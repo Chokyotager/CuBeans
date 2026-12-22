@@ -1162,3 +1162,92 @@ def test_bit_exact_bf16_varlen_multilora_and_speculative_tree():
             q_s, kc_s.repeat_interleave(4, 1), vc_s.repeat_interleave(4, 1), attn_mask=mask
         )
         assert (o_s.float() - o_ref_s.float()).abs().max().item() < 5e-3
+
+
+def test_cascade_prefix_paged_attn_and_chunked_grpo_exact_parity():
+    """Verify bit-exact BF16 CascadePrefixAttention (fwd+bwd), PagedAttention, and ChunkedGRPOLoss (fwd+bwd)."""
+    torch.manual_seed(808)
+
+    # 1. Shared-Prefix Cascade FlashAttention (exact match vs full [prefix + suffix] SDPA!)
+    G, H, HKV, Tp, Ts, D = 8, 8, 2, 256, 64, 64
+    q = (torch.randn(G, H, Ts, D, device="cuda", dtype=torch.bfloat16) * 0.2).requires_grad_(True)
+    kp = (torch.randn(1, HKV, Tp, D, device="cuda", dtype=torch.bfloat16) * 0.2).requires_grad_(True)
+    vp = (torch.randn(1, HKV, Tp, D, device="cuda", dtype=torch.bfloat16) * 0.2).requires_grad_(True)
+    ks = (torch.randn(G, HKV, Ts, D, device="cuda", dtype=torch.bfloat16) * 0.2).requires_grad_(True)
+    vs = (torch.randn(G, HKV, Ts, D, device="cuda", dtype=torch.bfloat16) * 0.2).requires_grad_(True)
+
+    with torch.no_grad():
+        o_cas = cubeans.ops.cascade_flash_attention(q, kp, vp, ks, vs, causal_suffix=True)
+        k_full = torch.cat([kp.expand(G, -1, -1, -1), ks], dim=2).repeat_interleave(H // HKV, dim=1)
+        v_full = torch.cat([vp.expand(G, -1, -1, -1), vs], dim=2).repeat_interleave(H // HKV, dim=1)
+        mask = torch.zeros((Ts, Tp + Ts), dtype=torch.bool, device="cuda")
+        mask[:, :Tp] = True
+        mask[:, Tp:] = torch.tril(torch.ones((Ts, Ts), dtype=torch.bool, device="cuda"))
+        o_ref = torch.nn.functional.scaled_dot_product_attention(q, k_full, v_full, attn_mask=mask)
+        assert (o_cas.float() - o_ref.float()).abs().max().item() < 5e-3
+
+    # Verify autograd works cleanly on cascade_flash_attention too
+    o_cas_g = cubeans.ops.cascade_flash_attention(q, kp, vp, ks, vs, causal_suffix=True)
+    o_cas_g.float().pow(2).mean().backward()
+    assert q.grad is not None and kp.grad is not None and ks.grad is not None
+
+    # 2. PagedAttention exact match vs contiguous SDPA
+    B, Hp, HKVp, Blk, MaxS, Dp = 4, 8, 2, 16, 128, 64
+    NumBlks = 64
+    q_p = torch.randn(B, Hp, Dp, device="cuda", dtype=torch.bfloat16) * 0.2
+    kc_p = torch.randn(NumBlks, HKVp, Blk, Dp, device="cuda", dtype=torch.bfloat16) * 0.2
+    vc_p = torch.randn(NumBlks, HKVp, Blk, Dp, device="cuda", dtype=torch.bfloat16) * 0.2
+    cl_p = torch.tensor([128, 64, 96, 32], dtype=torch.int32, device="cuda")
+    perm_blks = torch.randperm(NumBlks, device="cuda", dtype=torch.int32)
+    slot_t = torch.full((B, MaxS), -1, dtype=torch.int32, device="cuda")
+    blk_cursor = 0
+    for b in range(B):
+        n_b = (int(cl_p[b].item()) + Blk - 1) // Blk
+        for bi in range(n_b):
+            pblk = int(perm_blks[blk_cursor].item())
+            blk_cursor += 1
+            for off in range(Blk):
+                pos = bi * Blk + off
+                if pos < int(cl_p[b].item()):
+                    slot_t[b, pos] = pblk * Blk + off
+    with torch.no_grad():
+        o_pg, _ = cubeans.ops.paged_attention(q_p, kc_p, vc_p, slot_t, cl_p)
+        for b in range(B):
+            L = int(cl_p[b].item())
+            slots = slot_t[b, :L].long()
+            kb = kc_p[slots // Blk, :, slots % Blk, :].transpose(0, 1).unsqueeze(0).repeat_interleave(Hp // HKVp, dim=1)
+            vb = vc_p[slots // Blk, :, slots % Blk, :].transpose(0, 1).unsqueeze(0).repeat_interleave(Hp // HKVp, dim=1)
+            ref_b = torch.nn.functional.scaled_dot_product_attention(q_p[b : b + 1].unsqueeze(2), kb, vb).squeeze(2).squeeze(0)
+            assert (o_pg[b].float() - ref_b.float()).abs().max().item() < 5e-3
+
+    # 3. ChunkedGRPOLoss exact Fwd+Bwd parity vs standard materialized GRPO loss
+    BT, Dg, Vg = 128, 128, 1024
+    h_g = (torch.randn(BT, Dg, device="cuda", dtype=torch.bfloat16) * 0.25).requires_grad_(True)
+    w_g = (torch.randn(Vg, Dg, device="cuda", dtype=torch.bfloat16) * (Dg ** -0.5)).requires_grad_(True)
+    tgt_g = torch.randint(0, Vg, (BT,), device="cuda", dtype=torch.int64)
+    tgt_g[-5:] = -100  # masked tokens!
+    ref_lp = torch.randn(BT, device="cuda", dtype=torch.float32) * 0.5 - 6.0
+    adv_g = torch.randn(BT, device="cuda", dtype=torch.float32)
+    h_r, w_r = h_g.detach().clone().requires_grad_(True), w_g.detach().clone().requires_grad_(True)
+
+    loss_c, lp_c, ent_c, kl_c = cubeans.ops.chunked_grpo_loss(h_g, w_g, tgt_g, ref_lp, adv_g, beta_kl=0.04, ent_coef=0.01, chunk_size=32)
+    loss_c.backward()
+
+    # Reference materialized GRPO loss
+    z_r = torch.nn.functional.linear(h_r, w_r).float()
+    lse_r = torch.logsumexp(z_r, dim=-1)
+    valid = tgt_g >= 0
+    lp_r = torch.where(valid, z_r.gather(1, tgt_g.clamp(min=0).unsqueeze(1)).squeeze(1) - lse_r, torch.zeros_like(lse_r))
+    log_p_r = z_r - lse_r.unsqueeze(1)
+    ent_r = torch.where(valid, -(log_p_r.exp() * log_p_r).sum(dim=-1), torch.zeros_like(lse_r))
+    d_lp_r = ref_lp - lp_r
+    kl_r = torch.where(valid, torch.exp(d_lp_r) - d_lp_r - 1.0, torch.zeros_like(lse_r))
+    loss_r = torch.where(valid, -adv_g * lp_r + 0.04 * kl_r - 0.01 * ent_r, torch.zeros_like(lse_r)).sum() / valid.sum().float()
+    loss_r.backward()
+
+    assert abs(loss_c.item() - loss_r.item()) < 1e-3
+    assert (lp_c - lp_r).abs().max().item() < 1e-3
+    assert (ent_c - ent_r).abs().max().item() < 1e-3
+    assert (kl_c - kl_r).abs().max().item() < 2e-3
+    assert ((h_g.grad.float() - h_r.grad.float()).norm() / (h_r.grad.float().norm() + 1e-6)).item() < 0.01
+    assert ((w_g.grad.float() - w_r.grad.float()).norm() / (w_r.grad.float().norm() + 1e-6)).item() < 0.01

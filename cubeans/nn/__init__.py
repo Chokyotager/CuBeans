@@ -20,7 +20,14 @@ from cubeans.nn.sparse import (
     prune_24_magnitude,
     supports_sparse_24,
 )
-from cubeans.nn.exact import MultiLoRALinear, SpeculativeTreeAttention, VarlenFlashAttention
+from cubeans.nn.exact import (
+    CascadePrefixAttention,
+    ChunkedGRPOLoss,
+    MultiLoRALinear,
+    PagedAttention,
+    SpeculativeTreeAttention,
+    VarlenFlashAttention,
+)
 from cubeans.nn.ssm import ChunkedSSDAttention, MLAAbsorbedDecode
 
 
@@ -320,6 +327,8 @@ __all__ = [
     "ATTN_SPARSITY_MODES",
     "AdaptiveLinear",
     "AdaptiveSparseAttention",
+    "CascadePrefixAttention",
+    "ChunkedGRPOLoss",
     "ChunkedSSDAttention",
     "CrossEntropyLoss",
     "FP8FusedSwiGLUMLP",
@@ -335,6 +344,7 @@ __all__ = [
     "MLAAbsorbedDecode",
     "Mamba2Scan",
     "MultiLoRALinear",
+    "PagedAttention",
     "QKNormRoPE",
     "RMSNorm",
     "ResidualRMSNorm",

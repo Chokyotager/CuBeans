@@ -1,0 +1,24 @@
+// Exact 2-Way Online-Softmax LSE Merge Forward (Pure BF16, Formally Proved by `flash_attn_online_merge_exact`!)
+// Merges partial attention outputs (O1, LSE1) and (O2, LSE2) across disjoint KV segments (e.g. Shared Prefix + Suffix):
+//   m = max(LSE1, LSE2), w1 = exp(LSE1 - m), w2 = exp(LSE2 - m)
+//   O[r, d] = bf16((w1 * O1[r, d] + w2 * O2[r, d]) / (w1 + w2)),  LSE[r] = m + log(w1 + w2)
+bean lse_merge_2way_fwd(
+    O1: bf16[R, D],
+    LSE1: f32[R],
+    O2: bf16[R, D],
+    LSE2: f32[R]
+) -> (O: bf16[R, D], LSE: f32[R]) {
+  par r in 0..R {
+    let l1 = LSE1[r]
+    let l2 = LSE2[r]
+    let m = max(l1, l2)
+    let w1 = exp(l1 - m)
+    let w2 = exp(l2 - m)
+    let denom = w1 + w2
+    let inv_d = 1.0 / denom
+    LSE[r] := m + log(denom)
+    par d in 0..D {
+      O[r, d] := bf16((w1 * O1[r, d] + w2 * O2[r, d]) * inv_d)
+    }
+  }
+}

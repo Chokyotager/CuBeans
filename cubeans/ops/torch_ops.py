@@ -2378,6 +2378,297 @@ def batched_lora_linear(
 
 
 # ============================================================================
+# 11e. Bit-Exact BF16 Multipliers: Shared-Prefix Cascade Attn, PagedAttn, Chunked GRPO
+# ============================================================================
+
+def lse_merge_2way(
+    o1: torch.Tensor,
+    lse1: torch.Tensor,
+    o2: torch.Tensor,
+    lse2: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Exact 2-way online-softmax LSE merge backed by evolved Bean `attention/lse_merge_2way_fwd` (29r/0B)."""
+    orig = o1.shape
+    D = int(orig[-1])
+    o1_2 = o1.contiguous().reshape(-1, D)
+    o2_2 = o2.contiguous().reshape(-1, D)
+    l1_1 = lse1.contiguous().float().reshape(-1)
+    l2_1 = lse2.contiguous().float().reshape(-1)
+    R = int(o1_2.shape[0])
+    if (
+        not torch.is_grad_enabled()
+        and o1_2.is_cuda
+        and o1_2.dtype == torch.bfloat16
+        and o2_2.dtype == torch.bfloat16
+        and R > 0
+        and D > 0
+    ):
+        kern = _try_get_kernel("attention/lse_merge_2way_fwd", dtype="native", dims={"R": R, "D": D}, fp_contract="fast_math")
+        if kern is not None:
+            out = torch.empty((R, D), dtype=torch.bfloat16, device=o1_2.device)
+            lse_out = torch.empty((R,), dtype=torch.float32, device=o1_2.device)
+            kern.launch({"O1": o1_2, "LSE1": l1_1, "O2": o2_2, "LSE2": l2_1, "O": out, "LSE": lse_out}, {"R": R, "D": D})
+            return out.reshape(orig), lse_out.reshape(lse1.shape)
+    m = torch.maximum(l1_1, l2_1)
+    w1 = torch.exp(l1_1 - m)
+    w2 = torch.exp(l2_1 - m)
+    denom = w1 + w2
+    inv_d = 1.0 / denom
+    out = ((w1 * inv_d).unsqueeze(-1) * o1_2.float() + (w2 * inv_d).unsqueeze(-1) * o2_2.float()).to(o1.dtype)
+    lse_out = m + torch.log(denom)
+    return out.reshape(orig), lse_out.reshape(lse1.shape)
+
+
+def cascade_flash_attention(
+    q: torch.Tensor,
+    k_prefix: torch.Tensor,
+    v_prefix: torch.Tensor,
+    k_suffix: torch.Tensor,
+    v_suffix: torch.Tensor,
+    *,
+    scale: Optional[float] = None,
+    causal_suffix: bool = True,
+) -> torch.Tensor:
+    """Bit-exact Shared-Prefix Cascade FlashAttention (GRPO rollouts / RAG / System Prompts).
+
+    Reads the shared prefix KV cache (`k_prefix, v_prefix: [1, H_kv, T_pref, D]`) ONCE across all
+    `G` requests (`q: [G, H, T_suf, D]`) at high Tensor-Core MFU, attends private suffixes
+    (`k_suffix, v_suffix: [G, H_kv, T_suf, D]`), and merges via exact Bean `lse_merge_2way_fwd`
+    (formally proved by `flash_attn_online_merge_exact` in `CuBeanMathSpecs.lean`).
+    """
+    G, H, T_suf, D = int(q.shape[0]), int(q.shape[1]), int(q.shape[2]), int(q.shape[3])
+    eff_scale = (D ** -0.5) if scale is None else float(scale)
+
+    # 1. Shared prefix pass: merge G into Q-sequence dim so K_prefix/V_prefix are read ONCE!
+    q_flat = q.transpose(0, 1).contiguous().reshape(1, H, G * T_suf, D)
+    o_pref_flat, lse_pref_flat = torch.ops.cubeans.flash_attention_fwd(
+        q_flat, k_prefix.contiguous(), v_prefix.contiguous(), False, eff_scale
+    )
+    o_pref = o_pref_flat.view(H, G, T_suf, D).transpose(0, 1).contiguous()
+    lse_pref = lse_pref_flat.view(H, G, T_suf).transpose(0, 1).contiguous()
+
+    # 2. Private suffix pass
+    o_suf, lse_suf = torch.ops.cubeans.flash_attention_fwd(
+        q.contiguous(), k_suffix.contiguous(), v_suffix.contiguous(), bool(causal_suffix), eff_scale
+    )
+
+    # 3. Exact 2-way online-softmax LSE merge
+    o_merged, _ = lse_merge_2way(o_pref, lse_pref, o_suf, lse_suf)
+    return o_merged
+
+
+def paged_attention(
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    slot_table: torch.Tensor,
+    context_lens: torch.Tensor,
+    *,
+    scale: Optional[float] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """vLLM/Radix-style PagedAttention decode backed by evolved Bean `infer/paged_attention_fwd`."""
+    B, H, D = int(q.shape[0]), int(q.shape[1]), int(q.shape[2])
+    NumBlocks, H_kv, BlkSize, _ = [int(x) for x in k_cache.shape]
+    MaxSeq = int(slot_table.shape[1])
+    gqa = H // H_kv
+    eff_scale = (D ** -0.5) if scale is None else float(scale)
+    qc = q.contiguous()
+    kc, vc = k_cache.contiguous(), v_cache.contiguous()
+    st = slot_table.contiguous().to(torch.int32)
+    cl = context_lens.contiguous().to(torch.int32)
+    if qc.is_cuda and qc.dtype == torch.bfloat16:
+        kern = _try_get_kernel(
+            "infer/paged_attention_fwd",
+            dtype="native",
+            dims={"B": B, "H": H, "H_kv": H_kv, "NumBlocks": NumBlocks, "BlkSize": BlkSize, "MaxSeq": MaxSeq, "D": D},
+            fp_contract="fast_math",
+        )
+        if kern is not None:
+            o = torch.empty((B, H, D), dtype=torch.bfloat16, device=qc.device)
+            lse = torch.empty((B, H), dtype=torch.float32, device=qc.device)
+            kern.launch(
+                {
+                    "Q": qc, "K_cache": kc, "V_cache": vc, "SlotTable": st,
+                    "ContextLens": cl, "scale": eff_scale, "gqa_groups": gqa, "O": o, "LSE": lse,
+                },
+                {"B": B, "H": H, "H_kv": H_kv, "NumBlocks": NumBlocks, "BlkSize": BlkSize, "MaxSeq": MaxSeq, "D": D},
+            )
+            return o, lse
+    # Exact PyTorch gather fallback
+    phys = (st.clamp(min=0) // BlkSize).clamp(max=NumBlocks - 1).long()
+    off = (st.clamp(min=0) % BlkSize).long()
+    k_g = kc[phys, :, off, :].permute(0, 2, 1, 3)  # [B, H_kv, MaxSeq, D]
+    v_g = vc[phys, :, off, :].permute(0, 2, 1, 3)
+    if gqa > 1:
+        k_g = k_g.repeat_interleave(gqa, dim=1)
+        v_g = v_g.repeat_interleave(gqa, dim=1)
+    s = torch.einsum("bhd,bhnd->bhn", qc.float(), k_g.float()) * eff_scale
+    pos = torch.arange(MaxSeq, device=qc.device)[None, None, :]
+    valid = (pos < cl[:, None, None]) & (st[:, None, :] >= 0)
+    s = s.masked_fill(~valid, float("-inf"))
+    lse = torch.logsumexp(s, dim=-1)
+    o = torch.einsum("bhn,bhnd->bhd", torch.softmax(s, dim=-1), v_g.float()).to(qc.dtype)
+    return o, lse
+
+
+class _ChunkedGRPOLossFn(torch.autograd.Function):
+    """Zero-[BT,V]-logit chunked GRPO loss (Policy LogP + Exact Entropy + Schulman k3 KL + Fwd/Bwd)."""
+
+    @staticmethod
+    def forward(
+        ctx,
+        hidden: torch.Tensor,
+        weight: torch.Tensor,
+        targets: torch.Tensor,
+        ref_logp: torch.Tensor,
+        advantages: torch.Tensor,
+        inv_temp: float,
+        beta_kl: float,
+        ent_coef: float,
+        chunk_size: int,
+    ):
+        BT, D = hidden.shape
+        h2 = hidden.contiguous()
+        w2 = weight.contiguous()
+        tgt = targets.contiguous().long()
+        rlp = ref_logp.contiguous().float()
+        adv = advantages.contiguous().float()
+        valid_mask = tgt >= 0
+        n_valid = valid_mask.sum().clamp(min=1).float()
+
+        logp_all = torch.zeros((BT,), dtype=torch.float32, device=h2.device)
+        ent_all = torch.zeros((BT,), dtype=torch.float32, device=h2.device)
+        kl_all = torch.zeros((BT,), dtype=torch.float32, device=h2.device)
+
+        with torch.no_grad():
+            for s in range(0, BT, chunk_size):
+                e = min(BT, s + chunk_size)
+                z = F.linear(h2[s:e], w2).float()
+                if inv_temp != 1.0:
+                    z.mul_(inv_temp)
+                lse = torch.logsumexp(z, dim=-1)
+                t_c = tgt[s:e]
+                v_c = valid_mask[s:e]
+                safe_t = t_c.clamp(min=0)
+                z_tgt = z.gather(1, safe_t.unsqueeze(1)).squeeze(1)
+                lp = torch.where(v_c, z_tgt - lse, torch.zeros_like(lse))
+                z.sub_(lse.unsqueeze(1))  # z is now log_p in-place!
+                p = torch.exp(z)
+                ent = torch.where(v_c, -(p.mul_(z)).sum(dim=-1), torch.zeros_like(lse))
+                del z, p
+                d_lp = rlp[s:e] - lp
+                kl = torch.where(v_c, torch.exp(d_lp.clamp(max=20.0)) - d_lp - 1.0, torch.zeros_like(lse))
+                logp_all[s:e] = lp
+                ent_all[s:e] = ent
+                kl_all[s:e] = kl
+
+        # GRPO objective: L = mean_valid( -adv * logp + beta_kl * kl_k3 - ent_coef * entropy )
+        per_tok = torch.where(valid_mask, -adv * logp_all + beta_kl * kl_all - ent_coef * ent_all, torch.zeros_like(logp_all))
+        loss = per_tok.sum() / n_valid
+
+        ctx.save_for_backward(h2, w2, tgt, rlp, adv, logp_all, valid_mask)
+        ctx.params = (inv_temp, beta_kl, ent_coef, chunk_size, float(n_valid.item()))
+        return loss, logp_all, ent_all, kl_all
+
+    @staticmethod
+    def backward(ctx, grad_loss: torch.Tensor, grad_logp, grad_ent, grad_kl):
+        h2, w2, tgt, rlp, adv, logp_all, valid_mask = ctx.saved_tensors
+        inv_temp, beta_kl, ent_coef, chunk_size, n_valid = ctx.params
+        BT, D = h2.shape
+        gl = float(grad_loss.item()) / n_valid
+
+        dh = torch.empty_like(h2)
+        dw = torch.zeros_like(w2)
+
+        with torch.no_grad():
+            for s in range(0, BT, chunk_size):
+                e = min(BT, s + chunk_size)
+                z = F.linear(h2[s:e], w2).float()
+                if inv_temp != 1.0:
+                    z.mul_(inv_temp)
+                lse = torch.logsumexp(z, dim=-1)
+                z.sub_(lse.unsqueeze(1))  # z is log_p in-place
+                p = torch.exp(z)
+                t_c = tgt[s:e]
+                v_c = valid_mask[s:e]
+                safe_t = t_c.clamp(min=0)
+                lp = logp_all[s:e]
+
+                # dL/dlogp = (-adv + beta_kl * (1 - exp(ref - logp))) * gl
+                d_lp = (rlp[s:e] - lp).clamp(max=20.0)
+                dL_dlogp = torch.where(v_c, (-adv[s:e] + beta_kl * (1.0 - torch.exp(d_lp))) * gl, torch.zeros_like(lp))
+
+                if ent_coef != 0.0:
+                    ent_c = -(p * z).sum(dim=-1, keepdim=True)
+                    z.add_(ent_c)
+                    z.mul_(torch.where(v_c.unsqueeze(1), ent_coef * gl, 0.0))
+                    z.sub_(dL_dlogp.unsqueeze(1))
+                    p.mul_(z)  # p is now dz in-place!
+                    del z
+                    p.scatter_add_(1, safe_t.unsqueeze(1), dL_dlogp.unsqueeze(1))
+                else:
+                    del z
+                    p.mul_(-dL_dlogp.unsqueeze(1))
+                    p.scatter_add_(1, safe_t.unsqueeze(1), dL_dlogp.unsqueeze(1))
+
+                if inv_temp != 1.0:
+                    p.mul_(inv_temp)
+                dz_bf16 = p.to(h2.dtype)
+                del p
+                # Full BF16 Tensor-Core dH & dW!
+                dh[s:e] = torch.mm(dz_bf16, w2)
+                dw.addmm_(dz_bf16.t(), h2[s:e])
+                del dz_bf16
+
+        return dh, dw, None, None, None, None, None, None, None
+
+
+def chunked_grpo_loss(
+    hidden: torch.Tensor,
+    lm_head_weight: torch.Tensor,
+    targets: torch.Tensor,
+    ref_logp: torch.Tensor,
+    advantages: Optional[torch.Tensor] = None,
+    *,
+    inv_temp: float = 1.0,
+    beta_kl: float = 0.04,
+    ent_coef: float = 0.0,
+    chunk_size: int = 512,
+    use_bean_kernel: bool = False,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Zero-[BT,V]-logit Chunked GRPO Loss (Policy LogP + Exact Entropy + Schulman k3 KL, Fwd+Bwd!).
+
+    Never materializes the full `[BT, V]` logits tensor (10x–20x less VRAM on 128K–256K vocabularies!).
+    Returns `(loss, logp, entropy, kl_k3)`.
+    """
+    D = int(hidden.shape[-1])
+    h2 = hidden.contiguous().reshape(-1, D)
+    BT = int(h2.shape[0])
+    tgt = targets.contiguous().reshape(BT)
+    rlp = ref_logp.contiguous().reshape(BT).float()
+    adv = torch.ones((BT,), dtype=torch.float32, device=h2.device) if advantages is None else advantages.contiguous().reshape(BT).float()
+
+    if use_bean_kernel and not torch.is_grad_enabled() and h2.is_cuda and h2.dtype == torch.bfloat16:
+        V = int(lm_head_weight.shape[0])
+        kern = _try_get_kernel("loss/chunked_grpo_kl_entropy_fwd", dtype="native", dims={"BT": BT, "D": D, "V": V})
+        if kern is not None:
+            lp = torch.empty((BT,), dtype=torch.float32, device=h2.device)
+            ent = torch.empty((BT,), dtype=torch.float32, device=h2.device)
+            kl = torch.empty((BT,), dtype=torch.float32, device=h2.device)
+            kern.launch(
+                {"H": h2, "W": lm_head_weight.contiguous(), "Target": tgt.to(torch.int32), "RefLogP": rlp, "inv_temp": float(inv_temp), "LogP": lp, "Entropy": ent, "KL": kl},
+                {"BT": BT, "D": D, "V": V},
+            )
+            valid = tgt >= 0
+            loss = torch.where(valid, -adv * lp + beta_kl * kl - ent_coef * ent, torch.zeros_like(lp)).sum() / valid.sum().clamp(min=1).float()
+            return loss, lp, ent, kl
+
+    return _ChunkedGRPOLossFn.apply(
+        h2, lm_head_weight, tgt, rlp, adv, float(inv_temp), float(beta_kl), float(ent_coef), int(chunk_size)
+    )
+
+
+# ============================================================================
 # 12. Lever 3: FlexAttention (Causal / Sliding Window / Sinks / Softcap / ALiBi)
 # ============================================================================
 

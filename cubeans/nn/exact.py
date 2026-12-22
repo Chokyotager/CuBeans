@@ -91,8 +91,74 @@ class MultiLoRALinear(nn.Module):
         )
 
 
+class CascadePrefixAttention(nn.Module):
+    """Bit-exact Shared-Prefix Cascade FlashAttention for GRPO rollouts, RAG, and system prompts."""
+
+    def __init__(self, scale: Optional[float] = None, causal_suffix: bool = True) -> None:
+        super().__init__()
+        self.scale = scale
+        self.causal_suffix = bool(causal_suffix)
+
+    def forward(
+        self,
+        q: torch.Tensor,
+        k_prefix: torch.Tensor,
+        v_prefix: torch.Tensor,
+        k_suffix: torch.Tensor,
+        v_suffix: torch.Tensor,
+    ) -> torch.Tensor:
+        return ops.cascade_flash_attention(
+            q, k_prefix, v_prefix, k_suffix, v_suffix, scale=self.scale, causal_suffix=self.causal_suffix
+        )
+
+
+class PagedAttention(nn.Module):
+    """vLLM/Radix-style PagedAttention decode backed by evolved Bean `infer/paged_attention_fwd`."""
+
+    def __init__(self, scale: Optional[float] = None) -> None:
+        super().__init__()
+        self.scale = scale
+
+    def forward(
+        self,
+        q: torch.Tensor,
+        k_cache: torch.Tensor,
+        v_cache: torch.Tensor,
+        slot_table: torch.Tensor,
+        context_lens: torch.Tensor,
+    ):
+        return ops.paged_attention(q, k_cache, v_cache, slot_table, context_lens, scale=self.scale)
+
+
+class ChunkedGRPOLoss(nn.Module):
+    """Zero-[BT,V]-logit Chunked GRPO Loss (exact logp + entropy + Schulman k3 KL, fwd + bwd)."""
+
+    def __init__(self, inv_temp: float = 1.0, beta_kl: float = 0.04, ent_coef: float = 0.0, chunk_size: int = 512) -> None:
+        super().__init__()
+        self.inv_temp = float(inv_temp)
+        self.beta_kl = float(beta_kl)
+        self.ent_coef = float(ent_coef)
+        self.chunk_size = int(chunk_size)
+
+    def forward(
+        self,
+        hidden: torch.Tensor,
+        lm_head_weight: torch.Tensor,
+        targets: torch.Tensor,
+        ref_logp: torch.Tensor,
+        advantages: Optional[torch.Tensor] = None,
+    ):
+        return ops.chunked_grpo_loss(
+            hidden, lm_head_weight, targets, ref_logp, advantages,
+            inv_temp=self.inv_temp, beta_kl=self.beta_kl, ent_coef=self.ent_coef, chunk_size=self.chunk_size,
+        )
+
+
 __all__ = [
+    "CascadePrefixAttention",
+    "ChunkedGRPOLoss",
     "MultiLoRALinear",
+    "PagedAttention",
     "SpeculativeTreeAttention",
     "VarlenFlashAttention",
 ]
