@@ -1345,3 +1345,109 @@ def test_bio_alphafold3_openbind_primitives_parity():
         assert ta_mod(z).shape == (N, N, 128)
         assert tm_mod(z).shape == (N, N, 128)
         assert pf_mod(z).shape == (N, N, 128)
+
+
+def test_frontier_13_default_kernels_parity():
+    """Verify all 13 newly added Bio, MoE/FP8, Serving, Parallel SSM, and Video DiT default kernels."""
+    torch.manual_seed(1234)
+    with torch.no_grad():
+        # 1. Bio: OuterProductMean, PairDistogramRBF, BioAdaLNSigmoid, IPAPointAttn
+        a_t = torch.randn(128, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        b_t = torch.randn(128, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        opm = cubeans.ops.outer_product_mean(a_t, b_t)
+        opm_r = torch.matmul(a_t.float(), b_t.float().T) / 64.0
+        assert (opm.float() - opm_r).abs().max().item() < 5e-3
+
+        coords = torch.randn(2, 32, 3, device="cuda", dtype=torch.bfloat16) * 5.0
+        centers = torch.linspace(0.0, 20.0, 16, device="cuda", dtype=torch.float32)
+        rbf = cubeans.ops.pair_distogram_rbf(coords, centers, inv_2sigma2=0.5)
+        diff = coords.float().unsqueeze(2) - coords.float().unsqueeze(1)
+        dist = torch.sqrt((diff * diff).sum(-1) + 1e-8)
+        rbf_r = torch.exp(-((dist.unsqueeze(-1) - centers.view(1, 1, 1, 16)) ** 2) * 0.5)
+        assert (rbf.float() - rbf_r).abs().max().item() < 1e-2
+
+        x = torch.randn(64, 128, device="cuda", dtype=torch.bfloat16) * 0.5
+        sc = torch.randn(64, 128, device="cuda", dtype=torch.bfloat16) * 0.5
+        sh = torch.randn(64, 128, device="cuda", dtype=torch.bfloat16) * 0.5
+        ba = cubeans.ops.bio_adaln_sigmoid(x, sc, sh)
+        mu = x.float().mean(-1, keepdim=True)
+        var = ((x.float() - mu) ** 2).mean(-1, keepdim=True)
+        ba_r = (x.float() - mu) * torch.rsqrt(var + 1e-5) * torch.sigmoid(sc.float()) + sh.float()
+        assert (ba.float() - ba_r).abs().max().item() < 2e-2
+
+        qa = torch.randn(2, 4, 64, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        ka = torch.randn(2, 4, 64, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        va = torch.randn(2, 4, 64, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        pb = torch.randn(2, 4, 64, 64, device="cuda", dtype=torch.bfloat16) * 0.1
+        qn = torch.rand(2, 4, 64, device="cuda", dtype=torch.float32)
+        kn = torch.rand(2, 4, 64, device="cuda", dtype=torch.float32)
+        ipa = cubeans.ops.ipa_point_attn(qa, ka, va, pb, qn, kn, w_pt=0.1)
+        ipa_s = torch.matmul(qa.float(), ka.float().transpose(-1, -2)) + pb.float() - 0.1 * (qn.unsqueeze(-1) + kn.unsqueeze(-2))
+        ipa_r = torch.matmul(torch.softmax(ipa_s, dim=-1), va.float())
+        assert (ipa.float() - ipa_r).abs().max().item() < 5e-3
+
+        # 2. MoE: FP8 Grouped GEMM, BF16 Bwd dX, Top-K Renorm
+        xm = torch.randn(4, 64, 128, device="cuda", dtype=torch.bfloat16) * 0.2
+        wm = torch.randn(4, 128, 128, device="cuda", dtype=torch.bfloat16) * 0.2
+        ym8 = cubeans.ops.moe_grouped_gemm_fp8(xm, wm)
+        ym_r = torch.bmm(xm.float(), wm.float().transpose(1, 2))
+        assert ((ym8.float() - ym_r).norm() / (ym_r.norm() + 1e-6)).item() < 0.08
+
+        dxm = cubeans.ops.moe_grouped_gemm_bwd_dx(xm, wm)
+        assert ((dxm.float() - ym_r).norm() / (ym_r.norm() + 1e-6)).item() < 0.01
+
+        tl = torch.randn(256, 8, device="cuda", dtype=torch.bfloat16)
+        tw = cubeans.ops.moe_topk_renorm(tl, inv_temp=1.0)
+        assert (tw.float() - torch.softmax(tl.float(), dim=-1)).abs().max().item() < 1e-2
+
+        # 3. Serving: PagedAttention FP8 & NSA Block-Sparse Attention
+        B, H, Hkv, NB, BS, MS, D = 4, 8, 2, 32, 16, 64, 64
+        qp = torch.randn(B, H, D, device="cuda", dtype=torch.bfloat16) * 0.2
+        kf = torch.randn(NB, Hkv, BS, D, device="cuda", dtype=torch.bfloat16) * 0.2
+        vf = torch.randn(NB, Hkv, BS, D, device="cuda", dtype=torch.bfloat16) * 0.2
+        kc8, vc8 = kf.to(torch.float8_e4m3fn), vf.to(torch.float8_e4m3fn)
+        ks = torch.ones((NB, Hkv, BS), device="cuda", dtype=torch.float32)
+        vs = torch.ones((NB, Hkv, BS), device="cuda", dtype=torch.float32)
+        st = torch.arange(MS, device="cuda", dtype=torch.int32).unsqueeze(0).expand(B, MS).contiguous()
+        cl = torch.full((B,), 48, device="cuda", dtype=torch.int32)
+        op8, lse8 = cubeans.ops.paged_attention_fp8(qp, kc8, vc8, ks, vs, st, cl)
+        op8_r, _ = cubeans.ops.paged_attention_fp8(qp.cpu(), kc8.cpu(), vc8.cpu(), ks.cpu(), vs.cpu(), st.cpu(), cl.cpu())
+        assert (op8.float().cpu() - op8_r.float()).abs().max().item() < 1e-2
+
+        qn_s = torch.randn(2, 4, 8, 64, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        kn_s = torch.randn(2, 4, 8, 128, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        vn_s = torch.randn(2, 4, 8, 128, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        onsa = cubeans.ops.nsa_block_sparse_attn(qn_s, kn_s, vn_s)
+        onsa_r = torch.matmul(torch.softmax(torch.matmul(qn_s.float(), kn_s.float().transpose(-1, -2)) * (64**-0.5), dim=-1), vn_s.float())
+        assert (onsa.float() - onsa_r).abs().max().item() < 5e-3
+
+        # 4. Parallel SSM & Video DiT: GatedDeltaNet Chunk, 3D Video Sliding-Tile Attn, AdaLN+Gate+Res, 3D Axial RoPE
+        qg = torch.randn(2, 4, 4, 32, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        kg = torch.randn(2, 4, 4, 32, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        vg = torch.randn(2, 4, 4, 32, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        lg = -torch.rand(2, 4, 4, 32, device="cuda", dtype=torch.float32).cumsum(-1) * 0.05
+        og = cubeans.ops.gated_deltanet_chunk(qg, kg, vg, lg)
+        og_r = cubeans.ops.gated_deltanet_chunk(qg.cpu(), kg.cpu(), vg.cpu(), lg.cpu())
+        assert (og.float().cpu() - og_r.float()).abs().max().item() < 2e-2
+
+        qv = torch.randn(2, 4, 256, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        kv = torch.randn(2, 4, 256, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        vv = torch.randn(2, 4, 256, 64, device="cuda", dtype=torch.bfloat16) * 0.2
+        ov = cubeans.ops.block_sparse_3d_video_attn(qv, kv, vv, half_win=32)
+        ov_r = cubeans.ops.block_sparse_3d_video_attn(qv.cpu(), kv.cpu(), vv.cpu(), half_win=32)
+        assert (ov.float().cpu() - ov_r.float()).abs().max().item() < 5e-3
+
+        sub = torch.randn(64, 128, device="cuda", dtype=torch.bfloat16) * 0.5
+        gt = torch.randn(64, 128, device="cuda", dtype=torch.bfloat16) * 0.5
+        out_r, ny_r = cubeans.ops.adaln_gate_residual(x, sub, gt, sc, sh)
+        out_ref, ny_ref = cubeans.ops.adaln_gate_residual(x.cpu(), sub.cpu(), gt.cpu(), sc.cpu(), sh.cpu())
+        assert (out_r.float().cpu() - out_ref.float()).abs().max().item() < 1e-2
+        assert (ny_r.float().cpu() - ny_ref.float()).abs().max().item() < 2e-2
+
+        qr3 = torch.randn(2, 4, 4, 8, 8, 2, 16, device="cuda", dtype=torch.bfloat16)
+        ct, st_t = torch.randn(4, 16, device="cuda"), torch.randn(4, 16, device="cuda")
+        ch, sh_h = torch.randn(8, 16, device="cuda"), torch.randn(8, 16, device="cuda")
+        cw, sw_w = torch.randn(8, 16, device="cuda"), torch.randn(8, 16, device="cuda")
+        or3 = cubeans.ops.rope_3d_axial(qr3, ct, st_t, ch, sh_h, cw, sw_w, dt_end=5, dh_end=10)
+        or3_r = cubeans.ops.rope_3d_axial(qr3.cpu(), ct.cpu(), st_t.cpu(), ch.cpu(), sh_h.cpu(), cw.cpu(), sw_w.cpu(), dt_end=5, dh_end=10)
+        assert (or3.float().cpu() - or3_r.float()).abs().max().item() < 2e-2

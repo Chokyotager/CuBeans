@@ -1,0 +1,25 @@
+// DeepSeek Native Sparse Attention (NSA) / MoBA Block-Selected KV FlashAttention Forward
+// Each query block `s` (`QB` queries) attends to its Top-K selected KV blocks (`TopK_KV` keys)
+// via Bean Pattern-4 TC-MMA OnlineSoftmax with zero `[B, H, S, QB, TopK_KV]` materialization!
+bean nsa_block_sparse_attn_fwd(
+    Q: bf16[B, H, S, QB, D],
+    K_sel: bf16[B, H, S, TopK_KV, D],
+    V_sel: bf16[B, H, S, TopK_KV, D],
+    scale: f32
+) -> (O: bf16[B, H, S, QB, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par s in 0..S {
+        par q in 0..QB {
+          let (m, l, O_vec) = tile_fold kv in 0..TopK_KV using OnlineSoftmax(D) {
+            let sc = contract(Q[b, h, s, q, :], K_sel[b, h, s, kv, :]^T) * scale
+            (lift_lse(sc), V_sel[b, h, s, kv, :])
+          }
+          par d in 0..D {
+            O[b, h, s, q, d] := bf16(mask(l > 0.0, O_vec[d] / l, 0.0))
+          }
+        }
+      }
+    }
+  }
+}

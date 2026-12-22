@@ -1,0 +1,17 @@
+// Grouped FP8 E4M3 MoE Expert GEMM Forward (DeepSeek-V3 / Qwen3-MoE / Mixtral)
+// Computes `Y[e, m, n] = (sum_k X[e, m, k] * W[e, n, k]) * ScaleX[e, m] * ScaleW[e, n]` on FP8 Tensor Cores!
+bean moe_grouped_gemm_fp8_fwd(
+    X: f8e4m3[E, M, K],
+    W: f8e4m3[E, N, K],
+    ScaleX: f32[E, M],
+    ScaleW: f32[E, N]
+) -> (Y: bf16[E, M, N]) {
+  par e in 0..E {
+    par m in 0..M {
+      par n in 0..N {
+        let acc = contract(X[e, m, :], W[e, n, :]^T)
+        Y[e, m, n] := bf16(acc * ScaleX[e, m] * ScaleW[e, n])
+      }
+    }
+  }
+}

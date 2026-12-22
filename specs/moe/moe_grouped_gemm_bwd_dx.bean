@@ -1,0 +1,14 @@
+// Grouped MoE Expert GEMM Backward w.r.t. Input (`dX[e, m, k] = sum_n dY[e, m, n] * W_t[e, k, n]`)
+bean moe_grouped_gemm_bwd_dx(
+    dY: bf16[E, M, N],
+    W_t: bf16[E, K, N]
+) -> (dX: bf16[E, M, K]) {
+  par e in 0..E {
+    par m in 0..M {
+      par k in 0..K {
+        let acc = contract(dY[e, m, :], W_t[e, k, :]^T)
+        dX[e, m, k] := bf16(acc)
+      }
+    }
+  }
+}

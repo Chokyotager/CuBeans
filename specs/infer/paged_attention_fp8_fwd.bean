@@ -1,0 +1,31 @@
+// vLLM / SGLang FP8 E4M3 KV-Cache PagedAttention Decode Forward (2x less KV HBM bandwidth!)
+// K_cache / V_cache: f8e4m3[NumBlocks, H_kv, BlkSize, D], per-token scales: f32[NumBlocks, H_kv, BlkSize].
+bean paged_attention_fp8_fwd(
+    Q: bf16[B, H, D],
+    K_cache: f8e4m3[NumBlocks, H_kv, BlkSize, D],
+    V_cache: f8e4m3[NumBlocks, H_kv, BlkSize, D],
+    K_scale: f32[NumBlocks, H_kv, BlkSize],
+    V_scale: f32[NumBlocks, H_kv, BlkSize],
+    SlotTable: i32[B, MaxSeq],
+    ContextLens: i32[B],
+    scale: f32,
+    gqa_groups: i32
+) -> (O: bf16[B, H, D], LSE: f32[B, H]) {
+  par b in 0..B {
+    par h in 0..H {
+      let kv_h = clamp_idx(floordiv(h, gqa_groups), H_kv)
+      let seq_len = ContextLens[b]
+      let (m, l, O_vec) = tile_fold kv in 0..MaxSeq using OnlineSoftmax(D) {
+        let slot = SlotTable[b, kv]
+        let phys_blk = clamp_idx(floordiv(slot, BlkSize), NumBlocks)
+        let blk_off = clamp_idx(mod(slot, BlkSize), BlkSize)
+        let s = contract(Q[b, h, :], K_cache[phys_blk, kv_h, blk_off, :]^T) * (scale * K_scale[phys_blk, kv_h, blk_off])
+        mask(kv < seq_len && slot >= 0, (lift_lse(s), V_cache[phys_blk, kv_h, blk_off, :] * V_scale[phys_blk, kv_h, blk_off]), absent)
+      }
+      LSE[b, h] := mask(l > 0.0, m + log(l), -1e30)
+      par d in 0..D {
+        O[b, h, d] := bf16(mask(l > 0.0, O_vec[d] / l, 0.0))
+      }
+    }
+  }
+}

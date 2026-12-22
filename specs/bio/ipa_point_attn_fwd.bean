@@ -1,0 +1,29 @@
+// AlphaFold2 / ESMFold / RFdiffusion Invariant Point Attention (IPA) Fused Forward
+// Exact algebraic identity: `||Qp_i - Kp_j||^2 = ||Qp_i||^2 + ||Kp_j||^2 - 2 * Qp_i . Kp_j`
+// Packs `[Q * sqrt(scale), Qp * sqrt(2 * w_pt)]` and `[K * sqrt(scale), Kp * sqrt(2 * w_pt)]`
+// so BOTH scalar Q@K^T AND 3D point-distance dot products run fused on Tensor Cores inside OnlineSoftmax,
+// with zero `[B, H, N, N]` attention matrix materialization!
+bean ipa_point_attn_fwd(
+    Q_aug: bf16[B, H, N, D],
+    K_aug: bf16[B, H, N, D],
+    V: bf16[B, H, N, D],
+    PairBias: bf16[B, H, N, N],
+    Q_pt_norm2: f32[B, H, N],
+    K_pt_norm2: f32[B, H, N],
+    w_pt: f32
+) -> (O: bf16[B, H, N, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par q in 0..N {
+        let qn2 = Q_pt_norm2[b, h, q]
+        let (m, l, O_vec) = tile_fold kv in 0..N using OnlineSoftmax(D) {
+          let s = contract(Q_aug[b, h, q, :], K_aug[b, h, kv, :]^T) + PairBias[b, h, q, kv] - w_pt * (qn2 + K_pt_norm2[b, h, kv])
+          (lift_lse(s), V[b, h, kv, :])
+        }
+        par d in 0..D {
+          O[b, h, q, d] := bf16(mask(l > 0.0, O_vec[d] / l, 0.0))
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+// 3D Axial RoPE for Video DiT Latents (Wan2.1 / HunyuanVideo / Flux-Video: `(T, H, W)` axes)
+// Applies distinct temporal/height/width rotary frequencies across head-dim bands `[0..dt_end)`, `[dt_end..dh_end)`, `[dh_end..Dhalf)`
+// in a single coalesced pass!
+bean rope_3d_axial_fwd(
+    Q: bf16[B, Heads, T, H, W, 2, Dhalf],
+    CosT: f32[T, Dhalf],
+    SinT: f32[T, Dhalf],
+    CosH: f32[H, Dhalf],
+    SinH: f32[H, Dhalf],
+    CosW: f32[W, Dhalf],
+    SinW: f32[W, Dhalf],
+    dt_end: i32,
+    dh_end: i32
+) -> (Out: bf16[B, Heads, T, H, W, 2, Dhalf]) {
+  par b in 0..B {
+    par hd in 0..Heads {
+      par t in 0..T {
+        par h in 0..H {
+          par w in 0..W {
+            par d in 0..Dhalf {
+              let x0 = Q[b, hd, t, h, w, 0, d]
+              let x1 = Q[b, hd, t, h, w, 1, d]
+              let c = mask(d < dt_end, CosT[t, d], mask(d < dh_end, CosH[h, d], CosW[w, d]))
+              let s = mask(d < dt_end, SinT[t, d], mask(d < dh_end, SinH[h, d], SinW[w, d]))
+              Out[b, hd, t, h, w, 0, d] := bf16(x0 * c - x1 * s)
+              Out[b, hd, t, h, w, 1, d] := bf16(x0 * s + x1 * c)
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -346,10 +346,94 @@ def atom_window_pair_attn(
     return o.to(qc.dtype)
 
 
+def outer_product_mean(a_t: torch.Tensor, b_t: torch.Tensor, *, inv_s: Optional[float] = None) -> torch.Tensor:
+    """AF2/AF3/Boltz-2 Outer Product Mean TC-MMA contraction `O[m, n] = inv_s * (A_t[m] . B_t[n])` (`bio/outer_product_mean_fwd`)."""
+    MCa, S = [int(v) for v in a_t.shape]
+    NCb = int(b_t.shape[0])
+    eff_inv_s = (1.0 / max(S, 1)) if inv_s is None else float(inv_s)
+    ac, bc = a_t.contiguous(), b_t.contiguous()
+    if ac.is_cuda and ac.dtype == torch.bfloat16:
+        kern = _try_get_kernel("bio/outer_product_mean_fwd", dtype="native", dims={"MCa": MCa, "NCb": NCb, "S": S}, fp_contract="fast_math")
+        if kern is not None:
+            out = torch.empty((MCa, NCb), dtype=torch.bfloat16, device=ac.device)
+            kern.launch({"A_t": ac, "B_t": bc, "inv_s": eff_inv_s, "O": out}, {"MCa": MCa, "NCb": NCb, "S": S})
+            return out
+    return (torch.matmul(ac.float(), bc.float().T) * eff_inv_s).to(ac.dtype)
+
+
+def pair_distogram_rbf(coords: torch.Tensor, centers: torch.Tensor, *, inv_2sigma2: float = 0.5) -> torch.Tensor:
+    """Fused 3D pairwise Euclidean distance + Gaussian RBF encoding (`bio/pair_distogram_rbf_fwd`, zero `[B, N, N, 3]` buffer!)."""
+    B, N, _ = [int(v) for v in coords.shape]
+    K = int(centers.shape[0])
+    cc, ct = coords.contiguous(), centers.float().contiguous()
+    if cc.is_cuda and cc.dtype == torch.bfloat16:
+        kern = _try_get_kernel("bio/pair_distogram_rbf_fwd", dtype="native", dims={"B": B, "N": N, "K": K}, fp_contract="fast_math")
+        if kern is not None:
+            out = torch.empty((B, N, N, K), dtype=torch.bfloat16, device=cc.device)
+            kern.launch({"Coords": cc, "Centers": ct, "inv_2sigma2": float(inv_2sigma2), "RBF": out}, {"B": B, "N": N, "K": K})
+            return out
+    diff = cc.float().unsqueeze(2) - cc.float().unsqueeze(1)
+    dist = torch.sqrt((diff * diff).sum(dim=-1) + 1e-8)
+    return torch.exp(-((dist.unsqueeze(-1) - ct.view(1, 1, 1, K)) ** 2) * float(inv_2sigma2)).to(cc.dtype)
+
+
+def bio_adaln_sigmoid(x: torch.Tensor, scale: torch.Tensor, shift: torch.Tensor, *, eps: float = 1e-5) -> torch.Tensor:
+    """AF3 / OpenBind-0 Diffusion AdaLN `sigmoid(Scale) * LN(X) + Shift` (`bio/bio_adaln_sigmoid_fwd`)."""
+    orig_shape = x.shape
+    D = int(orig_shape[-1])
+    R = int(x.numel() // D)
+    xc, scc, shc = x.contiguous().view(R, D), scale.contiguous().view(R, D), shift.contiguous().view(R, D)
+    if xc.is_cuda and xc.dtype == torch.bfloat16:
+        kern = _try_get_kernel("bio/bio_adaln_sigmoid_fwd", dtype="native", dims={"R": R, "D": D}, fp_contract="fast_math")
+        if kern is not None:
+            out = torch.empty((R, D), dtype=torch.bfloat16, device=xc.device)
+            kern.launch({"X": xc, "Scale": scc, "Shift": shc, "eps": float(eps), "Y": out}, {"R": R, "D": D})
+            return out.view(orig_shape)
+    mu = xc.float().mean(dim=-1, keepdim=True)
+    var = ((xc.float() - mu) ** 2).mean(dim=-1, keepdim=True)
+    xn = (xc.float() - mu) * torch.rsqrt(var + float(eps))
+    return (xn * torch.sigmoid(scc.float()) + shc.float()).to(x.dtype).view(orig_shape)
+
+
+def ipa_point_attn(
+    q_aug: torch.Tensor,
+    k_aug: torch.Tensor,
+    v: torch.Tensor,
+    pair_bias: torch.Tensor,
+    q_pt_norm2: torch.Tensor,
+    k_pt_norm2: torch.Tensor,
+    *,
+    w_pt: float = 0.1,
+) -> torch.Tensor:
+    """Fused Invariant Point Attention (IPA) on Tensor Cores (`bio/ipa_point_attn_fwd`, zero `[B, H, N, N]` matrix!)."""
+    B, H, N, D = [int(v) for v in q_aug.shape]
+    qc, kc, vc, pbc = q_aug.contiguous(), k_aug.contiguous(), v.contiguous(), pair_bias.contiguous()
+    qn, kn = q_pt_norm2.float().contiguous(), k_pt_norm2.float().contiguous()
+    if qc.is_cuda and qc.dtype == torch.bfloat16:
+        dims = {"B": B, "H": H, "N": N, "D": D}
+        kern = _try_get_kernel("bio/ipa_point_attn_fwd", dtype="native", dims=dims, fp_contract="fast_math")
+        if kern is not None:
+            out = torch.empty((B, H, N, D), dtype=torch.bfloat16, device=qc.device)
+            kern.launch(
+                {
+                    "Q_aug": qc, "K_aug": kc, "V": vc, "PairBias": pbc,
+                    "Q_pt_norm2": qn, "K_pt_norm2": kn, "w_pt": float(w_pt), "O": out,
+                },
+                dims,
+            )
+            return out
+    s = torch.matmul(qc.float(), kc.float().transpose(-1, -2)) + pbc.float() - float(w_pt) * (qn.unsqueeze(-1) + kn.unsqueeze(-2))
+    return torch.matmul(torch.softmax(s, dim=-1), vc.float()).to(qc.dtype)
+
+
 __all__ = [
     "atom_block_pair_attn",
     "atom_window_pair_attn",
+    "bio_adaln_sigmoid",
+    "ipa_point_attn",
     "msa_pair_weighted_avg",
+    "outer_product_mean",
+    "pair_distogram_rbf",
     "sigmoid_gate_mul",
     "tri_in_gate_coalesced",
     "tri_in_gate_transpose",

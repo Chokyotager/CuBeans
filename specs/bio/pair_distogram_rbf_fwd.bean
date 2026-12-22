@@ -1,0 +1,23 @@
+// AlphaFold3 / Boltz-2 / ProteinMPNN Fused 3D Pairwise Distance + Gaussian RBF Encoding
+// Computes `RBF[b, i, j, k] = exp(-(||Coords[b, i] - Coords[b, j]|| - Centers[k])^2 * inv_2sigma2)`
+// without materializing the `[B, N, N, 3]` coordinate difference tensor!
+bean pair_distogram_rbf_fwd(
+    Coords: bf16[B, N, 3],
+    Centers: f32[K],
+    inv_2sigma2: f32
+) -> (RBF: bf16[B, N, N, K]) {
+  par b in 0..B {
+    par i in 0..N {
+      par j in 0..N {
+        par k in 0..K {
+          let dx = Coords[b, i, 0] - Coords[b, j, 0]
+          let dy = Coords[b, i, 1] - Coords[b, j, 1]
+          let dz = Coords[b, i, 2] - Coords[b, j, 2]
+          let dist = sqrt(dx * dx + dy * dy + dz * dz + 1e-8)
+          let diff = dist - Centers[k]
+          RBF[b, i, j, k] := bf16(exp(-(diff * diff) * inv_2sigma2))
+        }
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # CuBeans (`cubeans`) — Evolutionarily Optimised, Formally Verified GPU ML Kernel Library
 
-**CuBeans** is a PyTorch-native Python package and automated GPU kernel evolution suite powered by unmodified upstream **[Bean](https://github.com/Chokyotager/Bean)** (`v0.4-alpha`). Instead of shipping architecture-locked fat binaries or hand-written CUDA, CuBeans packages **162 pure-math `.bean` / `.gbean` kernel specifications** (**161/162 — 99.4% evolved with `0 B` register spill**), compiles them natively on the host GPU via upstream Bean into a persistent disk cache (`~/.cache/cubeans`), and exposes drop-in `torch.library` ops, `nn.Module` layers, `torch.compile` integration, Liger/HuggingFace/vLLM hooks, automated mixed-precision/sparsity/memory Pareto search, and full PT-EMC + Surrogate MAP-Elites evolution (including native FP8/INT8/FP4 NVRTC evaluation).
+**CuBeans** is a PyTorch-native Python package and automated GPU kernel evolution suite powered by unmodified upstream **[Bean](https://github.com/Chokyotager/Bean)** (`v0.4-alpha`). Instead of shipping architecture-locked fat binaries or hand-written CUDA, CuBeans packages **175 pure-math `.bean` / `.gbean` kernel specifications** (**174/175 — 99.4% evolved with `0 B` register spill**), compiles them natively on the host GPU via upstream Bean into a persistent disk cache (`~/.cache/cubeans`), and exposes drop-in `torch.library` ops, `nn.Module` layers, `torch.compile` integration, Liger/HuggingFace/vLLM hooks, automated mixed-precision/sparsity/memory Pareto search, and full PT-EMC + Surrogate MAP-Elites evolution (including native FP8/INT8/FP4 NVRTC evaluation).
 
 ---
 
@@ -31,7 +31,7 @@
 | CUDA, ROCm, CPU and Triton emission | ✅ | |
 | Hardware-aware scheduling primitives & fuzzing (`BeanFuzz`) | ✅ | |
 | Evolutionary kernel, megakernel & policy optimisation | | ✅ |
-| Optimised `.bean`/`.gbean` library (`162` specs, `161` evolved) | | ✅ |
+| Optimised `.bean`/`.gbean` library (`175` specs, `174` evolved) | | ✅ |
 | PyTorch operator registration (`torch.ops.cubeans.*`) & `nn.Module` layers | | ✅ |
 | Automatic hardware dispatch & 4-tier graceful fallback | | ✅ |
 | HuggingFace, Liger, vLLM & structural biology (`specs/bio/`) modules | | ✅ |
@@ -113,7 +113,7 @@ cubeans/
 ├── cli.py                      # `cubeans` CLI entrypoint
 ├── library/
 │   ├── __init__.py             # Spec discovery & resolution (dev checkout + PyPI wheel bundled specs)
-│   └── catalog.json            # 162 specs (161/162 evolved, 0 B register spill)
+│   └── catalog.json            # 175 specs (174/175 evolved, 0 B register spill)
 ├── runtime/
 │   ├── cache.py                # Persistent disk cache (~/.cache/cubeans/<bean_ver>/<arch>/...)
 │   ├── dispatch.py             # Live HardwareSpec probe + 4-tier graceful fallback chain

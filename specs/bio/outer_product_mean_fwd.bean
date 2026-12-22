@@ -1,0 +1,15 @@
+// AlphaFold2 / AF3 / Boltz-2 / OpenBind-0 Outer Product Mean Contraction Forward
+// Computes `O[i, j, a, b] = inv_s * sum_s A[s, i, a] * B[s, j, b]` as a TC-MMA contraction
+// over `M = N * Ca`, `N_out = N * Cb`, `K = S` (reshaped `[N*Ca, S]` x `[N*Cb, S]^T`).
+bean outer_product_mean_fwd(
+    A_t: bf16[MCa, S],
+    B_t: bf16[NCb, S],
+    inv_s: f32
+) -> (O: bf16[MCa, NCb]) {
+  par m in 0..MCa {
+    par n in 0..NCb {
+      let acc = contract(A_t[m, :], B_t[n, :]^T)
+      O[m, n] := bf16(acc * inv_s)
+    }
+  }
+}

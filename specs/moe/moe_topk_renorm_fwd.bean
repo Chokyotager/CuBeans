@@ -1,0 +1,15 @@
+// Fused MoE Top-K Expert Gate Softmax + Renormalization (`TopKWeights[t, k] = softmax(TopKLogits[t, k] * inv_temp)`)
+bean moe_topk_renorm_fwd(
+    TopKLogits: bf16[T, K],
+    inv_temp: f32
+) -> (TopKWeights: bf16[T, K]) {
+  par t in 0..T {
+    let (m, l) = tile_fold k in 0..K using OnlineLSE {
+      lift_lse(TopKLogits[t, k] * inv_temp)
+    }
+    let inv_l = 1.0 / (l + 1e-8)
+    par k in 0..K {
+      TopKWeights[t, k] := bf16(exp(TopKLogits[t, k] * inv_temp - m) * inv_l)
+    }
+  }
+}

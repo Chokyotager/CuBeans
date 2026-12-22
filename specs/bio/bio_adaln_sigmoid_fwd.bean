@@ -1,0 +1,22 @@
+// AlphaFold3 / OpenBind-0 Diffusion Adaptive LayerNorm (`sigmoid(Scale) * LN(X) + Shift`)
+// Runs 1,000+ times per fold inside the atom/token diffusion transformer (`ADA(s)` in colabfold-cuda).
+bean bio_adaln_sigmoid_fwd(
+    X: bf16[R, D],
+    Scale: bf16[R, D],
+    Shift: bf16[R, D],
+    eps: f32
+) -> (Y: bf16[R, D]) {
+  par r in 0..R {
+    let sum_x = tile_fold d in 0..D using Sum { X[r, d] }
+    let mu = sum_x / f32(D)
+    let sum_var = tile_fold d in 0..D using Sum {
+      (X[r, d] - mu) * (X[r, d] - mu)
+    }
+    let inv_std = rsqrt(sum_var / f32(D) + eps)
+    par d in 0..D {
+      let xn = (X[r, d] - mu) * inv_std
+      let g = 1.0 / (1.0 + exp(-Scale[r, d]))
+      Y[r, d] := bf16(xn * g + Shift[r, d])
+    }
+  }
+}

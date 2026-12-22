@@ -14389,6 +14389,336 @@
           "spill_bytes": 0
         }
       }
+    },
+    "bio/outer_product_mean_fwd": {
+      "category": "bio",
+      "name": "outer_product_mean_fwd",
+      "rel_path": "specs/bio/outer_product_mean_fwd.bean",
+      "spec_hash": "5a3992a895a7e5ca",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            4,
+            4,
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            1,
+            0,
+            0,
+            2,
+            1,
+            0
+          ],
+          "cand_ms": 0.0544,
+          "regs": 96,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "bio/bio_adaln_sigmoid_fwd": {
+      "category": "bio",
+      "name": "bio_adaln_sigmoid_fwd",
+      "rel_path": "specs/bio/bio_adaln_sigmoid_fwd.bean",
+      "spec_hash": "45cc50412a1145f3",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            0,
+            0,
+            2,
+            0,
+            1,
+            0,
+            0,
+            3,
+            3,
+            2
+          ],
+          "cand_ms": 0.0461,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "moe/moe_grouped_gemm_fp8_fwd": {
+      "category": "moe",
+      "name": "moe_grouped_gemm_fp8_fwd",
+      "rel_path": "specs/moe/moe_grouped_gemm_fp8_fwd.bean",
+      "spec_hash": "0a46f4e65588b949",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            4,
+            3,
+            1,
+            0,
+            1,
+            2,
+            1,
+            2,
+            2,
+            0,
+            2,
+            0
+          ],
+          "cand_ms": 0.2591,
+          "regs": 64,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "moe/moe_topk_renorm_fwd": {
+      "category": "moe",
+      "name": "moe_topk_renorm_fwd",
+      "rel_path": "specs/moe/moe_topk_renorm_fwd.bean",
+      "spec_hash": "8029204f47331146",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            1,
+            0,
+            1,
+            1,
+            2,
+            0,
+            3
+          ],
+          "cand_ms": 0.0112,
+          "regs": 48,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "moe/moe_grouped_gemm_bwd_dx": {
+      "category": "moe",
+      "name": "moe_grouped_gemm_bwd_dx",
+      "rel_path": "specs/moe/moe_grouped_gemm_bwd_dx.bean",
+      "spec_hash": "181be0715bf18e19",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            4,
+            4,
+            1,
+            1,
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            0,
+            0,
+            2,
+            0,
+            0
+          ],
+          "cand_ms": 0.4721,
+          "regs": 95,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "norm/adaln_gate_residual_fwd": {
+      "category": "norm",
+      "name": "adaln_gate_residual_fwd",
+      "rel_path": "specs/norm/adaln_gate_residual_fwd.bean",
+      "spec_hash": "6be2374ef8cd6265",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            2,
+            0,
+            0,
+            1,
+            0,
+            1,
+            1,
+            2,
+            2,
+            2
+          ],
+          "cand_ms": 0.1444,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "infer/paged_attention_fp8_fwd": {
+      "category": "infer",
+      "name": "paged_attention_fp8_fwd",
+      "rel_path": "specs/infer/paged_attention_fp8_fwd.bean",
+      "spec_hash": "13c6e6d081722df8",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            2,
+            2,
+            1
+          ],
+          "cand_ms": 0.1146,
+          "regs": 48,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "bio/pair_distogram_rbf_fwd": {
+      "category": "bio",
+      "name": "pair_distogram_rbf_fwd",
+      "rel_path": "specs/bio/pair_distogram_rbf_fwd.bean",
+      "spec_hash": "f209610979a0dcd5",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            0,
+            0,
+            1
+          ],
+          "cand_ms": 0.0768,
+          "regs": 18,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "bio/ipa_point_attn_fwd": {
+      "category": "bio",
+      "name": "ipa_point_attn_fwd",
+      "rel_path": "specs/bio/ipa_point_attn_fwd.bean",
+      "spec_hash": "00f8b6d71db8c136",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [],
+          "cand_ms": 0.4844,
+          "regs": 39,
+          "spill_bytes": 0,
+          "schedule_overrides": {
+            "p0.tile_q": 128,
+            "f0.tile_chunk": 64,
+            "f0.head_dim_tile": 64,
+            "f0.mma_mode": "tc_mma",
+            "f0.smem_prec": "native",
+            "f0.q_resident": "reg",
+            "f0.kv_buf_mode": "pipe_3slab",
+            "f0.math_mode": "fast"
+          }
+        }
+      }
+    },
+    "attention/nsa_block_sparse_attn_fwd": {
+      "category": "attention",
+      "name": "nsa_block_sparse_attn_fwd",
+      "rel_path": "specs/attention/nsa_block_sparse_attn_fwd.bean",
+      "spec_hash": "cb55208eddc4d72f",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [],
+          "cand_ms": 0.044,
+          "regs": 128,
+          "spill_bytes": 0,
+          "schedule_overrides": {
+            "p0.tile_q": 64,
+            "f0.tile_chunk": 64,
+            "f0.head_dim_tile": 64,
+            "f0.mma_mode": "tc_mma",
+            "f0.smem_prec": "native",
+            "f0.q_resident": "reg",
+            "f0.kv_buf_mode": "dbl_4slab",
+            "f0.math_mode": "fast"
+          }
+        }
+      }
+    },
+    "attention/block_sparse_3d_video_attn_fwd": {
+      "category": "attention",
+      "name": "block_sparse_3d_video_attn_fwd",
+      "rel_path": "specs/attention/block_sparse_3d_video_attn_fwd.bean",
+      "spec_hash": "4d44dbaed190fd7d",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [],
+          "cand_ms": 0.0553,
+          "regs": 128,
+          "spill_bytes": 0,
+          "schedule_overrides": {
+            "p0.tile_q": 64,
+            "f0.tile_chunk": 32,
+            "f0.head_dim_tile": 64,
+            "f0.mma_mode": "tc_mma",
+            "f0.smem_prec": "native",
+            "f0.q_resident": "reg",
+            "f0.kv_buf_mode": "pipe_3slab",
+            "f0.math_mode": "fast"
+          }
+        }
+      }
+    },
+    "ssm/gated_deltanet_chunk_fwd": {
+      "category": "ssm",
+      "name": "gated_deltanet_chunk_fwd",
+      "rel_path": "specs/ssm/gated_deltanet_chunk_fwd.bean",
+      "spec_hash": "b16290708d49c7b3",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            1,
+            2,
+            1
+          ],
+          "cand_ms": 0.13,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
+    },
+    "pos/rope_3d_axial_fwd": {
+      "category": "pos",
+      "name": "rope_3d_axial_fwd",
+      "rel_path": "specs/pos/rope_3d_axial_fwd.bean",
+      "spec_hash": "a239670008b7b3ab",
+      "schedules": {
+        "sm_89:native": {
+          "arch": "sm_89",
+          "dtype": "native",
+          "q_vec": [
+            1,
+            1
+          ],
+          "cand_ms": 0.0296,
+          "regs": 40,
+          "spill_bytes": 0
+        }
+      }
     }
   }
 }

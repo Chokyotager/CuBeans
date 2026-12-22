@@ -1,0 +1,28 @@
+// Fused DiT / Flux / Wan2.1 Residual-Gate + Next-Block AdaLN-Zero (`Out = X + Gate * SubOut`, `Y = (1 + Scale) * LN(Out) + Shift`)
+// Eliminates two full `[R, D]` HBM round-trips between attention/MLP blocks in Diffusion Transformers.
+bean adaln_gate_residual_fwd(
+    X: bf16[R, D],
+    SubOut: bf16[R, D],
+    Gate: bf16[R, D],
+    Scale: bf16[R, D],
+    Shift: bf16[R, D],
+    eps: f32
+) -> (
+    Out: bf16[R, D],
+    NormY: bf16[R, D]
+) {
+  par r in 0..R {
+    let sum_o = tile_fold d in 0..D using Sum { X[r, d] + Gate[r, d] * SubOut[r, d] }
+    let mu = sum_o / f32(D)
+    let sum_var = tile_fold d in 0..D using Sum {
+      ((X[r, d] + Gate[r, d] * SubOut[r, d]) - mu) * ((X[r, d] + Gate[r, d] * SubOut[r, d]) - mu)
+    }
+    let inv_std = rsqrt(sum_var / f32(D) + eps)
+    par d in 0..D {
+      let o = X[r, d] + Gate[r, d] * SubOut[r, d]
+      let xn = (o - mu) * inv_std
+      Out[r, d] := bf16(o)
+      NormY[r, d] := bf16(xn * (1.0 + Scale[r, d]) + Shift[r, d])
+    }
+  }
+}

@@ -1,0 +1,29 @@
+// Chunkwise Parallel Gated DeltaNet / GLA Intra-Chunk Attention Forward
+// Computes causal decay-weighted `O[b, h, c, q, d] = sum_{kv <= q} exp(LogG[q] - LogG[kv]) * (Q[q] . K[kv]) * V[kv, d]`
+// fused in a single tile_fold with zero `[B, H, C, L, L]` chunk-attention matrix materialization!
+bean gated_deltanet_chunk_fwd(
+    Q: bf16[B, H, C, L, D],
+    K: bf16[B, H, C, L, D],
+    V: bf16[B, H, C, L, D],
+    LogG: f32[B, H, C, L],
+    scale: f32
+) -> (O: bf16[B, H, C, L, D]) {
+  par b in 0..B {
+    par h in 0..H {
+      par c in 0..C {
+        par q in 0..L {
+          let gq = LogG[b, h, c, q]
+          let O_vec = tile_fold kv in 0..L using SumVec(D) {
+            let dot = contract(Q[b, h, c, q, :], K[b, h, c, kv, :]^T) * scale
+            let dm = exp(min(gq - LogG[b, h, c, kv], 0.0))
+            let w = mask(kv <= q, dot * dm, 0.0)
+            w * V[b, h, c, kv, :]
+          }
+          par d in 0..D {
+            O[b, h, c, q, d] := bf16(O_vec[d])
+          }
+        }
+      }
+    }
+  }
+}
