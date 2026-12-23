@@ -1,0 +1,140 @@
+{
+  "shape": [
+    1024,
+    256,
+    1536
+  ],
+  "arch": "sm_89",
+  "evaluated": 240,
+  "wall_s": 28.37,
+  "baseline_ms": 0.0138,
+  "max_rel_l2": 0.05,
+  "end_to_end_from_raw_bf16": true,
+  "best_within_budget": {
+    "name": "C1[bf16(cb)]",
+    "latency_ms": 0.0128,
+    "speedup_vs_bf16": 1.077,
+    "rel_l2_error": 0.0,
+    "cosine_sim": 1.0,
+    "effective_tflops": 62.8,
+    "genome": {
+      "branches": [
+        {
+          "topology": "contract1",
+          "k_transform": "block64",
+          "k_frac": 1.0,
+          "rank_frac": 0.249,
+          "monarch_g": 8,
+          "monarch_s": 16,
+          "stage1": {
+            "dtype": "bf16",
+            "use_bean": false,
+            "quant_mode": "dynamic_row",
+            "clip_pct": 1.0,
+            "sched": {
+              "tile_m": 64,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 2,
+              "swz_B": 5,
+              "unroll": 2,
+              "frag_reuse": "nm",
+              "cta_order": "swizzle2",
+              "epilogue_mode": "smem_vec",
+              "split_k": 1
+            }
+          },
+          "stage2": {
+            "dtype": "bf16",
+            "use_bean": true,
+            "quant_mode": "dynamic_row",
+            "clip_pct": 1.0,
+            "sched": {
+              "tile_m": 64,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 4,
+              "warps_n": 2,
+              "pipe_stages": 2,
+              "swz_B": 4,
+              "unroll": 2,
+              "frag_reuse": "mn",
+              "cta_order": "swizzle4",
+              "epilogue_mode": "smem_vec",
+              "split_k": 2
+            }
+          }
+        }
+      ],
+      "opt_scale": false
+    }
+  },
+  "pareto_front": [
+    {
+      "name": "C1[bf16(cb)]",
+      "latency_ms": 0.0128,
+      "speedup_vs_bf16": 1.077,
+      "rel_l2_error": 0.0,
+      "cosine_sim": 1.0,
+      "effective_tflops": 62.8,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "block64",
+            "k_frac": 1.0,
+            "rank_frac": 0.249,
+            "monarch_g": 8,
+            "monarch_s": 16,
+            "stage1": {
+              "dtype": "bf16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "bf16",
+              "use_bean": true,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 4,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 4,
+                "unroll": 2,
+                "frag_reuse": "mn",
+                "cta_order": "swizzle4",
+                "epilogue_mode": "smem_vec",
+                "split_k": 2
+              }
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    }
+  ],
+  "exported_gbeans": {
+    "gp_mm_bf16_dy_d0607e": "/data/c/CuBeans/gemm/portfolios/qwen15b_max_freedom/shape_256x1536/gp_mm_bf16_dy_d0607e.gbean"
+  }
+}

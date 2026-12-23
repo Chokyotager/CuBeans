@@ -1,0 +1,7 @@
+bean gp_gather_static_quant_f8(X: bf16[M, K], Idx: i32[KE], inv_sc: f32) -> (Q: f8e4m3[M, KE]) {
+  par m in 0..M {
+    par k in 0..KE {
+      Q[m, k] := f8e4m3(clamp(f32(X[m, clamp_idx(Idx[k], K)]) * inv_sc, -448.0, 448.0))
+    }
+  }
+}

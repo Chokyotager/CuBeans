@@ -1,0 +1,813 @@
+{
+  "shape": [
+    2048,
+    1536,
+    8960
+  ],
+  "arch": "sm_89",
+  "evaluated": 1000,
+  "wall_s": 68.69,
+  "baseline_ms": 0.7491,
+  "max_rel_l2": 0.25,
+  "end_to_end_from_raw_bf16": true,
+  "best_within_budget": {
+    "name": "C1[f8e4m3(cb)_imp51]",
+    "latency_ms": 0.2273,
+    "speedup_vs_bf16": 3.296,
+    "rel_l2_error": 0.23385,
+    "cosine_sim": 0.97227,
+    "effective_tflops": 248.0,
+    "genome": {
+      "branches": [
+        {
+          "topology": "contract1",
+          "k_transform": "importance",
+          "k_frac": 0.51,
+          "rank_frac": 0.043,
+          "monarch_g": 4,
+          "monarch_s": 24,
+          "stage1": {
+            "dtype": "f8e4m3",
+            "sched_idx": 2,
+            "use_bean": false
+          },
+          "stage2": {
+            "dtype": "bf16",
+            "sched_idx": 5,
+            "use_bean": false
+          }
+        }
+      ],
+      "opt_scale": true
+    }
+  },
+  "pareto_front": [
+    {
+      "name": "Ch2[bf16(cb)->bf16_r4_imp13]",
+      "latency_ms": 0.036,
+      "speedup_vs_bf16": 20.804,
+      "rel_l2_error": 0.82241,
+      "cosine_sim": 0.56889,
+      "effective_tflops": 1565.5,
+      "genome": {
+        "branches": [
+          {
+            "topology": "chain2",
+            "k_transform": "importance",
+            "k_frac": 0.129,
+            "rank_frac": 0.045,
+            "monarch_g": 4,
+            "monarch_s": 24,
+            "stage1": {
+              "dtype": "bf16",
+              "sched_idx": 1,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "bf16",
+              "sched_idx": 5,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3_imp5]",
+      "latency_ms": 0.0373,
+      "speedup_vs_bf16": 20.098,
+      "rel_l2_error": 0.64815,
+      "cosine_sim": 0.76417,
+      "effective_tflops": 1512.4,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.054,
+            "rank_frac": 0.043,
+            "monarch_g": 4,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_f16",
+              "sched_idx": 4,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "C1[f8e4m3_imp5]",
+      "latency_ms": 0.0407,
+      "speedup_vs_bf16": 18.396,
+      "rel_l2_error": 0.64501,
+      "cosine_sim": 0.76417,
+      "effective_tflops": 1384.3,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.054,
+            "rank_frac": 0.043,
+            "monarch_g": 4,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "f16",
+              "sched_idx": 1,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f16_imp5]",
+      "latency_ms": 0.0433,
+      "speedup_vs_bf16": 17.295,
+      "rel_l2_error": 0.64474,
+      "cosine_sim": 0.7644,
+      "effective_tflops": 1301.4,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.054,
+            "rank_frac": 0.038,
+            "monarch_g": 2,
+            "monarch_s": 16,
+            "stage1": {
+              "dtype": "f16",
+              "sched_idx": 2,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_f16",
+              "sched_idx": 1,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3_imp6]",
+      "latency_ms": 0.0441,
+      "speedup_vs_bf16": 16.974,
+      "rel_l2_error": 0.61513,
+      "cosine_sim": 0.78842,
+      "effective_tflops": 1277.3,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.06,
+            "rank_frac": 0.043,
+            "monarch_g": 2,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 5,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3_imp8]",
+      "latency_ms": 0.0556,
+      "speedup_vs_bf16": 13.483,
+      "rel_l2_error": 0.58052,
+      "cosine_sim": 0.81425,
+      "effective_tflops": 1014.6,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.077,
+            "rank_frac": 0.043,
+            "monarch_g": 2,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 5,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3(cb)_imp13]",
+      "latency_ms": 0.0794,
+      "speedup_vs_bf16": 9.44,
+      "rel_l2_error": 0.49276,
+      "cosine_sim": 0.87016,
+      "effective_tflops": 710.3,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.129,
+            "rank_frac": 0.266,
+            "monarch_g": 4,
+            "monarch_s": 24,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 2,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "i8",
+              "sched_idx": 0,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3(cb)_imp15]",
+      "latency_ms": 0.1026,
+      "speedup_vs_bf16": 7.299,
+      "rel_l2_error": 0.47193,
+      "cosine_sim": 0.88163,
+      "effective_tflops": 549.3,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.152,
+            "rank_frac": 0.642,
+            "monarch_g": 8,
+            "monarch_s": 64,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 2,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "f16",
+              "sched_idx": 2,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3(cb)_imp20]",
+      "latency_ms": 0.117,
+      "speedup_vs_bf16": 6.404,
+      "rel_l2_error": 0.43343,
+      "cosine_sim": 0.90119,
+      "effective_tflops": 481.9,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.198,
+            "rank_frac": 0.266,
+            "monarch_g": 4,
+            "monarch_s": 24,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 2,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "i8",
+              "sched_idx": 0,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3_imp16] + C1[f8e4m3_imp5]",
+      "latency_ms": 0.124,
+      "speedup_vs_bf16": 6.04,
+      "rel_l2_error": 0.42963,
+      "cosine_sim": 0.90459,
+      "effective_tflops": 454.5,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.155,
+            "rank_frac": 0.049,
+            "monarch_g": 8,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 5,
+              "use_bean": false
+            }
+          },
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.054,
+            "rank_frac": 0.043,
+            "monarch_g": 4,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_f16",
+              "sched_idx": 4,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "C1[f8e4m3_imp29]",
+      "latency_ms": 0.14,
+      "speedup_vs_bf16": 5.352,
+      "rel_l2_error": 0.3577,
+      "cosine_sim": 0.93384,
+      "effective_tflops": 402.7,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.288,
+            "rank_frac": 0.07,
+            "monarch_g": 8,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 5,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3_imp32]",
+      "latency_ms": 0.1533,
+      "speedup_vs_bf16": 4.887,
+      "rel_l2_error": 0.33586,
+      "cosine_sim": 0.94191,
+      "effective_tflops": 367.7,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.322,
+            "rank_frac": 0.043,
+            "monarch_g": 8,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 5,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3_imp5] + C1[f8e4m3_imp29]",
+      "latency_ms": 0.1835,
+      "speedup_vs_bf16": 4.082,
+      "rel_l2_error": 0.32872,
+      "cosine_sim": 0.94511,
+      "effective_tflops": 307.2,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.054,
+            "rank_frac": 0.03,
+            "monarch_g": 8,
+            "monarch_s": 64,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_f16",
+              "sched_idx": 4,
+              "use_bean": false
+            }
+          },
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.288,
+            "rank_frac": 0.07,
+            "monarch_g": 8,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 5,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "C1[f8e4m3(cb)_imp51]",
+      "latency_ms": 0.2273,
+      "speedup_vs_bf16": 3.296,
+      "rel_l2_error": 0.23385,
+      "cosine_sim": 0.97227,
+      "effective_tflops": 248.0,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.51,
+            "rank_frac": 0.043,
+            "monarch_g": 4,
+            "monarch_s": 24,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 2,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "bf16",
+              "sched_idx": 5,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3(cb)_imp55]",
+      "latency_ms": 0.2857,
+      "speedup_vs_bf16": 2.622,
+      "rel_l2_error": 0.21735,
+      "cosine_sim": 0.97609,
+      "effective_tflops": 197.3,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.547,
+            "rank_frac": 0.06,
+            "monarch_g": 2,
+            "monarch_s": 48,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 1,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "f16",
+              "sched_idx": 3,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3_imp64]",
+      "latency_ms": 0.2908,
+      "speedup_vs_bf16": 2.576,
+      "rel_l2_error": 0.17676,
+      "cosine_sim": 0.98425,
+      "effective_tflops": 193.9,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.642,
+            "rank_frac": 0.043,
+            "monarch_g": 2,
+            "monarch_s": 48,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": true
+            },
+            "stage2": {
+              "dtype": "f16",
+              "sched_idx": 3,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[sp24_bf16(cb)]",
+      "latency_ms": 0.3501,
+      "speedup_vs_bf16": 2.14,
+      "rel_l2_error": 0.17506,
+      "cosine_sim": 0.9846,
+      "effective_tflops": 161.0,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "block64",
+            "k_frac": 1.0,
+            "rank_frac": 0.12,
+            "monarch_g": 2,
+            "monarch_s": 64,
+            "stage1": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 2,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "i8",
+              "sched_idx": 2,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "C1[sp24_bf16(cb)]",
+      "latency_ms": 0.3556,
+      "speedup_vs_bf16": 2.106,
+      "rel_l2_error": 0.17482,
+      "cosine_sim": 0.9846,
+      "effective_tflops": 158.5,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "block64",
+            "k_frac": 1.0,
+            "rank_frac": 0.12,
+            "monarch_g": 2,
+            "monarch_s": 64,
+            "stage1": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 0,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "i8",
+              "sched_idx": 2,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3(cb)_imp88]",
+      "latency_ms": 0.3748,
+      "speedup_vs_bf16": 1.999,
+      "rel_l2_error": 0.08178,
+      "cosine_sim": 0.99665,
+      "effective_tflops": 150.4,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.876,
+            "rank_frac": 0.043,
+            "monarch_g": 2,
+            "monarch_s": 48,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 0,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "f16",
+              "sched_idx": 3,
+              "use_bean": true
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3(cb)]",
+      "latency_ms": 0.3959,
+      "speedup_vs_bf16": 1.892,
+      "rel_l2_error": 0.03266,
+      "cosine_sim": 0.99947,
+      "effective_tflops": 142.4,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "identity",
+            "k_frac": 1.0,
+            "rank_frac": 0.624,
+            "monarch_g": 2,
+            "monarch_s": 48,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 2,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 3,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "Mon[4x24_imp14] + C1[f8e4m3(cb)]",
+      "latency_ms": 0.5253,
+      "speedup_vs_bf16": 1.426,
+      "rel_l2_error": 0.02921,
+      "cosine_sim": 0.99957,
+      "effective_tflops": 107.3,
+      "genome": {
+        "branches": [
+          {
+            "topology": "monarch2",
+            "k_transform": "importance",
+            "k_frac": 0.135,
+            "rank_frac": 0.06,
+            "monarch_g": 4,
+            "monarch_s": 24,
+            "stage1": {
+              "dtype": "bf16",
+              "sched_idx": 1,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "bf16",
+              "sched_idx": 5,
+              "use_bean": false
+            }
+          },
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 1.0,
+            "rank_frac": 0.624,
+            "monarch_g": 2,
+            "monarch_s": 48,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "sched_idx": 2,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "sp24_bf16",
+              "sched_idx": 3,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "C1[bf16(cb)] + Ch2[bf16(cb)->f16(cb)_r4]",
+      "latency_ms": 0.6531,
+      "speedup_vs_bf16": 1.147,
+      "rel_l2_error": 0.0,
+      "cosine_sim": 1.0,
+      "effective_tflops": 86.3,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "block64",
+            "k_frac": 1.0,
+            "rank_frac": 0.333,
+            "monarch_g": 2,
+            "monarch_s": 24,
+            "stage1": {
+              "dtype": "bf16",
+              "sched_idx": 3,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "f8e4m3",
+              "sched_idx": 2,
+              "use_bean": false
+            }
+          },
+          {
+            "topology": "chain2",
+            "k_transform": "block64",
+            "k_frac": 1.0,
+            "rank_frac": 0.04,
+            "monarch_g": 4,
+            "monarch_s": 24,
+            "stage1": {
+              "dtype": "bf16",
+              "sched_idx": 3,
+              "use_bean": false
+            },
+            "stage2": {
+              "dtype": "f16",
+              "sched_idx": 2,
+              "use_bean": false
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    }
+  ],
+  "exported_gbeans": {
+    "gp_mm_bf16_s5": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_mm_bf16_s5.gbean",
+    "gp_gather_k_bf16": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_gather_k_bf16.gbean",
+    "gp_mm_f8e4m3_s0": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_mm_f8e4m3_s0.gbean",
+    "gp_gather_k_quant_f8": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_gather_k_quant_f8.gbean",
+    "gp_mm_f16_s1": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_mm_f16_s1.gbean",
+    "gp_mm_f16_s2": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_mm_f16_s2.gbean",
+    "gp_gather_k_f16": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_gather_k_f16.gbean",
+    "gp_mm_i8_s0": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_mm_i8_s0.gbean",
+    "gp_mm_f16_s3": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_mm_f16_s3.gbean",
+    "gp_mm_i8_s2": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_mm_i8_s2.gbean",
+    "gp_row_quant_f8": "/data/c/CuBeans/gemm/portfolios/gp_bean_sm_89/down_proj_e2e/gp_row_quant_f8.gbean"
+  }
+}

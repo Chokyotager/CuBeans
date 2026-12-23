@@ -1,0 +1,15 @@
+// Approximate Tensor-Core K-Sketched / Importance-Subsampled BF16 GEMM Forward
+// Computes C[m, n] = bf16(contract(A[m, :], B[n, :]^T) * scale) over a compressed
+// K_eff <= K inner dimension (importance-selected top-K columns or Hadamard/SRHT sketch).
+// Encodable to `.gbean` v2 and evolvable over full Bean TC-MMA schedule space.
+bean approx_gemm_ksketch_fwd(
+    A: bf16[M, K],
+    B: bf16[N, K],
+    scale: f32
+) -> (C: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      C[m, n] := bf16(contract(A[m, :], B[n, :]^T) * scale)
+    }
+  }
+}

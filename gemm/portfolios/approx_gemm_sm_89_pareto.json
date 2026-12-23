@@ -1,0 +1,386 @@
+{
+  "shape": [
+    2048,
+    1536,
+    8960
+  ],
+  "arch": "sm_89",
+  "baseline_ms": 0.6837,
+  "max_rel_l2": 0.2,
+  "best_within_budget": {
+    "name": "ksketch_top75",
+    "family": "ksketch",
+    "spec_id": "gemm/approx_gemm_ksketch_fwd",
+    "latency_ms": 0.4362,
+    "speedup_vs_bf16": 1.567,
+    "rel_l2_error": 0.13384,
+    "cosine_sim": 0.991,
+    "effective_tflops": 129.2,
+    "params": {
+      "k_eff": 6720,
+      "keep_frac": 0.75,
+      "scale": 1.0052
+    }
+  },
+  "pareto_front": [
+    {
+      "name": "asvd_r128_f12",
+      "family": "lowrank",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.0677,
+      "speedup_vs_bf16": 10.098,
+      "rel_l2_error": 0.63998,
+      "cosine_sim": 0.76839,
+      "effective_tflops": 832.6,
+      "params": {
+        "rank": 128,
+        "flop_frac": 0.125
+      }
+    },
+    {
+      "name": "asvd_r320_f25",
+      "family": "lowrank",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.2016,
+      "speedup_vs_bf16": 3.39,
+      "rel_l2_error": 0.50111,
+      "cosine_sim": 0.86538,
+      "effective_tflops": 279.6,
+      "params": {
+        "rank": 320,
+        "flop_frac": 0.25
+      }
+    },
+    {
+      "name": "ksketch_top25",
+      "family": "ksketch",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.2183,
+      "speedup_vs_bf16": 3.133,
+      "rel_l2_error": 0.37638,
+      "cosine_sim": 0.92647,
+      "effective_tflops": 258.3,
+      "params": {
+        "k_eff": 2240,
+        "keep_frac": 0.25,
+        "scale": 1.0577
+      }
+    },
+    {
+      "name": "asvd_r640_f50",
+      "family": "lowrank",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.2799,
+      "speedup_vs_bf16": 2.442,
+      "rel_l2_error": 0.35765,
+      "cosine_sim": 0.93386,
+      "effective_tflops": 201.4,
+      "params": {
+        "rank": 640,
+        "flop_frac": 0.5
+      }
+    },
+    {
+      "name": "ksketch_top37",
+      "family": "ksketch",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.3198,
+      "speedup_vs_bf16": 2.138,
+      "rel_l2_error": 0.30192,
+      "cosine_sim": 0.95333,
+      "effective_tflops": 176.3,
+      "params": {
+        "k_eff": 3328,
+        "keep_frac": 0.375,
+        "scale": 1.0328
+      }
+    },
+    {
+      "name": "ksketch_top50",
+      "family": "ksketch",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.409,
+      "speedup_vs_bf16": 1.671,
+      "rel_l2_error": 0.23993,
+      "cosine_sim": 0.97079,
+      "effective_tflops": 137.8,
+      "params": {
+        "k_eff": 4480,
+        "keep_frac": 0.5,
+        "scale": 1.0214
+      }
+    },
+    {
+      "name": "ksketch_top75",
+      "family": "ksketch",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.4362,
+      "speedup_vs_bf16": 1.567,
+      "rel_l2_error": 0.13384,
+      "cosine_sim": 0.991,
+      "effective_tflops": 129.2,
+      "params": {
+        "k_eff": 6720,
+        "keep_frac": 0.75,
+        "scale": 1.0052
+      }
+    },
+    {
+      "name": "bean_fp8_e4m3",
+      "family": "precision",
+      "spec_id": "quant/fp8_gemm_fwd",
+      "latency_ms": 0.4371,
+      "speedup_vs_bf16": 1.564,
+      "rel_l2_error": 0.03098,
+      "cosine_sim": 0.99952,
+      "effective_tflops": 129.0,
+      "params": {
+        "dtype": "f8e4m3",
+        "kernel_id": "k5"
+      }
+    },
+    {
+      "name": "cublas_bf16_exact",
+      "family": "dense_ref",
+      "spec_id": null,
+      "latency_ms": 0.6837,
+      "speedup_vs_bf16": 1.0,
+      "rel_l2_error": 0.0,
+      "cosine_sim": 1.0,
+      "effective_tflops": 82.5,
+      "params": {}
+    }
+  ],
+  "all_candidates": [
+    {
+      "name": "cublas_bf16_exact",
+      "family": "dense_ref",
+      "spec_id": null,
+      "latency_ms": 0.6837,
+      "speedup_vs_bf16": 1.0,
+      "rel_l2_error": 0.0,
+      "cosine_sim": 1.0,
+      "effective_tflops": 82.5,
+      "params": {}
+    },
+    {
+      "name": "bean_fp8_e4m3",
+      "family": "precision",
+      "spec_id": "quant/fp8_gemm_fwd",
+      "latency_ms": 0.4371,
+      "speedup_vs_bf16": 1.564,
+      "rel_l2_error": 0.03098,
+      "cosine_sim": 0.99952,
+      "effective_tflops": 129.0,
+      "params": {
+        "dtype": "f8e4m3",
+        "kernel_id": "k5"
+      }
+    },
+    {
+      "name": "asvd_r960_f75",
+      "family": "lowrank",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.5456,
+      "speedup_vs_bf16": 1.253,
+      "rel_l2_error": 0.24199,
+      "cosine_sim": 0.97028,
+      "effective_tflops": 103.3,
+      "params": {
+        "rank": 960,
+        "flop_frac": 0.75
+      }
+    },
+    {
+      "name": "asvd_r640_f50",
+      "family": "lowrank",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.2799,
+      "speedup_vs_bf16": 2.442,
+      "rel_l2_error": 0.35765,
+      "cosine_sim": 0.93386,
+      "effective_tflops": 201.4,
+      "params": {
+        "rank": 640,
+        "flop_frac": 0.5
+      }
+    },
+    {
+      "name": "asvd_r448_f37",
+      "family": "lowrank",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.2313,
+      "speedup_vs_bf16": 2.956,
+      "rel_l2_error": 0.43913,
+      "cosine_sim": 0.89842,
+      "effective_tflops": 243.8,
+      "params": {
+        "rank": 448,
+        "flop_frac": 0.375
+      }
+    },
+    {
+      "name": "asvd_r320_f25",
+      "family": "lowrank",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.2016,
+      "speedup_vs_bf16": 3.39,
+      "rel_l2_error": 0.50111,
+      "cosine_sim": 0.86538,
+      "effective_tflops": 279.6,
+      "params": {
+        "rank": 320,
+        "flop_frac": 0.25
+      }
+    },
+    {
+      "name": "asvd_r128_f12",
+      "family": "lowrank",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.0677,
+      "speedup_vs_bf16": 10.098,
+      "rel_l2_error": 0.63998,
+      "cosine_sim": 0.76839,
+      "effective_tflops": 832.6,
+      "params": {
+        "rank": 128,
+        "flop_frac": 0.125
+      }
+    },
+    {
+      "name": "monarch_g4_s32",
+      "family": "monarch",
+      "spec_id": "gemm/monarch_block_gemm_fwd",
+      "latency_ms": 0.0861,
+      "speedup_vs_bf16": 7.937,
+      "rel_l2_error": 0.79629,
+      "cosine_sim": 0.60516,
+      "effective_tflops": 654.4,
+      "params": {
+        "groups": 4,
+        "sub_rank": 32,
+        "bean_kernel_ready": true
+      }
+    },
+    {
+      "name": "monarch_g4_s64",
+      "family": "monarch",
+      "spec_id": "gemm/monarch_block_gemm_fwd",
+      "latency_ms": 0.1544,
+      "speedup_vs_bf16": 4.427,
+      "rel_l2_error": 0.72491,
+      "cosine_sim": 0.68927,
+      "effective_tflops": 365.1,
+      "params": {
+        "groups": 4,
+        "sub_rank": 64,
+        "bean_kernel_ready": true
+      }
+    },
+    {
+      "name": "monarch_g8_s16",
+      "family": "monarch",
+      "spec_id": "gemm/monarch_block_gemm_fwd",
+      "latency_ms": 0.0953,
+      "speedup_vs_bf16": 7.171,
+      "rel_l2_error": 0.79612,
+      "cosine_sim": 0.60548,
+      "effective_tflops": 591.3,
+      "params": {
+        "groups": 8,
+        "sub_rank": 16,
+        "bean_kernel_ready": true
+      }
+    },
+    {
+      "name": "monarch_g8_s32",
+      "family": "monarch",
+      "spec_id": "gemm/monarch_block_gemm_fwd",
+      "latency_ms": 0.1444,
+      "speedup_vs_bf16": 4.734,
+      "rel_l2_error": 0.7336,
+      "cosine_sim": 0.67982,
+      "effective_tflops": 390.3,
+      "params": {
+        "groups": 8,
+        "sub_rank": 32,
+        "bean_kernel_ready": true
+      }
+    },
+    {
+      "name": "ksketch_top75",
+      "family": "ksketch",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.4362,
+      "speedup_vs_bf16": 1.567,
+      "rel_l2_error": 0.13384,
+      "cosine_sim": 0.991,
+      "effective_tflops": 129.2,
+      "params": {
+        "k_eff": 6720,
+        "keep_frac": 0.75,
+        "scale": 1.0052
+      }
+    },
+    {
+      "name": "ksketch_top50",
+      "family": "ksketch",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.409,
+      "speedup_vs_bf16": 1.671,
+      "rel_l2_error": 0.23993,
+      "cosine_sim": 0.97079,
+      "effective_tflops": 137.8,
+      "params": {
+        "k_eff": 4480,
+        "keep_frac": 0.5,
+        "scale": 1.0214
+      }
+    },
+    {
+      "name": "ksketch_top37",
+      "family": "ksketch",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.3198,
+      "speedup_vs_bf16": 2.138,
+      "rel_l2_error": 0.30192,
+      "cosine_sim": 0.95333,
+      "effective_tflops": 176.3,
+      "params": {
+        "k_eff": 3328,
+        "keep_frac": 0.375,
+        "scale": 1.0328
+      }
+    },
+    {
+      "name": "ksketch_top25",
+      "family": "ksketch",
+      "spec_id": "gemm/approx_gemm_ksketch_fwd",
+      "latency_ms": 0.2183,
+      "speedup_vs_bf16": 3.133,
+      "rel_l2_error": 0.37638,
+      "cosine_sim": 0.92647,
+      "effective_tflops": 258.3,
+      "params": {
+        "k_eff": 2240,
+        "keep_frac": 0.25,
+        "scale": 1.0577
+      }
+    },
+    {
+      "name": "wanda_sparse_24",
+      "family": "sparse24",
+      "spec_id": null,
+      "latency_ms": 0.4796,
+      "speedup_vs_bf16": 1.425,
+      "rel_l2_error": 0.17425,
+      "cosine_sim": 0.98482,
+      "effective_tflops": 117.5,
+      "params": {
+        "pattern": "2:4",
+        "backend": "CUTLASS"
+      }
+    }
+  ],
+  "gbean_path": "/data/c/CuBeans/gemm/portfolios/approx_gemm_sm_89.gbean"
+}

@@ -1,0 +1,810 @@
+{
+  "shape": [
+    1024,
+    1536,
+    8960
+  ],
+  "arch": "sm_89",
+  "evaluated": 180,
+  "wall_s": 32.17,
+  "baseline_ms": 0.3654,
+  "max_rel_l2": 0.15,
+  "end_to_end_from_raw_bf16": true,
+  "best_within_budget": {
+    "name": "C1[f8e4m3:st(cb)]",
+    "latency_ms": 0.1717,
+    "speedup_vs_bf16": 2.128,
+    "rel_l2_error": 0.05453,
+    "cosine_sim": 0.99853,
+    "effective_tflops": 164.2,
+    "genome": {
+      "branches": [
+        {
+          "topology": "contract1",
+          "k_transform": "stride",
+          "k_frac": 1.0,
+          "rank_frac": 0.471,
+          "monarch_g": 8,
+          "monarch_s": 48,
+          "stage1": {
+            "dtype": "f8e4m3",
+            "use_bean": false,
+            "quant_mode": "static_tensor",
+            "clip_pct": 0.9999,
+            "sched": {
+              "tile_m": 64,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 2,
+              "swz_B": 5,
+              "unroll": 2,
+              "frag_reuse": "nm",
+              "cta_order": "swizzle2",
+              "epilogue_mode": "smem_vec",
+              "split_k": 1
+            }
+          },
+          "stage2": {
+            "dtype": "f16",
+            "use_bean": false,
+            "quant_mode": "dynamic_row",
+            "clip_pct": 1.0,
+            "sched": {
+              "tile_m": 64,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 2,
+              "swz_B": 5,
+              "unroll": 2,
+              "frag_reuse": "nm",
+              "cta_order": "swizzle2",
+              "epilogue_mode": "smem_vec",
+              "split_k": 1
+            }
+          }
+        }
+      ],
+      "opt_scale": false
+    }
+  },
+  "pareto_front": [
+    {
+      "name": "Ch2[w4lut_i8->f16_r6_blo10]",
+      "latency_ms": 0.0449,
+      "speedup_vs_bf16": 8.13,
+      "rel_l2_error": 0.93528,
+      "cosine_sim": 0.35459,
+      "effective_tflops": 627.1,
+      "genome": {
+        "branches": [
+          {
+            "topology": "chain2",
+            "k_transform": "block64",
+            "k_frac": 0.102,
+            "rank_frac": 0.065,
+            "monarch_g": 2,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "w4lut_i8",
+              "use_bean": true,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 128,
+                "tile_n": 32,
+                "tile_k": 128,
+                "warps_m": 1,
+                "warps_n": 2,
+                "pipe_stages": 3,
+                "swz_B": 5,
+                "unroll": 4,
+                "frag_reuse": "mn",
+                "cta_order": "swizzle4",
+                "epilogue_mode": "reg_pack",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "f16",
+              "use_bean": true,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 64,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 1,
+                "pipe_stages": 3,
+                "swz_B": 5,
+                "unroll": 1,
+                "frag_reuse": "nm",
+                "cta_order": "linear",
+                "epilogue_mode": "direct",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "Ch2[w4lut_i8->f16_r6_imp10]",
+      "latency_ms": 0.0451,
+      "speedup_vs_bf16": 8.098,
+      "rel_l2_error": 0.84093,
+      "cosine_sim": 0.54114,
+      "effective_tflops": 624.6,
+      "genome": {
+        "branches": [
+          {
+            "topology": "chain2",
+            "k_transform": "importance",
+            "k_frac": 0.102,
+            "rank_frac": 0.065,
+            "monarch_g": 2,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "w4lut_i8",
+              "use_bean": true,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 128,
+                "tile_n": 32,
+                "tile_k": 128,
+                "warps_m": 1,
+                "warps_n": 2,
+                "pipe_stages": 3,
+                "swz_B": 5,
+                "unroll": 4,
+                "frag_reuse": "mn",
+                "cta_order": "swizzle4",
+                "epilogue_mode": "reg_pack",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "f16",
+              "use_bean": true,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 64,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 1,
+                "pipe_stages": 3,
+                "swz_B": 5,
+                "unroll": 1,
+                "frag_reuse": "nm",
+                "cta_order": "linear",
+                "epilogue_mode": "direct",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f16(cb)_imp10]",
+      "latency_ms": 0.0547,
+      "speedup_vs_bf16": 6.675,
+      "rel_l2_error": 0.55335,
+      "cosine_sim": 0.83465,
+      "effective_tflops": 514.9,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.102,
+            "rank_frac": 0.065,
+            "monarch_g": 2,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "bf16",
+              "use_bean": true,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 4,
+                "unroll": 2,
+                "frag_reuse": "mn",
+                "cta_order": "linear",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "C1[bf16(cb)_imp32]",
+      "latency_ms": 0.1091,
+      "speedup_vs_bf16": 3.351,
+      "rel_l2_error": 0.35158,
+      "cosine_sim": 0.93616,
+      "effective_tflops": 258.5,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.317,
+            "rank_frac": 0.283,
+            "monarch_g": 8,
+            "monarch_s": 16,
+            "stage1": {
+              "dtype": "bf16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "bf16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[w4lut_i8_imp49]",
+      "latency_ms": 0.1295,
+      "speedup_vs_bf16": 2.822,
+      "rel_l2_error": 0.28869,
+      "cosine_sim": 0.95784,
+      "effective_tflops": 217.7,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.487,
+            "rank_frac": 0.304,
+            "monarch_g": 2,
+            "monarch_s": 24,
+            "stage1": {
+              "dtype": "w4lut_i8",
+              "use_bean": true,
+              "quant_mode": "static_tensor",
+              "clip_pct": 0.9999,
+              "sched": {
+                "tile_m": 128,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 3,
+                "swz_B": 5,
+                "unroll": 4,
+                "frag_reuse": "mn",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "f8e4m3",
+              "use_bean": true,
+              "quant_mode": "static_tensor",
+              "clip_pct": 0.999,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 32,
+                "tile_k": 64,
+                "warps_m": 1,
+                "warps_n": 2,
+                "pipe_stages": 3,
+                "swz_B": 5,
+                "unroll": 4,
+                "frag_reuse": "mn",
+                "cta_order": "linear",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "C1[f8e4m3:st(cb)]",
+      "latency_ms": 0.1717,
+      "speedup_vs_bf16": 2.128,
+      "rel_l2_error": 0.05453,
+      "cosine_sim": 0.99853,
+      "effective_tflops": 164.2,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "stride",
+            "k_frac": 1.0,
+            "rank_frac": 0.471,
+            "monarch_g": 8,
+            "monarch_s": 48,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "use_bean": false,
+              "quant_mode": "static_tensor",
+              "clip_pct": 0.9999,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "f16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "C1[f8e4m3:st(cb)]",
+      "latency_ms": 0.1862,
+      "speedup_vs_bf16": 1.963,
+      "rel_l2_error": 0.05419,
+      "cosine_sim": 0.99853,
+      "effective_tflops": 151.4,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "stride",
+            "k_frac": 1.0,
+            "rank_frac": 0.471,
+            "monarch_g": 8,
+            "monarch_s": 48,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "use_bean": false,
+              "quant_mode": "static_tensor",
+              "clip_pct": 0.9999,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "f16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f8e4m3(cb)]",
+      "latency_ms": 0.2284,
+      "speedup_vs_bf16": 1.6,
+      "rel_l2_error": 0.03265,
+      "cosine_sim": 0.99947,
+      "effective_tflops": 123.4,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 1.0,
+            "rank_frac": 0.404,
+            "monarch_g": 2,
+            "monarch_s": 96,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "w4lut_f8",
+              "use_bean": false,
+              "quant_mode": "static_tensor",
+              "clip_pct": 0.999,
+              "sched": {
+                "tile_m": 32,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 4,
+                "frag_reuse": "mn",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "reg_pack",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    },
+    {
+      "name": "C1[f16(cb)_imp10] + C1[f8e4m3:st(cb)]",
+      "latency_ms": 0.2762,
+      "speedup_vs_bf16": 1.323,
+      "rel_l2_error": 0.01922,
+      "cosine_sim": 0.99982,
+      "effective_tflops": 102.0,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "importance",
+            "k_frac": 0.102,
+            "rank_frac": 0.065,
+            "monarch_g": 8,
+            "monarch_s": 48,
+            "stage1": {
+              "dtype": "f16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "bf16",
+              "use_bean": true,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 4,
+                "unroll": 2,
+                "frag_reuse": "mn",
+                "cta_order": "linear",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            }
+          },
+          {
+            "topology": "contract1",
+            "k_transform": "identity",
+            "k_frac": 1.0,
+            "rank_frac": 0.446,
+            "monarch_g": 2,
+            "monarch_s": 16,
+            "stage1": {
+              "dtype": "f8e4m3",
+              "use_bean": false,
+              "quant_mode": "static_tensor",
+              "clip_pct": 0.999,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "f16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": false
+      }
+    },
+    {
+      "name": "C1[bf16(cb)]",
+      "latency_ms": 0.3109,
+      "speedup_vs_bf16": 1.176,
+      "rel_l2_error": 0.0,
+      "cosine_sim": 1.0,
+      "effective_tflops": 90.7,
+      "genome": {
+        "branches": [
+          {
+            "topology": "contract1",
+            "k_transform": "stride",
+            "k_frac": 1.0,
+            "rank_frac": 0.283,
+            "monarch_g": 8,
+            "monarch_s": 16,
+            "stage1": {
+              "dtype": "bf16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            },
+            "stage2": {
+              "dtype": "bf16",
+              "use_bean": false,
+              "quant_mode": "dynamic_row",
+              "clip_pct": 1.0,
+              "sched": {
+                "tile_m": 64,
+                "tile_n": 128,
+                "tile_k": 64,
+                "warps_m": 2,
+                "warps_n": 2,
+                "pipe_stages": 2,
+                "swz_B": 5,
+                "unroll": 2,
+                "frag_reuse": "nm",
+                "cta_order": "swizzle2",
+                "epilogue_mode": "smem_vec",
+                "split_k": 1
+              }
+            }
+          }
+        ],
+        "opt_scale": true
+      }
+    }
+  ],
+  "exported_gbeans": {
+    "gp_mm_f16_dy_2de756": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gp_mm_f16_dy_2de756.gbean",
+    "gp_gather_k_quant_i8": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gp_gather_k_quant_i8.gbean",
+    "gp_mm_bf16_dy_de5584": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gp_mm_bf16_dy_de5584.gbean",
+    "gp_gather_k_f16": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gp_gather_k_f16.gbean",
+    "gp_gather_k_bf16": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gp_gather_k_bf16.gbean",
+    "gp_gather_static_quant_i8": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gp_gather_static_quant_i8.gbean",
+    "gp_static_quant_f8_1d": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gp_static_quant_f8_1d.gbean",
+    "gp_row_quant_f8": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gp_row_quant_f8.gbean"
+  },
+  "exported_v3_capsules": {
+    "gemm_v3_1024x1536x8960_c0": {
+      "capsule_name": "gemm_v3_1024x1536x8960_c0",
+      "gbean3_path": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gemm_v3_1024x1536x8960_c0.gbean3",
+      "lean_verified": true,
+      "lean_tier": "gbean_v3_lean_v1+extern_assumed_abi",
+      "lean_ms": 211.3,
+      "num_stages": 2,
+      "state_tensors": [
+        "B_q",
+        "ScaleB"
+      ],
+      "persistent_bytes": 0,
+      "scratch_bytes": 9175040,
+      "errors": []
+    },
+    "gemm_v3_1024x1536x8960_c1": {
+      "capsule_name": "gemm_v3_1024x1536x8960_c1",
+      "gbean3_path": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gemm_v3_1024x1536x8960_c1.gbean3",
+      "lean_verified": true,
+      "lean_tier": "gbean_v3_lean_v1",
+      "lean_ms": 178.7,
+      "num_stages": 3,
+      "state_tensors": [
+        "Idx",
+        "W_pack",
+        "Codebook",
+        "ScaleB"
+      ],
+      "persistent_bytes": 0,
+      "scratch_bytes": 2297856,
+      "errors": []
+    },
+    "gemm_v3_1024x1536x8960_c2": {
+      "capsule_name": "gemm_v3_1024x1536x8960_c2",
+      "gbean3_path": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gemm_v3_1024x1536x8960_c2.gbean3",
+      "lean_verified": true,
+      "lean_tier": "gbean_v3_lean_v1",
+      "lean_ms": 176.3,
+      "num_stages": 3,
+      "state_tensors": [
+        "Idx",
+        "W_pack",
+        "Codebook",
+        "ScaleB"
+      ],
+      "persistent_bytes": 0,
+      "scratch_bytes": 2297856,
+      "errors": []
+    },
+    "gemm_v3_1024x1536x8960_c3": {
+      "capsule_name": "gemm_v3_1024x1536x8960_c3",
+      "gbean3_path": "/data/c/CuBeans/gemm/portfolios/gbean_v3_sm_89/down_proj/gemm_v3_1024x1536x8960_c3.gbean3",
+      "lean_verified": true,
+      "lean_tier": "gbean_v3_lean_v1+extern_assumed_abi",
+      "lean_ms": 172.1,
+      "num_stages": 1,
+      "state_tensors": [
+        "Idx",
+        "B_w"
+      ],
+      "persistent_bytes": 0,
+      "scratch_bytes": 0,
+      "errors": []
+    }
+  }
+}

@@ -1,0 +1,11 @@
+bean gp_row_quant_f8(X: bf16[M, K], q_eps: f32) -> (Q: f8e4m3[M, K], Scale: f32[M]) {
+  par m in 0..M {
+    let amax = tile_fold k in 0..K using Max { abs(f32(X[m, k])) }
+    let sc = max(amax / 448.0, q_eps)
+    let inv_sc = 1.0 / sc
+    Scale[m] := sc
+    par k in 0..K {
+      Q[m, k] := f8e4m3(f32(X[m, k]) * inv_sc)
+    }
+  }
+}

@@ -1,0 +1,9 @@
+bean gp_gather_kblk64_bf16(X: bf16[M, NB, BS], Idx: i32[NBE]) -> (Out: bf16[M, NBE, BS]) {
+  par m in 0..M {
+    par b in 0..NBE {
+      par s in 0..BS {
+        Out[m, b, s] := X[m, clamp_idx(Idx[b], NB), s]
+      }
+    }
+  }
+}

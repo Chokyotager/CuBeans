@@ -1,0 +1,11 @@
+bean gp_mm_f8e4m3_dy_ecbc30(
+    A: f8e4m3[M, K], B: f8e4m3[N, K],
+    ScaleA: f32[M], ScaleB: f32[N], out_scale: f32
+) -> (C: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = contract(A[m, :], B[n, :]^T)
+      C[m, n] := bf16(acc * ScaleA[m] * ScaleB[n] * out_scale)
+    }
+  }
+}

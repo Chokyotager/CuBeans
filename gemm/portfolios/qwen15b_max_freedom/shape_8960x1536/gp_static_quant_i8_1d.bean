@@ -1,0 +1,5 @@
+bean gp_static_quant_i8_1d(X: bf16[L], inv_sc: f32) -> (Q: i8[L]) {
+  par i in 0..L {
+    Q[i] := i8(clamp(f32(X[i]) * inv_sc, -127.0, 127.0))
+  }
+}

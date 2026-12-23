@@ -1,0 +1,7 @@
+version 2
+sig gp_gather_k_bf16(X: bf16[M, K], Idx: i32[KE]) -> (Out: bf16[M, KE])
+isa_dict 0:enter_par:1:1.2 1:load_tensor:1:1.6 2:safe_idx:1:0.9 3:store_out:1:1.5 4:end_block:1:1.4
+consts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0
+iconsts 0 1 2 -1 4 8 16 32
+gene 0 0 0 0 7 0 0 0 0 2 8 0 1 1 9 0 0 0 2 0 0 9 1 0 1 0 11 0 0 0 3 0 11 0 0 0 4 0 0 0 0 0 4 0 0 0 0 0
+@cuda 1 1

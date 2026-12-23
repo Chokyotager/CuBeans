@@ -1,0 +1,119 @@
+version 3
+capsule gemm_v3_1024x8960x1536_c3
+io_sig (A:bf16[M,K]) -> (C:bf16[M,N])
+state_sig (B_w:f16[N,K])
+capsule_json <<EOF
+{
+  "assumptions": [],
+  "bwd_dag": null,
+  "dim_args": [],
+  "fwd_dag": {
+    "explicit_edges": [],
+    "extra_io_inputs": [],
+    "extra_io_outputs": [],
+    "intermediates": [],
+    "name": "gemm_v3_1024x8960x1536_c3_fwd",
+    "stages": [
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [
+          {
+            "buf_len": 1572864,
+            "name": "A_2d",
+            "shape": [
+              1024,
+              1536
+            ],
+            "stride": [
+              1536,
+              1
+            ]
+          }
+        ],
+        "dim_bindings": {},
+        "extern_desc": {
+          "dtype": "f16",
+          "transB": "T"
+        },
+        "extern_kind": "cublaslt_gemm",
+        "fallback_bean_spec": null,
+        "gbean_v2_text": null,
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "A": "A",
+          "B": "B_w"
+        },
+        "kind": "extern",
+        "outputs": {
+          "C": "C"
+        },
+        "regs_per_thread_est": 32,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "gemm_flt",
+        "workspace_bytes": 0
+      }
+    ]
+  },
+  "io_sig": {
+    "inputs": [
+      {
+        "dtype": "bf16",
+        "name": "A",
+        "shape": [
+          "M",
+          "K"
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "dtype": "bf16",
+        "name": "C",
+        "shape": [
+          "M",
+          "N"
+        ]
+      }
+    ]
+  },
+  "metadata": {
+    "k_eff": 1536,
+    "program_name": "Ch2[f16(cb)->bf16(cb)_r10]",
+    "shape": [
+      1024,
+      8960,
+      1536
+    ],
+    "source": "cubeans_gp_bean"
+  },
+  "mut_state": [],
+  "name": "gemm_v3_1024x8960x1536_c3",
+  "state_sig": [
+    {
+      "dtype": "f16",
+      "init_kind": "copy_weight",
+      "init_meta": {},
+      "name": "B_w",
+      "shape": [
+        "N",
+        "K"
+      ],
+      "trainable_in_prepare": true
+    }
+  ],
+  "version": 3
+}
+EOF

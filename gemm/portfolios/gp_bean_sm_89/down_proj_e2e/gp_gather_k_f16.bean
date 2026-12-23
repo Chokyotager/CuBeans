@@ -1,0 +1,7 @@
+bean gp_gather_k_f16(X: bf16[M, K], Idx: i32[KE]) -> (Out: f16[M, KE]) {
+  par m in 0..M {
+    par k in 0..KE {
+      Out[m, k] := f16(f32(X[m, clamp_idx(Idx[k], K)]))
+    }
+  }
+}

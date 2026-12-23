@@ -1,0 +1,11 @@
+bean gp_mm_i8_st_78b05e(
+    A: i8[M, K], B: i8[N, K],
+    ScaleB: f32[N], out_scale: f32
+) -> (C: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      let acc = contract(A[m, :], B[n, :]^T)
+      C[m, n] := bf16(f32(acc) * ScaleB[n] * out_scale)
+    }
+  }
+}

@@ -1,0 +1,7 @@
+bean gp_mm_f16_s3(A: f16[M, K], B: f16[N, K], out_scale: f32) -> (C: bf16[M, N]) {
+  par m in 0..M {
+    par n in 0..N {
+      C[m, n] := bf16(contract(A[m, :], B[n, :]^T) * out_scale)
+    }
+  }
+}

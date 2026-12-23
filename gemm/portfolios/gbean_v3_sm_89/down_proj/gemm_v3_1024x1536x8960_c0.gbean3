@@ -1,0 +1,271 @@
+version 3
+capsule gemm_v3_1024x1536x8960_c0
+io_sig (A:bf16[M,K]) -> (C:bf16[M,N])
+state_sig (B_q:f8e4m3[N,K], ScaleB:f32[N])
+capsule_json <<EOF
+{
+  "assumptions": [],
+  "bwd_dag": null,
+  "dim_args": [],
+  "fwd_dag": {
+    "explicit_edges": [],
+    "extra_io_inputs": [],
+    "extra_io_outputs": [],
+    "intermediates": [
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f8e4m3",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "A_q",
+        "owner": "megakernel",
+        "shape": [
+          "M",
+          "K"
+        ],
+        "strides": null
+      }
+    ],
+    "name": "gemm_v3_1024x1536x8960_c0_fwd",
+    "stages": [
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig gp_static_quant_f8_1d(X: bf16[L], inv_sc: f32) -> (Q: f8e4m3[L])\nisa_dict 0:enter_par:1:1.2 1:vec_index:1:1.1 2:cast_f32:1:1 3:mul_f:1:1.6 4:const_f:1:1.2 5:neg_f:1:1.1 6:clamp_f:1:0.7 7:cast_f8e4m3:1:0.5 8:store_out:1:1.5 9:end_block:1:1.4\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0 448.0\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 5 0 1 0 10 0 0 0 2 1 11 10 0 0 3 0 10 11 8 0 4 0 11 16 0 0 5 0 12 11 0 0 4 0 11 16 0 0 6 0 13 10 12 11 7 0 10 13 0 0 8 0 10 0 0 0 9 0 0 0 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "A"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "Q": "A_q"
+        },
+        "regs_per_thread_est": 24,
+        "schedule_ir": {
+          "dual_contract_fuse": 0,
+          "fusion_order": {
+            "cta_order": "row",
+            "epilogue_fusion": "none",
+            "gqa_swizzle": false,
+            "multigpu_collective_algo": "auto",
+            "multigpu_overlap_chunks": 1,
+            "persistent": false,
+            "rev_causal": false,
+            "scan_strategy": "none",
+            "sync_mode": "bar_sync",
+            "two_phase_causal": false
+          },
+          "instruction": {
+            "blackwell_fp4_isa": "auto",
+            "fast_exp2": false,
+            "fp8_epilogue_mode": "f32",
+            "fp8_scale_granularity": "tensor",
+            "fp_contract": "ieee",
+            "hoisted_mask": false,
+            "lazy_rescale": false,
+            "mma_mode": "fma",
+            "mma_shape": "m16n8k16"
+          },
+          "name": "",
+          "node_bindings": {},
+          "pipeline": {
+            "cp_async": false,
+            "fp8_pipe_stages": 1,
+            "hopper_consumer_wgs": 0,
+            "hopper_pingpong": false,
+            "ldmatrix_mode": "none",
+            "prefetch_regs": false,
+            "stages": 1,
+            "tma_enabled": false,
+            "warp_specialised": false
+          },
+          "residency": {
+            "buffer_reuse": "none",
+            "contract_layout_mode": "auto",
+            "fp8_xor_swizzle": false,
+            "kv_buf_mode": "separate",
+            "o_resident": "reg",
+            "pair_bias_smem": false,
+            "pair_bias_stages": 1,
+            "q_resident": "smem",
+            "smem_handoff_policy": "auto",
+            "smem_prec": "f32",
+            "smem_swizzle": 2,
+            "smem_transpose_loads": false
+          },
+          "schema_version": "0.3",
+          "subwarp_threads": 0,
+          "target": "cuda",
+          "tiling": {
+            "BC": 32,
+            "BD": 64,
+            "BK": 32,
+            "BM": 64,
+            "BN": 64,
+            "BR": 64,
+            "split_k": 1,
+            "split_k_mode": "atomic",
+            "tile_k": 32,
+            "tile_m": 64,
+            "tile_n": 64
+          },
+          "vectorisation": {
+            "elem_per_thread": 1,
+            "fp8_vec_load_bits": 32,
+            "grid_stride": "exact",
+            "packed_epilogue": false,
+            "unroll_factor": 1,
+            "vec_width": 1
+          },
+          "warp": {
+            "launch_min_ctas": 1,
+            "threads_per_cta": 32,
+            "warp_m": 1,
+            "warp_n": 1,
+            "warps_per_cta": 1,
+            "wave_size": 32
+          },
+          "workload_family": "elementwise"
+        },
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "quant_act",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [
+          {
+            "buf_len": 9175040,
+            "name": "A_q_2d",
+            "shape": [
+              1024,
+              8960
+            ],
+            "stride": [
+              8960,
+              1
+            ]
+          }
+        ],
+        "dim_bindings": {},
+        "extern_desc": {
+          "dtype": "f8e4m3",
+          "transB": "T"
+        },
+        "extern_kind": "cublaslt_gemm",
+        "fallback_bean_spec": null,
+        "gbean_v2_text": null,
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "A": "A_q",
+          "B": "B_q"
+        },
+        "kind": "extern",
+        "outputs": {
+          "C": "C"
+        },
+        "regs_per_thread_est": 32,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "gemm_tc",
+        "workspace_bytes": 0
+      }
+    ]
+  },
+  "io_sig": {
+    "inputs": [
+      {
+        "dtype": "bf16",
+        "name": "A",
+        "shape": [
+          "M",
+          "K"
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "dtype": "bf16",
+        "name": "C",
+        "shape": [
+          "M",
+          "N"
+        ]
+      }
+    ]
+  },
+  "metadata": {
+    "k_eff": 8960,
+    "program_name": "C1[f8e4m3:st(cb)]",
+    "shape": [
+      1024,
+      1536,
+      8960
+    ],
+    "source": "cubeans_gp_bean"
+  },
+  "mut_state": [],
+  "name": "gemm_v3_1024x1536x8960_c0",
+  "state_sig": [
+    {
+      "dtype": "f8e4m3",
+      "init_kind": "absmax_quant",
+      "init_meta": {
+        "bits": 8
+      },
+      "name": "B_q",
+      "shape": [
+        "N",
+        "K"
+      ],
+      "trainable_in_prepare": true
+    },
+    {
+      "dtype": "f32",
+      "init_kind": "scale_ones",
+      "init_meta": {},
+      "name": "ScaleB",
+      "shape": [
+        "N"
+      ],
+      "trainable_in_prepare": true
+    }
+  ],
+  "version": 3
+}
+EOF

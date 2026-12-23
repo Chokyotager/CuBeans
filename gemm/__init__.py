@@ -24,6 +24,35 @@ from gemm.evolver import (
     save_portfolio,
 )
 from gemm.router import GeneralizedGEMM
+from gemm.approx import (
+    ApproxGEMMCandidate,
+    ApproxGEMMResult,
+    evolve_approx_gemm,
+    evolve_gemm_bitter_lesson,
+)
+from gemm.gp_bean import (
+    BeanBranchGene,
+    BeanProgramGenome,
+    BeanScheduleGene,
+    BeanStageGene,
+    GPBeanIndividual,
+    GPBeanResult,
+    evolve_bean_gp_gemm,
+    materialize_genome_runner,
+    synthesize_bean_stage_source,
+)
+from gemm.linear import (
+    CuBeansLinear,
+    ReplaceLinearsReport,
+    replace_all_linears,
+)
+from gemm.capsule_v3 import (
+    V3CapsuleExportSummary,
+    W4_LUT_BEAN_SOURCES,
+    build_gemm_capsule_v3,
+    export_and_verify_capsule_v3,
+    pack_w4_lut_u32,
+)
 
 __all__ = [
     "GEMMRegime",
@@ -37,4 +66,25 @@ __all__ = [
     "load_portfolio",
     "save_portfolio",
     "GeneralizedGEMM",
+    "ApproxGEMMCandidate",
+    "ApproxGEMMResult",
+    "evolve_approx_gemm",
+    "evolve_gemm_bitter_lesson",
+    "BeanBranchGene",
+    "BeanProgramGenome",
+    "BeanScheduleGene",
+    "BeanStageGene",
+    "GPBeanIndividual",
+    "GPBeanResult",
+    "evolve_bean_gp_gemm",
+    "materialize_genome_runner",
+    "synthesize_bean_stage_source",
+    "CuBeansLinear",
+    "ReplaceLinearsReport",
+    "replace_all_linears",
+    "V3CapsuleExportSummary",
+    "W4_LUT_BEAN_SOURCES",
+    "build_gemm_capsule_v3",
+    "export_and_verify_capsule_v3",
+    "pack_w4_lut_u32",
 ]

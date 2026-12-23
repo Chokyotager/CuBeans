@@ -90,9 +90,15 @@ def get_bean_version() -> str:
 
 def _c_arg_decl(dtype: str, is_tensor: bool, is_const: bool) -> str:
     if not is_tensor:
-        return "int" if dtype == "i32" else "float"
+        if dtype == "i32":
+            return "int"
+        if dtype == "u32":
+            return "unsigned int"
+        return "float"
     if dtype == "i32":
         base = "int"
+    elif dtype == "u32":
+        base = "unsigned int"
     elif dtype in ("f16", "bf16"):
         base = "unsigned short"
     elif dtype == "i8":
@@ -174,7 +180,7 @@ class BeanJITKernel:
             val = tensors_and_scalars[name]
             if is_t:
                 args.append(val.data_ptr())
-            elif dtype == "i32":
+            elif dtype in ("i32", "u32"):
                 args.append(int(val))
             else:
                 args.append(float(val))
@@ -214,10 +220,10 @@ def _build_launcher_shim(
             call_args.append(f"({_c_arg_decl(p.dtype, True, True)}){p.name}")
             argtypes.append(ct.c_void_p)
         else:
-            cty = "int" if p.dtype == "i32" else "float"
+            cty = _c_arg_decl(p.dtype, False, True)
             params_c.append(f"{cty} {p.name}")
             call_args.append(p.name)
-            argtypes.append(ct.c_int if p.dtype == "i32" else ct.c_float)
+            argtypes.append(ct.c_int if p.dtype == "i32" else (ct.c_uint if p.dtype == "u32" else ct.c_float))
 
     for p in prog.outputs:
         param_specs.append((p.name, p.dtype, True, True))
@@ -430,7 +436,10 @@ def compile_kernel(
 
     work = orig
     if optimize and not mode_consts:
-        work = optimize_program(orig, OptConfig()).optimized_program
+        try:
+            work = optimize_program(orig, OptConfig()).optimized_program
+        except Exception:
+            work = orig
 
     tp = typecheck_program(work)
     schema = derive_schedule_schema(tp, "cuda")

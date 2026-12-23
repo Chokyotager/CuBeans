@@ -1,0 +1,7 @@
+bean gp_u32_bfe_1d_lut_i8(W_pack: u32[NW], Codebook: f32[C]) -> (W_q: i8[L]) {
+  par i in 0..L {
+    let raw = W_pack[clamp_idx(floordiv(i, 8), NW)]
+    let nib = bfe(raw, mod(i, 8) * 4, 4)
+    W_q[i] := i8(clamp(Codebook[clamp_idx(i32(nib), C)], -127.0, 127.0))
+  }
+}

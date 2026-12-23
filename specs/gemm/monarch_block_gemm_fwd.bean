@@ -1,0 +1,16 @@
+// Monarch / Block-Diagonal Structured Tensor-Core GEMM Stage Forward
+// Computes Y[m, g, q] = bf16(contract(X[m, g, :], W[g, q, :]^T)) across G independent blocks.
+// Composing two Monarch stages separated by a block-transpose approximates an O(N*K) dense
+// matrix in O((N + K) * sqrt(N*K) / G) 100%-dense Tensor-Core FLOPs.
+bean monarch_block_gemm_fwd(
+    X: bf16[M, G, P],
+    W: bf16[G, Q, P]
+) -> (Y: bf16[M, G, Q]) {
+  par g in 0..G {
+    par m in 0..M {
+      par q in 0..Q {
+        Y[m, g, q] := bf16(contract(X[m, g, :], W[g, q, :]^T))
+      }
+    }
+  }
+}
