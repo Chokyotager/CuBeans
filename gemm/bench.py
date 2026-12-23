@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import math
-from typing import List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
 
 from gemm.evolver import default_portfolio_path, evolve_gemm_portfolio, fit_gemm_router, load_portfolio
+from gemm.gp_bean import bench_cuda_graph_us
 from gemm.router import GeneralizedGEMM
 
 # 14 diverse shapes spanning decode, primes/odds, small matrices, Qwen2.5, Llama-3, and large square
@@ -31,7 +33,9 @@ TEST_SHAPES: List[Tuple[str, int, int, int]] = [
 ]
 
 
-def _bench(fn, warmup: int = 20, iters: int = 60) -> float:
+def _bench(fn, warmup: int = 20, iters: int = 60, *, use_cuda_graph: bool = False) -> float:
+    if use_cuda_graph:
+        return bench_cuda_graph_us(fn, warmup=warmup, iters=iters) / 1000.0
     for _ in range(warmup):
         fn()
     torch.cuda.synchronize()
@@ -42,6 +46,100 @@ def _bench(fn, warmup: int = 20, iters: int = 60) -> float:
     e.record()
     torch.cuda.synchronize()
     return s.elapsed_time(e) / iters
+
+
+@dataclass
+class CudaGraphParetoEntry:
+    name: str
+    kind: str  # "cublaslt" | "torch_compile" | "bean" | "gbean_v2" | "cbean"
+    cuda_graph_us: float
+    rel_l2_error: float
+    cosine_sim: float
+    speedup_vs_cublas: float
+    speedup_vs_compile: Optional[float]
+
+
+def evaluate_pareto_cuda_graph(
+    A: torch.Tensor,
+    B: torch.Tensor,
+    candidates: Dict[str, Tuple[str, Callable[[torch.Tensor], torch.Tensor]]],
+    *,
+    warmup: int = 10,
+    iters: int = 50,
+    include_torch_compile: bool = True,
+) -> Dict[str, Any]:
+    """Score `.bean`, `.gbean v2`, and `.cbean` operators strictly on activation-calibrated
+    `rel_l2_error` vs. end-to-end CUDA-Graph microseconds against dense `cuBLASLt` & `torch.compile()`."""
+    from gemm.approx import _error_metrics
+
+    with torch.no_grad():
+        ref = F.linear(A, B)
+    cublas_us = bench_cuda_graph_us(lambda: F.linear(A, B), warmup=warmup, iters=iters)
+
+    compile_us: Optional[float] = None
+    if include_torch_compile and hasattr(torch, "compile"):
+        try:
+            comp_fn = torch.compile(lambda x, w: F.linear(x, w), mode="default")
+            compile_us = bench_cuda_graph_us(lambda: comp_fn(A, B), warmup=warmup, iters=iters)
+        except Exception:
+            compile_us = None
+
+    entries: List[CudaGraphParetoEntry] = [
+        CudaGraphParetoEntry(
+            name="cublaslt_bf16_dense",
+            kind="cublaslt",
+            cuda_graph_us=round(cublas_us, 2),
+            rel_l2_error=0.0,
+            cosine_sim=1.0,
+            speedup_vs_cublas=1.0,
+            speedup_vs_compile=round(compile_us / max(cublas_us, 1e-3), 3) if compile_us is not None else None,
+        )
+    ]
+    if compile_us is not None:
+        entries.append(
+            CudaGraphParetoEntry(
+                name="torch_compile_dense",
+                kind="torch_compile",
+                cuda_graph_us=round(compile_us, 2),
+                rel_l2_error=0.0,
+                cosine_sim=1.0,
+                speedup_vs_cublas=round(cublas_us / max(compile_us, 1e-3), 3),
+                speedup_vs_compile=1.0,
+            )
+        )
+
+    for cname, (ckind, cfn) in candidates.items():
+        with torch.no_grad():
+            y = cfn(A)
+        rl2, cos = _error_metrics(y, ref)
+        us = bench_cuda_graph_us(lambda _f=cfn, _A=A: _f(_A), warmup=warmup, iters=iters)
+        entries.append(
+            CudaGraphParetoEntry(
+                name=cname,
+                kind=ckind,
+                cuda_graph_us=round(us, 2),
+                rel_l2_error=round(rl2, 5),
+                cosine_sim=round(cos, 5),
+                speedup_vs_cublas=round(cublas_us / max(us, 1e-3), 3),
+                speedup_vs_compile=round(compile_us / max(us, 1e-3), 3) if compile_us is not None else None,
+            )
+        )
+
+    ordered = sorted(entries, key=lambda e: (e.cuda_graph_us, e.rel_l2_error))
+    pareto: List[CudaGraphParetoEntry] = []
+    best_err = float("inf")
+    for e in ordered:
+        if e.rel_l2_error < best_err - 1e-9:
+            pareto.append(e)
+            best_err = e.rel_l2_error
+
+    return {
+        "shape": [int(A.shape[0]), int(B.shape[0]), int(A.shape[1])],
+        "cublas_us": round(cublas_us, 2),
+        "torch_compile_us": round(compile_us, 2) if compile_us is not None else None,
+        "entries": entries,
+        "pareto_front": pareto,
+    }
 
 
 def benchmark_portfolio(variant: str = "fp8", precompile: bool = True) -> None:
@@ -117,6 +215,7 @@ def main() -> None:
     ap.add_argument("--evolve", action="store_true", help="Run multi-regime evolution before benchmarking")
     ap.add_argument("--fit-router", action="store_true", help="Fit GPU latency-regret decision-tree router on existing portfolio")
     ap.add_argument("--budget", type=int, default=64, help="PT-EMC budget per regime")
+    ap.add_argument("--cuda-graph", action="store_true", help="Time benchmarks inside a captured CUDA Graph")
     ap.add_argument("--bench", action="store_true", help="Run seen+unseen shape benchmark")
     args = ap.parse_args()
 

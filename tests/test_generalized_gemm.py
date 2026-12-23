@@ -64,10 +64,12 @@ def test_generalized_fp8_gemm_arbitrary_and_prime_shapes():
 
 
 def test_synthesize_bean_stage_source_parses():
+    from cubeans.runtime.jit import ensure_bean_on_path
+    ensure_bean_on_path()
     from bean_ast import parse_bean_source
     from bean_typecheck import typecheck_program
 
-    for dt in ("bf16", "f16", "f8e4m3", "i8"):
+    for dt in ("bf16", "f16", "f8e4m3", "f8e5m2", "i8", "sp24_bf16", "sp24_f16", "sp24_i8", "sp24_f8e4m3", "sp24_f8e5m2"):
         src = synthesize_bean_stage_source(f"gp_test_{dt}", dt)
         tp = typecheck_program(parse_bean_source(src))
         assert tp is not None
@@ -100,7 +102,12 @@ def test_evolve_bean_gp_gemm_smoke(tmp_path):
     )
     assert bad is None
     built = _build_branch_on_residual(
-        BeanBranchGene(topology="contract1", k_transform="importance", k_frac=0.5, stage1=BeanStageGene(dtype="f8e4m3", use_bean=False)),
+        BeanBranchGene(
+            topology="contract1",
+            k_transform="importance",
+            k_frac=0.5,
+            stage1=BeanStageGene(dtype="f8e4m3", use_bean=(torch.cuda.get_device_capability() < (8, 9))),
+        ),
         A, B, col_rms, kcache,
     )
     assert built is not None
@@ -186,11 +193,11 @@ def test_gbean_v3_w4lut_capsule_export_and_lean_verify(tmp_path):
         rel_err = float((y_out.float() - ref.float()).norm() / ref.float().norm())
         assert rel_err < 0.15, f"{dt} rel_l2 too high: {rel_err}"
 
-        # 3. Build `.gbean v3` Operator Capsule (with decoupled bwd_dag), serialize, and verify in Lean 4!
+        # 3. Build `.cbean` Operator Capsule (with decoupled bwd_dag), serialize, and verify in Lean 4!
         cap = build_gemm_capsule_v3(g, (M, N, K), name=f"test_{dt}", kcache=kcache, include_bwd_dag=True)
-        summ = export_and_verify_capsule_v3(cap, tmp_path / f"test_{dt}.gbean3", shape=(M, N, K), verify_lean=True)
-        assert (tmp_path / f"test_{dt}.gbean3").exists()
-        assert summ.lean_verified, f"Lean GBeanV3 check failed for {dt}: {summ.errors}"
+        summ = export_and_verify_capsule_v3(cap, tmp_path / f"test_{dt}.cbean", shape=(M, N, K), verify_lean=True)
+        assert (tmp_path / f"test_{dt}.cbean").exists()
+        assert summ.lean_verified, f"Lean CBean check failed for {dt}: {summ.errors}"
         assert summ.num_stages == 3
         assert "W_pack" in summ.state_tensors and "Codebook" in summ.state_tensors
 

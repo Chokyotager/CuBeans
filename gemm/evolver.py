@@ -62,6 +62,54 @@ GEMM_VARIANTS: Dict[str, Dict[str, Any]] = {
         "scalars": {"alpha": 1.0, "beta": 1.0, "bias_scale": 1.0, "act_mode": 1},
         "description": "BF16 Dense Tensor-Core GEMM + Bias + SiLU/ReLU/GELU + Residual Epilogue",
     },
+    "fp8_fused_view": {
+        "spec_id": "__v052_fused_view__",
+        "dtype": "f8e4m3",
+        "scalars": {},
+        "description": "Bean v0.5.2 Single-Stage Fused Global->SMEM FP8 E4M3 Operand-View GEMM (zero prep kernel)",
+    },
+    "fp8_e5m2_fused_view": {
+        "spec_id": "__v052_fused_view__",
+        "dtype": "f8e5m2",
+        "scalars": {},
+        "description": "Bean v0.5.2 Single-Stage Fused Global->SMEM FP8 E5M2 Operand-View GEMM (zero prep kernel)",
+    },
+    "i8_fused_view": {
+        "spec_id": "__v052_fused_view__",
+        "dtype": "i8",
+        "scalars": {},
+        "description": "Bean v0.5.2 Single-Stage Fused Global->SMEM INT8 Operand-View GEMM (zero prep kernel)",
+    },
+    "sp24_bf16": {
+        "spec_id": "__v052_sp24__",
+        "dtype": "bf16",
+        "scalars": {},
+        "description": "Bean v0.5.2 Native 2:4 Structured-Sparse BF16 GEMM (contract_sp24 mma.sp)",
+    },
+    "sp24_f16": {
+        "spec_id": "__v052_sp24__",
+        "dtype": "f16",
+        "scalars": {},
+        "description": "Bean v0.5.2 Native 2:4 Structured-Sparse FP16 GEMM (contract_sp24 mma.sp)",
+    },
+    "sp24_i8": {
+        "spec_id": "__v052_sp24__",
+        "dtype": "i8",
+        "scalars": {},
+        "description": "Bean v0.5.2 Native 2:4 Structured-Sparse INT8 GEMM (contract_sp24 m16n8k64/k32)",
+    },
+    "sp24_f8e4m3": {
+        "spec_id": "__v052_sp24__",
+        "dtype": "f8e4m3",
+        "scalars": {},
+        "description": "Bean v0.5.2 Native 2:4 Structured-Sparse FP8 E4M3 GEMM (contract_sp24 m16n8k64)",
+    },
+    "sp24_f8e5m2": {
+        "spec_id": "__v052_sp24__",
+        "dtype": "f8e5m2",
+        "scalars": {},
+        "description": "Bean v0.5.2 Native 2:4 Structured-Sparse FP8 E5M2 GEMM (contract_sp24 m16n8k64)",
+    },
 }
 
 
@@ -293,3 +341,42 @@ def evolve_gemm_portfolio(
     if fit_router and len(unique_map) >= 2:
         portfolio = fit_gemm_router(portfolio, out_path=saved)
     return portfolio
+
+
+def evolve_sparse_gbean_v2(
+    A: Any,
+    B: Any,
+    *,
+    seed_sources: Optional[Sequence[str]] = None,
+    budget: int = 24,
+    max_rel_l2: float = 0.25,
+    seed: int = 20261223,
+    use_cuda_graph: bool = True,
+    benchmark_torch_compile: bool = False,
+    **kwargs: Any,
+) -> Any:
+    """Evolve native `.gbean v2` GEMM genomes with `mutate_v2_genome_full`, `contract_view`/`contract_sp24`,
+    and hoisted output-tile / sub-K skipping under CUDA-Graph Pareto evaluation."""
+    from gemm.sparse_evo import (
+        evolve_gbean_v2_sparse_gemm,
+        make_hoisted_affine_band_gemm,
+        make_subk_slice_gemm,
+    )
+
+    if seed_sources is None:
+        seed_sources = [
+            make_subk_slice_gemm("evo_subk_s1", stride=1, out_scale=1.0),
+            make_subk_slice_gemm("evo_subk_s2", stride=2, out_scale=2.0),
+            make_hoisted_affine_band_gemm("evo_affine_lt", mode="lower_tri", fill_val=0.0),
+        ]
+    return evolve_gbean_v2_sparse_gemm(
+        A,
+        B,
+        seed_sources,
+        budget=budget,
+        max_rel_l2=max_rel_l2,
+        seed=seed,
+        use_cuda_graph=use_cuda_graph,
+        benchmark_torch_compile=benchmark_torch_compile,
+        **kwargs,
+    )
