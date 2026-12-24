@@ -1,16 +1,24 @@
-"""Two-Stage Pure-Bean Evolved Sparse BF16 -> BF16 GEMM Suite (`gemm.sparse_evo`).
+"""Pure-Bean v0.5.2 Sparse, Fused-View, & Two-Stage `.gbean v2` / `.cbean` Evolutionary Suite (`gemm.sparse_evo`)."""
 
-Zero handwritten CUDA. Every sparse, folded, gathered, quantized, and contraction kernel
-is synthesized as `.bean` source code, compiled via upstream Bean (`bean-lang`), and
-evolved directly on GPU:
-  - Stage 1 (`run_stage1_pareto_evolution`): Standalone dynamic `bf16 -> bf16` 2D Pareto +
-    MAP-Elites evolution (`speedup_vs_bf16`, `rel_rmse`) across training `(Fwd, dX, dW)` shapes,
-    exporting winning kernels to `.bean` + `.gbean` v2.
-  - Stage 2 (`run_stage2_training_validation`): End-to-end Transformer pretraining validation
-    wrapping evolved pure-Bean kernels in `EvolvedSparseLinear` (`Fwd + dX + dW`), measuring
-    held-out `val_loss` at equal wall-clock time and exact compute multiplier vs `cuBLAS BF16`.
-"""
-
+from gemm.sparse_evo.gbean_evolve import (
+    GBeanV2Candidate,
+    GBeanV2EvoResult,
+    V052_EXPAND_OPS,
+    evolve_gbean_v2_sparse_gemm,
+    make_v052_mutation_config,
+    mutate_v052_gbean_genome,
+    seed_gbean_v2_from_source,
+)
+from gemm.sparse_evo.templates import (
+    build_bean_sp24_source,
+    make_hoisted_affine_band_gemm,
+    make_hoisted_block_mask_gemm,
+    make_hoisted_row_energy_ballot_gemm,
+    make_kmask_skip_gemm,
+    make_subk_slice_gemm,
+    synthesize_fused_multibranch_source,
+    synthesize_fused_view_stage_source,
+)
 from gemm.sparse_evo.genome import (
     BeanScheduleGene,
     SparseBranchGene,
@@ -92,6 +100,21 @@ from gemm.sparse_evo.attn_cbean import (
 )
 
 __all__ = [
+    "GBeanV2Candidate",
+    "GBeanV2EvoResult",
+    "V052_EXPAND_OPS",
+    "build_bean_sp24_source",
+    "evolve_gbean_v2_sparse_gemm",
+    "make_hoisted_affine_band_gemm",
+    "make_hoisted_block_mask_gemm",
+    "make_hoisted_row_energy_ballot_gemm",
+    "make_kmask_skip_gemm",
+    "make_subk_slice_gemm",
+    "make_v052_mutation_config",
+    "mutate_v052_gbean_genome",
+    "seed_gbean_v2_from_source",
+    "synthesize_fused_multibranch_source",
+    "synthesize_fused_view_stage_source",
     "BeanScheduleGene",
     "SparseBranchGene",
     "SparseGEMMGenome",

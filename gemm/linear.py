@@ -72,6 +72,98 @@ class CuBeansLinear(nn.Module):
             f"program={self.program_name}, est={self.speedup_est:.2f}x, err={self.rel_l2_est:.4f}"
         )
 
+    @classmethod
+    def from_fused_view(
+        cls,
+        weight: torch.Tensor,
+        *,
+        dtype: str = "f8e4m3",
+        A_cal: Optional[torch.Tensor] = None,
+        view_mode: str = "static",
+        block_k: int = 64,
+        pipe_stages: int = 2,
+        split_k: int = 1,
+        split_k_mode: str = "workspace",
+        bias: Optional[torch.Tensor] = None,
+    ) -> "CuBeansLinear":
+        """Build a zero-prep-kernel `CuBeansLinear` using Bean v0.5.2 fused Global->SMEM operand views."""
+        from gemm.capsule_v3 import _quantize_weight_blockwise, _quantize_weight_rowwise
+        from gemm.gp_bean import _calibrate_static_scale, _quant_bounds
+        from gemm.router import GeneralizedGEMM
+
+        N, K = int(weight.shape[0]), int(weight.shape[1])
+        qmax = _quant_bounds(dtype)
+        a_sc = _calibrate_static_scale(A_cal, qmax, 1.0) if A_cal is not None else (1.0 / qmax)
+        inv_a = 1.0 / max(a_sc, 1e-6)
+        gemm = GeneralizedGEMM.fused_view(
+            dtype,
+            view_mode=view_mode,
+            block_k=block_k,
+            pipe_stages=pipe_stages,
+            split_k=split_k,
+            split_k_mode=split_k_mode,
+        )
+        if view_mode == "block_scale":
+            wq, sb = _quantize_weight_blockwise(weight, dtype, block_k=block_k)
+            kb = K // block_k
+            sa_st: List[Any] = [0, None]
+            out_st: List[Any] = [0, None]
+
+            def _run(x2: torch.Tensor, _g=gemm, _wq=wq, _sb=sb, _inv=inv_a, _asc=a_sc, _kb=kb, _N=N, _sas=sa_st, _os=out_st):
+                m = int(x2.shape[0])
+                if _sas[0] != m:
+                    _sas[:] = [m, torch.ones((m, _kb), device=x2.device, dtype=torch.float32)]
+                if _os[0] != m:
+                    _os[:] = [m, torch.empty((m, _N), device=x2.device, dtype=torch.bfloat16)]
+                return _g(x2, _wq, scale_a=_sas[1], scale_b=_sb, inv_a_scale=_inv, out_scale=_asc, out=_os[1])
+        else:
+            wq, sb = _quantize_weight_rowwise(weight, dtype)
+            out_st = [0, None]
+
+            def _run(x2: torch.Tensor, _g=gemm, _wq=wq, _sb=sb, _inv=inv_a, _asc=a_sc, _N=N, _os=out_st):
+                m = int(x2.shape[0])
+                if _os[0] != m:
+                    _os[:] = [m, torch.empty((m, _N), device=x2.device, dtype=torch.bfloat16)]
+                return _g(x2, _wq, scale_b=_sb, inv_a_scale=_inv, out_scale=_asc, out=_os[1])
+
+        return cls(K, N, _run, bias, program_name=f"v052_fused_view_{dtype}_{view_mode}")
+
+    @classmethod
+    def from_sp24(
+        cls,
+        weight: torch.Tensor,
+        *,
+        dtype: str = "bf16",
+        col_rms: Optional[torch.Tensor] = None,
+        tile_k: Optional[int] = None,
+        pipe_stages: int = 2,
+        split_k: int = 1,
+        split_k_mode: str = "workspace",
+        bias: Optional[torch.Tensor] = None,
+    ) -> "CuBeansLinear":
+        """Build a pure-Bean v0.5.2 `contract_sp24` `CuBeansLinear` across `bf16`/`f16`/`i8`/`f8e4m3`/`f8e5m2`."""
+        from cubeans.nn.sparse import pack_sp24_weight
+        from gemm.router import GeneralizedGEMM
+
+        N, K = int(weight.shape[0]), int(weight.shape[1])
+        w_nz, w_meta, w_sc = pack_sp24_weight(weight, col_rms, dtype=dtype)
+        gemm = GeneralizedGEMM.sp24(
+            dtype,
+            tile_k=tile_k,
+            pipe_stages=pipe_stages,
+            split_k=split_k,
+            split_k_mode=split_k_mode,
+        )
+        out_st: List[Any] = [0, None]
+
+        def _run(x2: torch.Tensor, _g=gemm, _wnz=w_nz, _wm=w_meta, _wsc=w_sc, _N=N, _os=out_st):
+            m = int(x2.shape[0])
+            if _os[0] != m:
+                _os[:] = [m, torch.empty((m, _N), device=x2.device, dtype=torch.bfloat16)]
+            return _g(x2, _wnz, w_meta=_wm, scale_b=_wsc, out=_os[1])
+
+        return cls(K, N, _run, bias, program_name=f"v052_sp24_{dtype}")
+
 
 @dataclass
 class ReplaceLinearsReport:
@@ -114,6 +206,7 @@ def replace_all_linears(
     max_branches: int = 2,
     max_compiles_per_shape: int = 24,
     allow_sparsity: bool = True,
+    use_cuda_graph: bool = True,
     min_dim: int = 128,
     warmup: int = 6,
     iters: int = 25,
@@ -178,6 +271,7 @@ def replace_all_linears(
             max_branches=max_branches,
             max_rel_l2=max_rel_l2,
             allow_sparsity=allow_sparsity,
+            use_cuda_graph=use_cuda_graph,
             max_compiles=max_compiles_per_shape,
             seed=seed ^ (N * 31 + K),
             warmup=warmup,

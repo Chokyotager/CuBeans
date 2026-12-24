@@ -41,6 +41,14 @@ class GeneralizedGEMM:
         self.variant = variant
         self.vcfg = GEMM_VARIANTS[variant]
         self.fp_contract = fp_contract
+        self._v052_view_mode: str = "static"
+        self._v052_block_k: int = 64
+        self._v052_kfold_op: str = "+"
+        self._v052_pipe_stages: int = 2
+        self._v052_split_k: int = 1
+        self._v052_split_k_mode: str = "workspace"
+        self._v052_tile_k: Optional[int] = None
+        self._v052_kernel: Any = None
 
         if portfolio is not None:
             self.portfolio = portfolio
@@ -84,6 +92,91 @@ class GeneralizedGEMM:
     @classmethod
     def bf16_epilogue(cls, portfolio_path: Optional[Path] = None, **kwargs: Any) -> "GeneralizedGEMM":
         return cls("bf16_epilogue", portfolio_path=portfolio_path, **kwargs)
+
+    @classmethod
+    def fused_view(
+        cls,
+        dtype: str = "f8e4m3",
+        *,
+        view_mode: str = "static",
+        block_k: int = 64,
+        kfold_op: str = "+",
+        pipe_stages: int = 2,
+        split_k: int = 1,
+        split_k_mode: str = "workspace",
+        **kwargs: Any,
+    ) -> "GeneralizedGEMM":
+        vmap = {"f8e4m3": "fp8_fused_view", "f8e5m2": "fp8_e5m2_fused_view", "i8": "i8_fused_view"}
+        if dtype not in vmap:
+            raise ValueError(f"Unsupported fused_view dtype {dtype!r}; choose from {sorted(vmap)}")
+        obj = cls(vmap[dtype], **kwargs)
+        obj._v052_view_mode = str(view_mode)
+        obj._v052_block_k = int(block_k)
+        obj._v052_kfold_op = str(kfold_op)
+        obj._v052_pipe_stages = int(pipe_stages)
+        obj._v052_split_k = int(split_k)
+        obj._v052_split_k_mode = str(split_k_mode)
+        return obj
+
+    @classmethod
+    def sp24(
+        cls,
+        dtype: str = "bf16",
+        *,
+        tile_k: Optional[int] = None,
+        pipe_stages: int = 2,
+        split_k: int = 1,
+        split_k_mode: str = "workspace",
+        **kwargs: Any,
+    ) -> "GeneralizedGEMM":
+        vname = f"sp24_{dtype}"
+        if vname not in GEMM_VARIANTS:
+            raise ValueError(f"Unsupported sp24 dtype {dtype!r}")
+        obj = cls(vname, **kwargs)
+        obj._v052_tile_k = tile_k
+        obj._v052_pipe_stages = int(pipe_stages)
+        obj._v052_split_k = int(split_k)
+        obj._v052_split_k_mode = str(split_k_mode)
+        return obj
+
+    def _get_v052_fused_view_kernel(self) -> Any:
+        if self._v052_kernel is not None:
+            return self._v052_kernel
+        import tempfile
+        from cubeans.runtime.jit import compile_kernel
+        from gemm.gp_bean import BeanScheduleGene, synthesize_fused_view_stage_source
+
+        dt = self.vcfg["dtype"]
+        op_name = f"router_fv_{dt}_{self._v052_view_mode}_b{self._v052_block_k}_p{self._v052_pipe_stages}_sk{self._v052_split_k}"
+        src = synthesize_fused_view_stage_source(
+            op_name,
+            dt,
+            view_mode=self._v052_view_mode,
+            block_k=self._v052_block_k,
+            kfold_op=self._v052_kfold_op,
+            use_kgather=False,
+        )
+        td = Path(tempfile.gettempdir()) / "cubeans_router_v052"
+        td.mkdir(parents=True, exist_ok=True)
+        sp = td / f"{op_name}.bean"
+        sp.write_text(src, encoding="utf-8")
+        sched = BeanScheduleGene(
+            pipe_stages=self._v052_pipe_stages,
+            split_k=self._v052_split_k,
+            split_k_mode=self._v052_split_k_mode,
+        )
+        try:
+            kern = compile_kernel(
+                sp,
+                dtype="native",
+                schedule_overrides=sched.to_overrides(dt),
+                fp_contract=self.fp_contract,
+                require_zero_spill=False,
+            )
+        except Exception:
+            kern = compile_kernel(sp, dtype="native", fp_contract=self.fp_contract, require_zero_spill=False)
+        self._v052_kernel = kern
+        return kern
 
     def route(self, M: int, N: int, K: int) -> str:
         """Return the active kernel/regime key for `(M, N, K)` (uses GPU-fitted tree if available)."""
@@ -167,6 +260,9 @@ class GeneralizedGEMM:
         *,
         scale_a: Optional[torch.Tensor] = None,
         scale_b: Optional[torch.Tensor] = None,
+        inv_a_scale: float = 1.0,
+        out_scale: float = 1.0,
+        w_meta: Optional[torch.Tensor] = None,
         bias: Optional[torch.Tensor] = None,
         residual: Optional[torch.Tensor] = None,
         act: str = "none",
@@ -174,7 +270,28 @@ class GeneralizedGEMM:
         beta: Optional[float] = None,
         out: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        """Compute `A @ B^T` (with scales/epilogue per variant) for ANY shape `(..., K) x (N, K)`."""
+        """Compute `A @ B^T` (with scales/epilogue/fused-view/sp24 per variant) for ANY shape `(..., K) x (N, K)`."""
+        if self.vcfg["spec_id"] == "__v052_sp24__":
+            from cubeans.nn.sparse import run_bean_sp24_linear
+
+            if w_meta is None:
+                raise ValueError(f"GeneralizedGEMM({self.variant!r}) requires w_meta=[N, ceil(K/32)] ordered u32 metadata")
+            return run_bean_sp24_linear(
+                A,
+                B,
+                w_meta,
+                scale_b,
+                dtype=self.vcfg["dtype"],
+                scale_a=scale_a,
+                out_scale=out_scale,
+                bias=bias,
+                tile_k=self._v052_tile_k,
+                pipe_stages=self._v052_pipe_stages,
+                split_k=self._v052_split_k,
+                split_k_mode=self._v052_split_k_mode,
+                out=out,
+            )
+
         is_2d = A.dim() == 2
         if is_2d:
             M, K = A.shape
@@ -187,6 +304,28 @@ class GeneralizedGEMM:
             M = A2.shape[0]
         N = B.shape[0]
         B2 = B if B.is_contiguous() else B.contiguous()
+
+        if self.vcfg["spec_id"] == "__v052_fused_view__":
+            kern = self._get_v052_fused_view_kernel()
+            C2 = torch.empty((M, N), dtype=torch.bfloat16, device=A2.device) if out is None else out.reshape(M, N)
+            if self._v052_view_mode == "block_scale":
+                kb = K // self._v052_block_k
+                sa_t = scale_a if scale_a is not None else torch.ones((M, kb), dtype=torch.float32, device=A2.device)
+                sb_t = scale_b if scale_b is not None else torch.ones((N, kb), dtype=torch.float32, device=A2.device)
+                kern.launch(
+                    {"A": A2, "B": B2, "SA": sa_t, "SB": sb_t, "inv_a_sc": float(inv_a_scale), "out_scale": float(out_scale), "C": C2},
+                    {"M": M, "N": N, "K": K, "KB": kb},
+                )
+            else:
+                sb_t = scale_b if scale_b is not None else self._one_1d(N, A2.device)
+                kern.launch(
+                    {"A": A2, "B": B2, "ScaleB": sb_t, "inv_a_sc": float(inv_a_scale), "out_scale": float(out_scale), "C": C2},
+                    {"M": M, "N": N, "K": K},
+                )
+            if bias is not None:
+                C2 = C2 + bias.to(C2.dtype)
+            return C2 if is_2d else C2.reshape(*orig_shape, N)
+
         kern, dvals, gx, gy, gz = self._get_fast_plan(M, N, K)
         stream_ptr = torch.cuda.current_stream().cuda_stream
 

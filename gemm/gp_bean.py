@@ -197,6 +197,7 @@ class BeanScheduleGene:
     cta_order: str = "swizzle2"
     epilogue_mode: str = "smem_vec"
     split_k: int = 1
+    split_k_mode: str = "workspace"  # "workspace" | "atomic"
 
     def signature(self) -> Tuple[Any, ...]:
         return (
@@ -204,14 +205,27 @@ class BeanScheduleGene:
             self.warps_m, self.warps_n, self.pipe_stages,
             self.swz_B, self.unroll, self.frag_reuse,
             self.cta_order, self.epilogue_mode, self.split_k,
+            self.split_k_mode if self.split_k > 1 else "none",
         )
 
     def to_overrides(self, dtype: str) -> Dict[str, Any]:
         tk = self.tile_k
-        if dtype in ("bf16", "f16") and tk > 64:
+        base_dt = dtype[5:] if dtype.startswith("sp24_") else dtype
+        if dtype.startswith("sp24_"):
+            if base_dt in ("bf16", "f16"):
+                tk = 32 if tk < 64 else 64
+            elif base_dt == "i8":
+                tk = 32 if tk <= 32 else 64
+            else:
+                tk = 64
+        elif base_dt in ("bf16", "f16") and tk > 64:
             tk = 64
-        elif dtype in ("f8e4m3", "i8") and tk < 64:
+        elif base_dt in ("f8e4m3", "f8e5m2", "i8") and tk < 64:
             tk = 64
+        elem_b = 1 if base_dt in ("f8e4m3", "f8e5m2", "i8") else 2
+        ps = int(self.pipe_stages)
+        while ps > 1 and ps * (self.tile_m + self.tile_n) * tk * elem_b > 92 * 1024:
+            ps -= 1
         ov: Dict[str, Any] = {
             "p0.tile_m": self.tile_m,
             "p1.tile_n": self.tile_n,
@@ -221,7 +235,7 @@ class BeanScheduleGene:
             "c0.unroll": self.unroll,
             "p0.warps_m": self.warps_m,
             "p1.warps_n": self.warps_n,
-            "c0.pipe_stages": self.pipe_stages,
+            "c0.pipe_stages": ps,
             "c0.frag_reuse": self.frag_reuse,
             "p0.cta_order": self.cta_order,
             "p1.epilogue_mode": self.epilogue_mode,
@@ -229,8 +243,8 @@ class BeanScheduleGene:
             "c0.skinny_gemv": 0,
         }
         if self.split_k > 1:
-            ov["c0.split_k_mode"] = "workspace"
-        if dtype in ("bf16", "f16"):
+            ov["c0.split_k_mode"] = self.split_k_mode
+        if base_dt in ("bf16", "f16"):
             ov["c0.smem_prec"] = "native"
         return ov
 
@@ -239,11 +253,18 @@ class BeanScheduleGene:
         return hashlib.sha1(raw).hexdigest()[:6]
 
     @staticmethod
-    def random(rng: random.Random, dtype: str) -> "BeanScheduleGene":
-        tm = rng.choice([32, 64, 128])
-        tn = rng.choice([32, 64, 128])
-        tk = rng.choice([64, 128] if dtype in ("f8e4m3", "i8") else [32, 64])
-        wm, wn = rng.choice([(1, 2), (2, 1), (2, 2), (2, 4), (4, 2)])
+    def random(rng: random.Random, dtype: str, *, min_tile: int = 32) -> "BeanScheduleGene":
+        base_dt = dtype[5:] if dtype.startswith("sp24_") else dtype
+        t_choices = [64, 128] if min_tile >= 64 else [32, 64, 128]
+        tm = rng.choice(t_choices)
+        tn = rng.choice(t_choices)
+        if dtype == "sp24_i8":
+            tk = rng.choice([32, 64])
+        elif base_dt in ("f8e4m3", "f8e5m2", "i8"):
+            tk = rng.choice([64, 128] if not dtype.startswith("sp24_") else [64])
+        else:
+            tk = rng.choice([32, 64])
+        wm, wn = rng.choice([(2, 2), (2, 4), (4, 2)] if min_tile >= 64 else [(1, 2), (2, 1), (2, 2), (2, 4), (4, 2)])
         if tm < wm * 16:
             wm = max(1, tm // 16)
         if tn < wn * 16:
@@ -254,29 +275,36 @@ class BeanScheduleGene:
             tile_k=tk,
             warps_m=wm,
             warps_n=wn,
-            pipe_stages=rng.choice([2, 3]),
+            pipe_stages=rng.choice([2, 3, 4]),
             swz_B=rng.choice([4, 5]),
             unroll=rng.choice([1, 2, 4]),
             frag_reuse=rng.choice(["mn", "nm"]),
             cta_order=rng.choice(["linear", "swizzle2", "swizzle4"]),
             epilogue_mode=rng.choice(["direct", "smem_vec", "reg_pack"]),
             split_k=rng.choice([1, 1, 1, 2]),
+            split_k_mode=rng.choice(["workspace", "atomic"]),
         )
 
     def mutate(self, rng: random.Random, dtype: str) -> "BeanScheduleGene":
+        base_dt = dtype[5:] if dtype.startswith("sp24_") else dtype
         g = BeanScheduleGene(**asdict(self))
         for _ in range(rng.randint(1, 2)):
-            k = rng.randrange(10)
+            k = rng.randrange(11)
             if k == 0:
                 g.tile_m = rng.choice([32, 64, 128])
             elif k == 1:
                 g.tile_n = rng.choice([32, 64, 128])
             elif k == 2:
-                g.tile_k = rng.choice([64, 128] if dtype in ("f8e4m3", "i8") else [32, 64])
+                if dtype == "sp24_i8":
+                    g.tile_k = rng.choice([32, 64])
+                elif base_dt in ("f8e4m3", "f8e5m2", "i8"):
+                    g.tile_k = rng.choice([64, 128] if not dtype.startswith("sp24_") else [64])
+                else:
+                    g.tile_k = rng.choice([32, 64])
             elif k == 3:
                 g.warps_m, g.warps_n = rng.choice([(1, 2), (2, 1), (2, 2), (2, 4), (4, 2)])
             elif k == 4:
-                g.pipe_stages = rng.choice([2, 3])
+                g.pipe_stages = rng.choice([2, 3, 4])
             elif k == 5:
                 g.swz_B = rng.choice([4, 5])
             elif k == 6:
@@ -285,11 +313,11 @@ class BeanScheduleGene:
                 g.frag_reuse = rng.choice(["mn", "nm"])
             elif k == 8:
                 g.cta_order = rng.choice(["linear", "swizzle2", "swizzle4"])
+            elif k == 9:
+                g.epilogue_mode = rng.choice(["direct", "smem_vec", "reg_pack"])
             else:
-                if rng.random() < 0.7:
-                    g.epilogue_mode = rng.choice(["direct", "smem_vec", "reg_pack"])
-                else:
-                    g.split_k = rng.choice([1, 2])
+                g.split_k = rng.choice([1, 2, 4])
+                g.split_k_mode = rng.choice(["workspace", "atomic"])
         if g.tile_m < g.warps_m * 16:
             g.warps_m = max(1, g.tile_m // 16)
         if g.tile_n < g.warps_n * 16:
@@ -301,14 +329,20 @@ class BeanScheduleGene:
 class BeanStageGene:
     """One tensor-contraction stage in a synthesized `.bean` program."""
 
-    dtype: str = "bf16"                 # "bf16" | "f16" | "f8e4m3" | "i8" | "sp24_bf16" | "sp24_f16"
+    dtype: str = "bf16"                 # "bf16" | "f16" | "f8e4m3" | "f8e5m2" | "i8" | "w4lut_*" | "sp24_{bf16,f16,i8,f8e4m3,f8e5m2}"
     use_bean: bool = True
-    quant_mode: str = "dynamic_row"     # "dynamic_row" | "static_tensor" (for f8e4m3 / i8)
-    clip_pct: float = 1.0               # calibration percentile for static_tensor (0.999, 0.9999, 1.0)
+    quant_mode: str = "fused_view"      # "fused_view" | "fused_block_scale" | "fused_kfold" | "static_tensor" | "dynamic_row"
+    clip_pct: float = 1.0               # calibration percentile for static/fused scaling (0.999, 0.9999, 1.0)
+    block_k: int = 64                   # block size for 1xBK block_scale operand view
+    kfold_op: str = "+"                 # "+" | "-" for linear K-fold operand view (`0..K:2 ± 1..K:2`)
     sched: BeanScheduleGene = field(default_factory=BeanScheduleGene)
 
     def signature(self) -> Tuple[Any, ...]:
-        qpart = (self.quant_mode, self.clip_pct) if self.dtype in ("f8e4m3", "i8") else ()
+        qpart = (
+            (self.quant_mode, self.clip_pct, self.block_k if self.quant_mode == "fused_block_scale" else 0, self.kfold_op if self.quant_mode == "fused_kfold" else "")
+            if self.dtype in ("f8e4m3", "f8e5m2", "i8", "w4lut_f8", "w4lut_i8", "sp24_i8", "sp24_f8e4m3", "sp24_f8e5m2")
+            else ()
+        )
         spart = self.sched.signature() if self.use_bean else ()
         return (self.dtype, self.use_bean, qpart, spart)
 
@@ -349,7 +383,16 @@ class BeanProgramGenome:
         parts = []
         for br in self.branches:
             def _st(s: BeanStageGene) -> str:
-                qtag = ":st" if (s.dtype in ("f8e4m3", "i8") and s.quant_mode == "static_tensor") else ""
+                qtag = ""
+                if s.dtype in ("f8e4m3", "f8e5m2", "i8"):
+                    if s.quant_mode == "fused_view":
+                        qtag = ":fv"
+                    elif s.quant_mode == "fused_block_scale":
+                        qtag = f":bs{s.block_k}"
+                    elif s.quant_mode == "fused_kfold":
+                        qtag = f":kf{s.kfold_op}"
+                    elif s.quant_mode == "static_tensor":
+                        qtag = ":st"
                 btag = "" if s.use_bean else "(cb)"
                 return f"{s.dtype}{qtag}{btag}"
 
@@ -373,6 +416,8 @@ class BeanProgramGenome:
                 use_bean=bool(sd.get("use_bean", True)),
                 quant_mode=sd.get("quant_mode", "dynamic_row"),
                 clip_pct=float(sd.get("clip_pct", 1.0)),
+                block_k=int(sd.get("block_k", 64)),
+                kfold_op=str(sd.get("kfold_op", "+")),
                 sched=BeanScheduleGene(**sc) if isinstance(sc, dict) and sc else BeanScheduleGene(),
             )
 
@@ -392,6 +437,174 @@ class BeanProgramGenome:
         return BeanProgramGenome(branches=brs, opt_scale=bool(d.get("opt_scale", True)))
 
 
+def _quant_bounds(dtype: str) -> float:
+    if dtype == "f8e4m3":
+        return 448.0
+    if dtype == "f8e5m2":
+        return 57344.0
+    if dtype == "i8":
+        return 127.0
+    return 1.0
+
+
+def synthesize_fused_view_stage_source(
+    op_name: str,
+    dtype: str,
+    *,
+    view_mode: str = "static",  # "static" | "block_scale" | "kfold" | "kgather_flt"
+    block_k: int = 64,
+    kfold_op: str = "+",
+    use_kgather: bool = False,
+    clip_bound: Optional[float] = None,
+) -> str:
+    """Synthesize a single-stage Bean v0.5.2 fused Global->SMEM operand-view GEMM kernel.
+
+    Eliminates separate HBM round-trip prep kernels (`gp_static_quant_*`, `gp_gather_k_*`)
+    by fusing quantization (`f8e4m3`/`f8e5m2`/`i8`), symmetric outlier clipping (`clamp`),
+    `k_gather` (`clamp_idx(Idx[:], KS)`), linear K-folds (`0..K:2 ± 1..K:2`), or `1xBK`
+    `block_scale` directly into the Tensor Core MMA Global->SMEM tile load.
+    """
+    if view_mode == "kgather_flt":
+        dt = "f16" if dtype == "f16" else "bf16"
+        a_expr = (
+            "f16(A[m, clamp_idx(Idx[:], KS)])"
+            if dt == "f16"
+            else "A[m, clamp_idx(Idx[:], KS)]"
+        )
+        return (
+            f"bean {op_name}(\n"
+            f"    A: bf16[M, KS], Idx: i32[K], B: {dt}[N, K], out_scale: f32\n"
+            f") -> (C: bf16[M, N]) {{\n"
+            f"  par m in 0..M {{\n"
+            f"    par n in 0..N {{\n"
+            f"      C[m, n] := bf16(contract({a_expr}, B[n, :]^T) * out_scale)\n"
+            f"    }}\n"
+            f"  }}\n"
+            f"}}\n"
+        )
+
+    c_lim = float(clip_bound) if clip_bound is not None else _quant_bounds(dtype)
+    acc_expr = "f32(acc)" if dtype == "i8" else "acc"
+
+    if view_mode == "block_scale":
+        return (
+            f"bean {op_name}(\n"
+            f"    A: bf16[M, K], B: {dtype}[N, K],\n"
+            f"    SA: f32[M, KB], SB: f32[N, KB],\n"
+            f"    inv_a_sc: f32, out_scale: f32\n"
+            f") -> (C: bf16[M, N]) {{\n"
+            f"  par m in 0..M {{\n"
+            f"    par n in 0..N {{\n"
+            f"      let acc = contract(\n"
+            f"        block_scale({dtype}(clamp(A[m, :] * inv_a_sc, -{c_lim}, {c_lim})), SA[m, :], {int(block_k)}),\n"
+            f"        block_scale(B[n, :], SB[n, :], {int(block_k)})^T\n"
+            f"      )\n"
+            f"      C[m, n] := bf16(acc * out_scale)\n"
+            f"    }}\n"
+            f"  }}\n"
+            f"}}\n"
+        )
+
+    if view_mode == "kfold":
+        op_s = "-" if kfold_op == "-" else "+"
+        return (
+            f"bean {op_name}(\n"
+            f"    A: bf16[M, K], B: {dtype}[N, K],\n"
+            f"    ScaleB: f32[N], inv_a_sc: f32, out_scale: f32\n"
+            f") -> (C: bf16[M, N]) {{\n"
+            f"  par m in 0..M {{\n"
+            f"    par n in 0..N {{\n"
+            f"      let acc = contract(\n"
+            f"        {dtype}(clamp((A[m, 0..K:2] {op_s} A[m, 1..K:2]) * inv_a_sc, -{c_lim}, {c_lim})),\n"
+            f"        B[n, 0..K:2]^T\n"
+            f"      )\n"
+            f"      C[m, n] := bf16({acc_expr} * ScaleB[n] * out_scale)\n"
+            f"    }}\n"
+            f"  }}\n"
+            f"}}\n"
+        )
+
+    if use_kgather:
+        return (
+            f"bean {op_name}(\n"
+            f"    A: bf16[M, KS], Idx: i32[K], B: {dtype}[N, K],\n"
+            f"    ScaleB: f32[N], inv_a_sc: f32, out_scale: f32\n"
+            f") -> (C: bf16[M, N]) {{\n"
+            f"  par m in 0..M {{\n"
+            f"    par n in 0..N {{\n"
+            f"      let acc = contract(\n"
+            f"        {dtype}(clamp(A[m, clamp_idx(Idx[:], KS)] * inv_a_sc, -{c_lim}, {c_lim})),\n"
+            f"        B[n, :]^T\n"
+            f"      )\n"
+            f"      C[m, n] := bf16({acc_expr} * ScaleB[n] * out_scale)\n"
+            f"    }}\n"
+            f"  }}\n"
+            f"}}\n"
+        )
+
+    return (
+        f"bean {op_name}(\n"
+        f"    A: bf16[M, K], B: {dtype}[N, K],\n"
+        f"    ScaleB: f32[N], inv_a_sc: f32, out_scale: f32\n"
+        f") -> (C: bf16[M, N]) {{\n"
+        f"  par m in 0..M {{\n"
+        f"    par n in 0..N {{\n"
+        f"      let acc = contract({dtype}(clamp(A[m, :] * inv_a_sc, -{c_lim}, {c_lim})), B[n, :]^T)\n"
+        f"      C[m, n] := bf16({acc_expr} * ScaleB[n] * out_scale)\n"
+        f"    }}\n"
+        f"  }}\n"
+        f"}}\n"
+    )
+
+
+def synthesize_fused_multibranch_source(
+    op_name: str,
+    bulk_dtype: str,
+    *,
+    outlier_dtype: str = "bf16",
+    bulk_use_kgather: bool = False,
+    outlier_use_kgather: bool = True,
+) -> str:
+    """Synthesize a single-CTA Bean v0.5.2 mixed-dtype / mixed-K multi-contract GEMM kernel.
+
+    Fuses a bulk quantized contraction (`i8` IMMA.16832 or `f8e4m3`/`f8e5m2` QMMA.16832 over `K`
+    or gathered `KB`) with a `bf16`/`f16` (`HMMA.16816`) rank-`R` outlier contraction using
+    sequential dynamic SMEM aliasing (`+ 0` offset reuse) — zero extra launches or HBM intermediates.
+    """
+    c_lim = _quant_bounds(bulk_dtype)
+    bulk_acc = "f32(c_bulk)" if bulk_dtype == "i8" else "c_bulk"
+    odt = "f16" if outlier_dtype == "f16" else "bf16"
+
+    if bulk_use_kgather:
+        bulk_params = f"A: bf16[M, K], IdxBulk: i32[KB], B_q: {bulk_dtype}[N, KB], ScaleB: f32[N], inv_a_sc: f32, bulk_scale: f32"
+        bulk_lhs = f"{bulk_dtype}(clamp(A[m, clamp_idx(IdxBulk[:], K)] * inv_a_sc, -{c_lim}, {c_lim}))"
+    else:
+        bulk_params = f"A: bf16[M, K], B_q: {bulk_dtype}[N, K], ScaleB: f32[N], inv_a_sc: f32, bulk_scale: f32"
+        bulk_lhs = f"{bulk_dtype}(clamp(A[m, :] * inv_a_sc, -{c_lim}, {c_lim}))"
+
+    if outlier_use_kgather:
+        out_params = f"IdxOut: i32[R], B_out: {odt}[N, R], out_scale: f32"
+        out_lhs = f"f16(A[m, clamp_idx(IdxOut[:], K)])" if odt == "f16" else "A[m, clamp_idx(IdxOut[:], K)]"
+    else:
+        out_params = f"A_out: {odt}[M, R], B_out: {odt}[N, R], out_scale: f32"
+        out_lhs = "A_out[m, :]"
+
+    return (
+        f"bean {op_name}(\n"
+        f"    {bulk_params},\n"
+        f"    {out_params}\n"
+        f") -> (C: bf16[M, N]) {{\n"
+        f"  par m in 0..M {{\n"
+        f"    par n in 0..N {{\n"
+        f"      let c_bulk = contract({bulk_lhs}, B_q[n, :]^T)\n"
+        f"      let c_out = contract({out_lhs}, B_out[n, :]^T)\n"
+        f"      C[m, n] := bf16(({bulk_acc} * ScaleB[n] * bulk_scale + c_out) * out_scale)\n"
+        f"    }}\n"
+        f"  }}\n"
+        f"}}\n"
+    )
+
+
 def synthesize_bean_stage_source(
     op_name: str,
     dtype: str,
@@ -400,11 +613,21 @@ def synthesize_bean_stage_source(
     static_a_scale: bool = False,
 ) -> str:
     """Dynamically synthesize a valid `.bean` kernel source for a GP contraction stage."""
-    if dtype == "f8e4m3":
+    if dtype.startswith("sp24_"):
+        from cubeans.nn.sparse import build_bean_sp24_source
+
+        base_dt = dtype[5:]
+        return build_bean_sp24_source(
+            op_name,
+            base_dt,
+            with_scale=bool(with_scale and base_dt in ("i8", "f8e4m3", "f8e5m2")),
+            static_a_scale=static_a_scale,
+        )
+    if dtype in ("f8e4m3", "f8e5m2"):
         if static_a_scale:
             return (
                 f"bean {op_name}(\n"
-                f"    A: f8e4m3[M, K], B: f8e4m3[N, K],\n"
+                f"    A: {dtype}[M, K], B: {dtype}[N, K],\n"
                 f"    ScaleB: f32[N], out_scale: f32\n"
                 f") -> (C: bf16[M, N]) {{\n"
                 f"  par m in 0..M {{\n"
@@ -417,7 +640,7 @@ def synthesize_bean_stage_source(
             )
         return (
             f"bean {op_name}(\n"
-            f"    A: f8e4m3[M, K], B: f8e4m3[N, K],\n"
+            f"    A: {dtype}[M, K], B: {dtype}[N, K],\n"
             f"    ScaleA: f32[M], ScaleB: f32[N], out_scale: f32\n"
             f") -> (C: bf16[M, N]) {{\n"
             f"  par m in 0..M {{\n"
@@ -497,12 +720,11 @@ class _BeanStageCompilerCache:
         return self._compiled_scheds_by_dt.get((dtype, static_a), [])
 
     def get_kernel(self, dtype: str, sched: BeanScheduleGene, *, static_a: bool = False) -> Optional[Any]:
-        sa = bool(static_a) and dtype in ("f8e4m3", "i8")
+        sa = bool(static_a) and dtype in ("f8e4m3", "f8e5m2", "i8", "sp24_i8", "sp24_f8e4m3", "sp24_f8e5m2")
         key = (dtype, sa, sched.signature())
         if key in self._cache:
             return self._cache[key]
         if self._compile_count >= self._max_compiles:
-            # Fall back to an already-compiled valid kernel for (dtype, sa) if budget reached
             existing = self._compiled_scheds_by_dt.get((dtype, sa))
             if existing:
                 return self._cache.get((dtype, sa, existing[0].signature()))
@@ -528,7 +750,6 @@ class _BeanStageCompilerCache:
                 require_zero_spill=False,
             )
         except Exception:
-            # Retry with Bean default schedule for i8/tricky tile combinations
             try:
                 kern = compile_kernel(
                     sp,
@@ -542,6 +763,56 @@ class _BeanStageCompilerCache:
         self._cache[key] = kern
         if kern is not None:
             self._compiled_scheds_by_dt.setdefault((dtype, sa), []).append(sched)
+        return kern
+
+    def get_custom_kernel(
+        self,
+        cache_tag: str,
+        op_name: str,
+        src: str,
+        dtype: str,
+        sched: BeanScheduleGene,
+    ) -> Optional[Any]:
+        """Compile and cache any synthesized v0.5.2 fused-view or multi-branch `.bean` kernel."""
+        key = (cache_tag, True, sched.signature())
+        if key in self._cache:
+            return self._cache[key]
+        if self._compile_count >= self._max_compiles:
+            existing = self._compiled_scheds_by_dt.get((cache_tag, True))
+            if existing:
+                return self._cache.get((cache_tag, True, existing[0].signature()))
+            return None
+
+        from cubeans.runtime.jit import compile_kernel
+
+        sp = self._dir / f"{op_name}.bean"
+        sp.write_text(src, encoding="utf-8")
+        self._sources[key] = (op_name, src)
+        self._compile_count += 1
+
+        ov = sched.to_overrides(dtype)
+        try:
+            kern = compile_kernel(
+                sp,
+                dtype="native",
+                schedule_overrides=ov,
+                fp_contract="fast_math",
+                require_zero_spill=False,
+            )
+        except Exception:
+            try:
+                kern = compile_kernel(
+                    sp,
+                    dtype="native",
+                    schedule_overrides=None,
+                    fp_contract="fast_math",
+                    require_zero_spill=False,
+                )
+            except Exception:
+                kern = None
+        self._cache[key] = kern
+        if kern is not None:
+            self._compiled_scheds_by_dt.setdefault((cache_tag, True), []).append(sched)
         return kern
 
     def get_prep_kernel(self, name: str) -> Optional[Any]:
@@ -575,10 +846,60 @@ def _quant_fp8_row(X: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
     return q.contiguous(), sc.contiguous()
 
 
+def _quant_fp8_e5m2_row(X: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    sc = X.float().abs().amax(dim=-1).clamp_min(1e-6) / 57344.0
+    q = (X.float() / sc.unsqueeze(-1)).clamp(-57344.0, 57344.0).to(torch.float8_e5m2)
+    return q.contiguous(), sc.contiguous()
+
+
 def _quant_i8_row(X: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
     sc = X.float().abs().amax(dim=-1).clamp_min(1e-6) / 127.0
     q = (X.float() / sc.unsqueeze(-1)).round().clamp(-127.0, 127.0).to(torch.int8)
     return q.contiguous(), sc.contiguous()
+
+
+def bench_cuda_graph_us(
+    fn: Callable[[], Any],
+    *,
+    warmup: int = 8,
+    iters: int = 40,
+    graph_replays: int = 10,
+) -> float:
+    """Measure steady-state end-to-end execution latency in **microseconds** inside a CUDA Graph.
+
+    Captures `fn()` into a `torch.cuda.CUDAGraph` after warmup (so all allocations, quant/gather
+    metadata traffic, and scale reads are timed end-to-end with ~3 us Python overhead removed).
+    Gracefully falls back to CUDA-event eager timing if an external op rejects graph capture.
+    """
+    with torch.no_grad():
+        for _ in range(max(3, warmup)):
+            fn()
+        torch.cuda.synchronize()
+        try:
+            g = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g):
+                fn()
+            torch.cuda.synchronize()
+            for _ in range(3):
+                g.replay()
+            torch.cuda.synchronize()
+            s, e = torch.cuda.Event(True), torch.cuda.Event(True)
+            n_rep = max(1, int(iters))
+            s.record()
+            for _ in range(n_rep):
+                g.replay()
+            e.record()
+            torch.cuda.synchronize()
+            return (s.elapsed_time(e) * 1000.0) / n_rep
+        except Exception:
+            s, e = torch.cuda.Event(True), torch.cuda.Event(True)
+            n_rep = max(1, int(iters))
+            s.record()
+            for _ in range(n_rep):
+                fn()
+            e.record()
+            torch.cuda.synchronize()
+            return (s.elapsed_time(e) * 1000.0) / n_rep
 
 
 def _calibrate_static_scale(X: torch.Tensor, qmax: float, clip_pct: float) -> float:
@@ -803,7 +1124,7 @@ def _make_stage_runner(
     dt = stage.dtype
     device = X_raw_sample.device
 
-    if dt in ("i8", "w4lut_i8") and not stage.use_bean:
+    if dt in ("i8", "w4lut_i8", "sp24_i8", "sp24_f8e4m3", "sp24_f8e5m2", "f8e5m2") and not stage.use_bean:
         return None
 
     # 0. Bean v0.5 `.gbean v3` Bit-Packed 4-bit u32 (`bfe.u32`) + 16-entry LUT Codebook path!
@@ -841,7 +1162,11 @@ def _make_stage_runner(
         prep_names = [lut_kname] + prep_names
 
         if not stage.use_bean:
-            if mm_dt != "f8e4m3" or not (M >= 16 and M % 16 == 0 and N % 16 == 0 and K % 16 == 0):
+            if (
+                mm_dt != "f8e4m3"
+                or not (M >= 16 and M % 16 == 0 and N % 16 == 0 and K % 16 == 0)
+                or torch.cuda.get_device_capability(device) < (8, 9)
+            ):
                 return None
             Wsc_r = Wsc.unsqueeze(0).clone()
             if static_a:
@@ -919,16 +1244,135 @@ def _make_stage_runner(
         with torch.no_grad():
             return _run_w4_b_dy, _run_w4_b_dy(X_raw_sample).clone(), _bake_w4_b, prep_names
 
-    # 1. Hardware 2:4 semi-structured sparse paths
-    if dt in ("sp24_bf16", "sp24_f16"):
-        if M % 64 != 0:
+    # 1. Hardware 2:4 semi-structured sparse paths (pure-Bean v0.5.2 `contract_sp24` OR CUTLASS/cuSPARSELt)
+    if dt.startswith("sp24_"):
+        base_dt = dt[len("sp24_"):]
+        if stage.use_bean:
+            from cubeans.nn.sparse import pack_sp24_weight
+
+            if K < 32 or K % 4 != 0:
+                return None
+            uses_q = base_dt in ("i8", "f8e4m3", "f8e5m2")
+            static_a = uses_q and (stage.quant_mode in ("static_tensor", "fused_view", "fused_block_scale", "fused_kfold"))
+            kern = kcache.get_kernel(dt, stage.sched, static_a=static_a)
+            if kern is None:
+                return None
+            w_nz, w_meta, w_sc = pack_sp24_weight(W, col_rms, dtype=base_dt)
+            KH, KM = int(w_nz.shape[1]), int(w_meta.shape[1])
+            scale_box = [1.0]
+            out_state: List[Any] = [0, None, None, None]
+
+            def _bake_sp24(alpha: float, _sb=scale_box) -> None:
+                _sb[0] *= alpha
+
+            prep_names: List[str] = []
+            if uses_q:
+                qmax = _quant_bounds(base_dt)
+                a_sc = _calibrate_static_scale(X_raw_sample, qmax, stage.clip_pct) if static_a else 1.0
+                if static_a:
+                    scale_box[0] = a_sc
+                if base_dt == "f8e5m2":
+                    inv_sc = 1.0 / max(a_sc, 1e-6)
+                    if static_a:
+                        def _q_e5m2_st(xin: torch.Tensor, _i=idx_k_i32, _inv=inv_sc):
+                            x = xin if _i is None else xin.index_select(1, _i.long())
+                            return (x.float() * _inv).clamp(-57344.0, 57344.0).to(torch.float8_e5m2).contiguous(), None
+                        qprep = _q_e5m2_st
+                    else:
+                        def _q_e5m2_dy(xin: torch.Tensor, _i=idx_k_i32):
+                            x = xin if _i is None else xin.index_select(1, _i.long())
+                            return _quant_fp8_e5m2_row(x)
+                        qprep = _q_e5m2_dy
+                else:
+                    eff_qm = "static_tensor" if static_a else "dynamic_row"
+                    qprep, prep_names = _make_quant_prep(base_dt, eff_qm, K_in, K, kcache, idx_k_i32, static_scale=a_sc)
+
+                if static_a:
+                    def _run_sp24_q_st(
+                        xin: torch.Tensor, _k=kern, _qp=qprep, _wnz=w_nz, _wm=w_meta,
+                        _wsc=w_sc, _sb=scale_box, _N=N, _K=K, _KH=KH, _KM=KM, _st=out_state,
+                    ):
+                        xq, _ = _qp(xin)
+                        m = int(xq.shape[0])
+                        if _st[0] != m:
+                            ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                            dmap = {"M": m, "N": _N, "K": _K, "KH": _KH, "KM": _KM}
+                            dv = tuple(dmap[d] for d in _k.dim_names)
+                            gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                            _st[:] = [m, ob, dv, gr]
+                        ob, dv, gr = _st[1], _st[2], _st[3]
+                        sp = torch.cuda.current_stream().cuda_stream
+                        rc = _k._fn(xq.data_ptr(), _wnz.data_ptr(), _wm.data_ptr(), _wsc.data_ptr(), float(_sb[0]), ob.data_ptr(), *dv, *gr, sp)
+                        if rc != 0:
+                            raise RuntimeError(f"Bean sp24 {dt} static launch failed rc={rc}")
+                        return ob
+
+                    with torch.no_grad():
+                        return _run_sp24_q_st, _run_sp24_q_st(X_raw_sample).clone(), _bake_sp24, prep_names
+
+                def _run_sp24_q_dy(
+                    xin: torch.Tensor, _k=kern, _qp=qprep, _wnz=w_nz, _wm=w_meta,
+                    _wsc=w_sc, _sb=scale_box, _N=N, _K=K, _KH=KH, _KM=KM, _st=out_state,
+                ):
+                    xq, xsc = _qp(xin)
+                    m = int(xq.shape[0])
+                    if _st[0] != m:
+                        ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                        dmap = {"M": m, "N": _N, "K": _K, "KH": _KH, "KM": _KM}
+                        dv = tuple(dmap[d] for d in _k.dim_names)
+                        gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                        _st[:] = [m, ob, dv, gr]
+                    ob, dv, gr = _st[1], _st[2], _st[3]
+                    sp = torch.cuda.current_stream().cuda_stream
+                    rc = _k._fn(xq.data_ptr(), _wnz.data_ptr(), _wm.data_ptr(), xsc.data_ptr(), _wsc.data_ptr(), float(_sb[0]), ob.data_ptr(), *dv, *gr, sp)
+                    if rc != 0:
+                        raise RuntimeError(f"Bean sp24 {dt} launch failed rc={rc}")
+                    return ob
+
+                with torch.no_grad():
+                    return _run_sp24_q_dy, _run_sp24_q_dy(X_raw_sample).clone(), _bake_sp24, prep_names
+
+            # Pure-Bean bf16 / f16 contract_sp24
+            if idx_k_i32 is not None:
+                gfn, prep_names = _make_bf16_gather_prep(
+                    K_in, K, device, kcache, idx_k_i32, idx_blk_i32, out_f16=(base_dt == "f16")
+                )
+            elif base_dt == "f16":
+                gfn = lambda xin: xin.to(torch.float16).contiguous()
+            else:
+                gfn = lambda xin: xin
+
+            def _run_sp24_flt(
+                xin: torch.Tensor, _k=kern, _g=gfn, _wnz=w_nz, _wm=w_meta,
+                _sb=scale_box, _N=N, _K=K, _KH=KH, _KM=KM, _st=out_state,
+            ):
+                xc = _g(xin)
+                m = int(xc.shape[0])
+                if _st[0] != m:
+                    ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                    dmap = {"M": m, "N": _N, "K": _K, "KH": _KH, "KM": _KM}
+                    dv = tuple(dmap[d] for d in _k.dim_names)
+                    gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                    _st[:] = [m, ob, dv, gr]
+                ob, dv, gr = _st[1], _st[2], _st[3]
+                sp = torch.cuda.current_stream().cuda_stream
+                rc = _k._fn(xc.data_ptr(), _wnz.data_ptr(), _wm.data_ptr(), float(_sb[0]), ob.data_ptr(), *dv, *gr, sp)
+                if rc != 0:
+                    raise RuntimeError(f"Bean sp24 {dt} launch failed rc={rc}")
+                return ob
+
+            with torch.no_grad():
+                return _run_sp24_flt, _run_sp24_flt(X_raw_sample).clone(), _bake_sp24, prep_names
+
+        # Vendor CUTLASS / cuSPARSELt 2:4 path (`use_bean=False`)
+        if dt not in ("sp24_bf16", "sp24_f16") or M % 64 != 0:
             return None
         tdt = torch.float16 if dt == "sp24_f16" else torch.bfloat16
         Wt = W.to(tdt).contiguous()
         w_sp = _to_sparse_24_cutlass(Wt, col_rms)
         if w_sp is None:
             return None
-        prep_names: List[str] = []
+        prep_names = []
         if idx_k_i32 is not None:
             gfn, prep_names = _make_bf16_gather_prep(
                 K_in, K, device, kcache, idx_k_i32, idx_blk_i32, out_f16=(dt == "sp24_f16")
@@ -966,7 +1410,10 @@ def _make_stage_runner(
     # 2. Vendor cuBLAS / cuBLASLt stage path (strictly live prep on `xin`!)
     if not stage.use_bean:
         if dt == "f8e4m3":
-            if not (M >= 16 and M % 16 == 0 and N % 16 == 0 and K % 16 == 0):
+            if (
+                not (M >= 16 and M % 16 == 0 and N % 16 == 0 and K % 16 == 0)
+                or torch.cuda.get_device_capability(device) < (8, 9)
+            ):
                 return None
             Wq, Wsc = _quant_fp8_row(W)
             WqT = Wq.t()
@@ -1033,24 +1480,210 @@ def _make_stage_runner(
 
         return None
 
-    # 3. Pure synthesized Bean kernel path (dynamic-M + strictly live prep on `xin`!)
-    static_a = (stage.quant_mode == "static_tensor") and (dt in ("f8e4m3", "i8"))
-    kern = kcache.get_kernel(dt, stage.sched, static_a=static_a)
-    if kern is None:
-        return None
+    # 3. Pure synthesized Bean v0.5.2 kernel path (fused Global->SMEM operand views, fused k_gather, or dynamic-row!)
     scale_box = [1.0]
     out_state: List[Any] = [0, None, None, None]
 
     def _bake_bean(alpha: float, _sb=scale_box) -> None:
         _sb[0] *= alpha
 
-    if dt in ("f8e4m3", "i8"):
-        qmax = 448.0 if dt == "f8e4m3" else 127.0
-        Wq, Wsc = _quant_fp8_row(W) if dt == "f8e4m3" else _quant_i8_row(W)
+    if dt in ("f8e4m3", "f8e5m2", "i8"):
+        qmax = _quant_bounds(dt)
+        # 3a. Single-stage fused Global->SMEM operand views (ZERO HBM round-trip prep kernels!)
+        if stage.quant_mode in ("fused_view", "fused_block_scale", "fused_kfold"):
+            sid = stage.sched.short_id()
+            # 1xBK block_scale fused view
+            if stage.quant_mode == "fused_block_scale" and idx_k_i32 is None and K % max(16, int(stage.block_k)) == 0:
+                from gemm.capsule_v3 import _quantize_weight_blockwise
+
+                blk_k = int(stage.block_k)
+                KB = K // blk_k
+                Wq, SB = _quantize_weight_blockwise(W, dt, block_k=blk_k)
+                a_sc = _calibrate_static_scale(X_raw_sample, qmax, stage.clip_pct)
+                inv_a_sc = 1.0 / max(a_sc, 1e-6)
+                scale_box[0] = a_sc
+                op_name = f"gp_fv_{dt}_bs{blk_k}_{sid}"
+                src = synthesize_fused_view_stage_source(op_name, dt, view_mode="block_scale", block_k=blk_k)
+                kern = kcache.get_custom_kernel(f"fv_{dt}_bs{blk_k}", op_name, src, dt, stage.sched)
+                if kern is None:
+                    return None
+                sa_state: List[Any] = [0, None]
+
+                def _run_fv_blk(
+                    xin: torch.Tensor, _k=kern, _wq=Wq, _sb_t=SB, _inv=inv_a_sc,
+                    _sb=scale_box, _N=N, _K=K, _KB=KB, _st=out_state, _sas=sa_state,
+                ):
+                    m = int(xin.shape[0])
+                    if _sas[0] != m:
+                        _sas[:] = [m, torch.ones((m, _KB), device=xin.device, dtype=torch.float32)]
+                    if _st[0] != m:
+                        ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                        dmap = {"M": m, "N": _N, "K": _K, "KB": _KB}
+                        dv = tuple(dmap[d] for d in _k.dim_names)
+                        gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                        _st[:] = [m, ob, dv, gr]
+                    ob, dv, gr = _st[1], _st[2], _st[3]
+                    sp = torch.cuda.current_stream().cuda_stream
+                    rc = _k._fn(
+                        xin.data_ptr(), _wq.data_ptr(), _sas[1].data_ptr(), _sb_t.data_ptr(),
+                        float(_inv), float(_sb[0]), ob.data_ptr(), *dv, *gr, sp,
+                    )
+                    if rc != 0:
+                        raise RuntimeError(f"Bean GP fused block_scale {dt} launch failed rc={rc}")
+                    return ob
+
+                with torch.no_grad():
+                    return _run_fv_blk, _run_fv_blk(X_raw_sample).clone(), _bake_bean, []
+
+            # Linear K-fold fused view (`A[m, 0..K:2] ± A[m, 1..K:2]`, 2x K reduction!)
+            if stage.quant_mode == "fused_kfold" and idx_k_i32 is None and K >= 64 and K % 2 == 0:
+                op_s = "-" if stage.kfold_op == "-" else "+"
+                with torch.no_grad():
+                    w_even = W.float()[:, 0::2]
+                    w_odd = W.float()[:, 1::2]
+                    w_half = 0.5 * (w_even - w_odd) if op_s == "-" else 0.5 * (w_even + w_odd)
+                    w_packed_k = torch.zeros((N, K), device=device, dtype=torch.float32)
+                    w_packed_k[:, 0::2] = w_half
+                Wq, Wsc = (
+                    _quant_fp8_row(w_packed_k)
+                    if dt == "f8e4m3"
+                    else (_quant_fp8_e5m2_row(w_packed_k) if dt == "f8e5m2" else _quant_i8_row(w_packed_k))
+                )
+                with torch.no_grad():
+                    a_folded = (
+                        X_raw_sample.float()[:, 0::2] - X_raw_sample.float()[:, 1::2]
+                        if op_s == "-"
+                        else X_raw_sample.float()[:, 0::2] + X_raw_sample.float()[:, 1::2]
+                    )
+                a_sc = _calibrate_static_scale(a_folded, qmax, stage.clip_pct)
+                inv_a_sc = 1.0 / max(a_sc, 1e-6)
+                scale_box[0] = a_sc
+                op_tag = "sub" if op_s == "-" else "add"
+                op_name = f"gp_fv_{dt}_kf_{op_tag}_{sid}"
+                src = synthesize_fused_view_stage_source(op_name, dt, view_mode="kfold", kfold_op=op_s)
+                kern = kcache.get_custom_kernel(f"fv_{dt}_kf_{op_tag}", op_name, src, dt, stage.sched)
+                if kern is None:
+                    return None
+
+                def _run_fv_kf(
+                    xin: torch.Tensor, _k=kern, _wq=Wq, _wsc=Wsc, _inv=inv_a_sc,
+                    _sb=scale_box, _N=N, _K=K, _st=out_state,
+                ):
+                    m = int(xin.shape[0])
+                    if _st[0] != m:
+                        ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                        dv = tuple({"M": m, "N": _N, "K": _K}[d] for d in _k.dim_names)
+                        gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                        _st[:] = [m, ob, dv, gr]
+                    ob, dv, gr = _st[1], _st[2], _st[3]
+                    sp = torch.cuda.current_stream().cuda_stream
+                    rc = _k._fn(
+                        xin.data_ptr(), _wq.data_ptr(), _wsc.data_ptr(),
+                        float(_inv), float(_sb[0]), ob.data_ptr(), *dv, *gr, sp,
+                    )
+                    if rc != 0:
+                        raise RuntimeError(f"Bean GP fused kfold {dt} launch failed rc={rc}")
+                    return ob
+
+                with torch.no_grad():
+                    return _run_fv_kf, _run_fv_kf(X_raw_sample).clone(), _bake_bean, []
+
+            # Standard single-pass fused operand view (with optional fused `k_gather` `sIdx_k`!)
+            Wq, Wsc = (
+                _quant_fp8_row(W)
+                if dt == "f8e4m3"
+                else (_quant_fp8_e5m2_row(W) if dt == "f8e5m2" else _quant_i8_row(W))
+            )
+            a_cal_eff = X_raw_sample if idx_k_i32 is None else X_raw_sample.index_select(1, idx_k_i32.long())
+            a_sc = _calibrate_static_scale(a_cal_eff, qmax, stage.clip_pct)
+            inv_a_sc = 1.0 / max(a_sc, 1e-6)
+            scale_box[0] = a_sc
+            use_kg = idx_k_i32 is not None
+            op_name = f"gp_fv_{dt}_{'kg' if use_kg else 'st'}_{sid}"
+            src = synthesize_fused_view_stage_source(op_name, dt, view_mode="static", use_kgather=use_kg)
+            kern = kcache.get_custom_kernel(f"fv_{dt}_{'kg' if use_kg else 'st'}", op_name, src, dt, stage.sched)
+            if kern is None:
+                return None
+
+            if use_kg:
+                def _run_fv_kg(
+                    xin: torch.Tensor, _k=kern, _idx=idx_k_i32, _wq=Wq, _wsc=Wsc,
+                    _inv=inv_a_sc, _sb=scale_box, _N=N, _K=K, _KS=K_in, _st=out_state,
+                ):
+                    m = int(xin.shape[0])
+                    if _st[0] != m:
+                        ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                        dmap = {"M": m, "N": _N, "K": _K, "KS": _KS}
+                        dv = tuple(dmap[d] for d in _k.dim_names)
+                        gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                        _st[:] = [m, ob, dv, gr]
+                    ob, dv, gr = _st[1], _st[2], _st[3]
+                    sp = torch.cuda.current_stream().cuda_stream
+                    rc = _k._fn(
+                        xin.data_ptr(), _idx.data_ptr(), _wq.data_ptr(), _wsc.data_ptr(),
+                        float(_inv), float(_sb[0]), ob.data_ptr(), *dv, *gr, sp,
+                    )
+                    if rc != 0:
+                        raise RuntimeError(f"Bean GP fused kgather view {dt} launch failed rc={rc}")
+                    return ob
+
+                with torch.no_grad():
+                    return _run_fv_kg, _run_fv_kg(X_raw_sample).clone(), _bake_bean, []
+
+            def _run_fv_st(
+                xin: torch.Tensor, _k=kern, _wq=Wq, _wsc=Wsc,
+                _inv=inv_a_sc, _sb=scale_box, _N=N, _K=K, _st=out_state,
+            ):
+                m = int(xin.shape[0])
+                if _st[0] != m:
+                    ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                    dv = tuple({"M": m, "N": _N, "K": _K}[d] for d in _k.dim_names)
+                    gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                    _st[:] = [m, ob, dv, gr]
+                ob, dv, gr = _st[1], _st[2], _st[3]
+                sp = torch.cuda.current_stream().cuda_stream
+                rc = _k._fn(
+                    xin.data_ptr(), _wq.data_ptr(), _wsc.data_ptr(),
+                    float(_inv), float(_sb[0]), ob.data_ptr(), *dv, *gr, sp,
+                )
+                if rc != 0:
+                    raise RuntimeError(f"Bean GP fused view {dt} launch failed rc={rc}")
+                return ob
+
+            with torch.no_grad():
+                return _run_fv_st, _run_fv_st(X_raw_sample).clone(), _bake_bean, []
+
+        # 3b. Dynamic per-row absmax OR 1-pass static pre-quant path (128-bit cp.async on BOTH A and B!)
+        static_a = stage.quant_mode == "static_tensor"
+        kern = kcache.get_kernel(dt, stage.sched, static_a=static_a)
+        if kern is None:
+            return None
+        Wq, Wsc = (
+            _quant_fp8_row(W)
+            if dt == "f8e4m3"
+            else (_quant_fp8_e5m2_row(W) if dt == "f8e5m2" else _quant_i8_row(W))
+        )
         a_sc = _calibrate_static_scale(X_raw_sample, qmax, stage.clip_pct) if static_a else 1.0
         if static_a:
             scale_box[0] = a_sc
-        qprep, prep_names = _make_quant_prep(dt, stage.quant_mode, K_in, K, kcache, idx_k_i32, static_scale=a_sc)
+        if dt == "f8e5m2":
+            prep_names = []
+            if static_a:
+                inv_sc = 1.0 / max(a_sc, 1e-6)
+                qprep = lambda xin, _i=idx_k_i32, _inv=inv_sc: (
+                    ((xin if _i is None else xin.index_select(1, _i.long())).float() * _inv).clamp(-57344.0, 57344.0).to(torch.float8_e5m2).contiguous(),
+                    None,
+                )
+            else:
+                qprep = (
+                    (lambda xin, _i=idx_k_i32.long(): _quant_fp8_e5m2_row(xin.index_select(1, _i)))
+                    if idx_k_i32 is not None
+                    else _quant_fp8_e5m2_row
+                )
+        else:
+            qprep, prep_names = _make_quant_prep(
+                dt, "static_tensor" if static_a else "dynamic_row", K_in, K, kcache, idx_k_i32, static_scale=a_sc
+            )
         qprep = _wrap_qprep(qprep, f"{dt}_st_{a_sc:.6g}" if static_a else f"{dt}_dy")
 
         if static_a:
@@ -1090,9 +1723,39 @@ def _make_stage_runner(
         with torch.no_grad():
             return _run_b_q_dy, _run_b_q_dy(X_raw_sample).clone(), _bake_bean, prep_names
 
-    # bf16 or f16 pure Bean kernel
+    # 3c. bf16 or f16 pure Bean kernel (uses fused v0.5.2 `sIdx_k` `k_gather` when `idx_k_i32` is active!)
     tdt = torch.float16 if dt == "f16" else torch.bfloat16
     Wc = W.to(tdt).contiguous()
+    if idx_k_i32 is not None:
+        sid = stage.sched.short_id()
+        op_name = f"gp_kg_{dt}_{sid}"
+        src = synthesize_fused_view_stage_source(op_name, dt, view_mode="kgather_flt", use_kgather=True)
+        kern = kcache.get_custom_kernel(f"kg_{dt}", op_name, src, dt, stage.sched)
+        if kern is not None:
+            def _run_b_flt_kg(
+                xin: torch.Tensor, _k=kern, _idx=idx_k_i32, _w=Wc,
+                _sb=scale_box, _N=N, _K=K, _KS=K_in, _st=out_state,
+            ):
+                m = int(xin.shape[0])
+                if _st[0] != m:
+                    ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                    dmap = {"M": m, "N": _N, "K": _K, "KS": _KS}
+                    dv = tuple(dmap[d] for d in _k.dim_names)
+                    gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                    _st[:] = [m, ob, dv, gr]
+                ob, dv, gr = _st[1], _st[2], _st[3]
+                sp = torch.cuda.current_stream().cuda_stream
+                rc = _k._fn(xin.data_ptr(), _idx.data_ptr(), _w.data_ptr(), float(_sb[0]), ob.data_ptr(), *dv, *gr, sp)
+                if rc != 0:
+                    raise RuntimeError(f"Bean GP kgather {dt} launch failed rc={rc}")
+                return ob
+
+            with torch.no_grad():
+                return _run_b_flt_kg, _run_b_flt_kg(X_raw_sample).clone(), _bake_bean, []
+
+    kern = kcache.get_kernel(dt, stage.sched, static_a=False)
+    if kern is None:
+        return None
     prep_names = []
     if idx_k_i32 is not None:
         gfn, prep_names = _make_bf16_gather_prep(K_in, K, device, kcache, idx_k_i32, idx_blk_i32, out_f16=(dt == "f16"))
@@ -1252,6 +1915,162 @@ def _build_branch_on_residual(
     return None
 
 
+def _try_materialize_fused_multibranch(
+    genome: BeanProgramGenome,
+    A_cal: torch.Tensor,
+    B: torch.Tensor,
+    kcache: _BeanStageCompilerCache,
+    *,
+    ref: torch.Tensor,
+) -> Optional[Tuple[Callable[[torch.Tensor], torch.Tensor], torch.Tensor, List[str]]]:
+    """Fuse a 2-branch bulk (`i8`/`f8e4m3`/`f8e5m2`) + outlier (`bf16`/`f16` rank-`R` `k_gather`)
+    genome into ONE single-CTA Bean v0.5.2 mixed-dtype / mixed-K kernel with sequential SMEM aliasing."""
+    if len(genome.branches) != 2:
+        return None
+    b0, b1 = genome.branches[0], genome.branches[1]
+    if b0.topology != "contract1" or b1.topology != "contract1":
+        return None
+    s0, s1 = b0.stage1, b1.stage1
+    if not (s0.use_bean and s1.use_bean):
+        return None
+    if s0.dtype not in ("i8", "f8e4m3", "f8e5m2"):
+        return None
+    if s0.quant_mode not in ("fused_view", "static_tensor"):
+        return None
+    if s1.dtype not in ("bf16", "f16"):
+        return None
+
+    K = int(A_cal.shape[1])
+    N = int(B.shape[0])
+    dev = A_cal.device
+
+    # Bulk branch K-subset (full K or Top-K k_gather)
+    kb_eff = K
+    idx_bulk: Optional[torch.Tensor] = None
+    idx_bulk_i32: Optional[torch.Tensor] = None
+    if b0.k_transform != "identity" and b0.k_frac < 0.99:
+        kb_eff = min(K, max(64, (int(K * b0.k_frac) // 64) * 64))
+    if kb_eff < K:
+        imp0 = A_cal.float().norm(dim=0) * B.float().norm(dim=0)
+        idx_bulk = imp0.argsort(descending=True)[:kb_eff].sort().values
+        idx_bulk_i32 = idx_bulk.to(torch.int32).contiguous()
+        B_bulk = B.index_select(1, idx_bulk).contiguous()
+        A_bulk = A_cal.index_select(1, idx_bulk)
+    else:
+        B_bulk = B
+        A_bulk = A_cal
+
+    qmax = _quant_bounds(s0.dtype)
+    Wq, Wsc = (
+        _quant_fp8_row(B_bulk)
+        if s0.dtype == "f8e4m3"
+        else (_quant_fp8_e5m2_row(B_bulk) if s0.dtype == "f8e5m2" else _quant_i8_row(B_bulk))
+    )
+    a_sc = _calibrate_static_scale(A_bulk, qmax, s0.clip_pct)
+    inv_a_sc = 1.0 / max(a_sc, 1e-6)
+
+    # Exact dequantized bulk weight residual for Branch 1 outlier selection!
+    with torch.no_grad():
+        B_bulk_hat = (Wq.float() * Wsc.unsqueeze(-1)).to(B.dtype)
+        if idx_bulk is None:
+            B_rem = B - B_bulk_hat
+        else:
+            B_eff_bulk = torch.zeros_like(B)
+            B_eff_bulk.index_copy_(1, idx_bulk, B_bulk_hat)
+            B_rem = B - B_eff_bulk
+
+    # Outlier branch rank-R K-columns via k_gather
+    r_frac = b1.k_frac if (b1.k_transform != "identity" and b1.k_frac < 0.99) else min(0.25, max(0.05, b1.rank_frac))
+    R = min(K, max(32, (int(K * r_frac) // 32) * 32))
+    if R >= K:
+        R = max(32, (K // 4 // 32) * 32)
+    if R < 32 or R >= K:
+        return None
+    with torch.no_grad():
+        imp1 = A_cal.float().norm(dim=0) * B_rem.float().norm(dim=0)
+        idx_out = imp1.argsort(descending=True)[:R].sort().values
+        idx_out_i32 = idx_out.to(torch.int32).contiguous()
+        odt_t = torch.float16 if s1.dtype == "f16" else torch.bfloat16
+        B_out = B_rem.index_select(1, idx_out).to(odt_t).contiguous()
+
+    use_bulk_kg = idx_bulk_i32 is not None
+    sid = s0.sched.short_id()
+    op_name = f"gp_mb_{s0.dtype}_{'kg' if use_bulk_kg else 'fk'}_{s1.dtype}_{sid}"
+    src = synthesize_fused_multibranch_source(
+        op_name,
+        s0.dtype,
+        outlier_dtype=s1.dtype,
+        bulk_use_kgather=use_bulk_kg,
+        outlier_use_kgather=True,
+    )
+    kern = kcache.get_custom_kernel(f"mb_{s0.dtype}_{use_bulk_kg}_{s1.dtype}", op_name, src, s0.dtype, s0.sched)
+    if kern is None:
+        return None
+
+    out_scale_box = [1.0]
+    out_state: List[Any] = [0, None, None, None]
+
+    if use_bulk_kg:
+        def _run_mb(
+            xin: torch.Tensor, _k=kern, _ib=idx_bulk_i32, _wq=Wq, _wsc=Wsc,
+            _inv=inv_a_sc, _bsc=a_sc, _io=idx_out_i32, _bo=B_out, _os=out_scale_box,
+            _N=N, _K=K, _KB=kb_eff, _R=R, _st=out_state,
+        ):
+            m = int(xin.shape[0])
+            if _st[0] != m:
+                ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                dmap = {"M": m, "N": _N, "K": _K, "KB": _KB, "R": _R}
+                dv = tuple(dmap[d] for d in _k.dim_names)
+                gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                _st[:] = [m, ob, dv, gr]
+            ob, dv, gr = _st[1], _st[2], _st[3]
+            sp = torch.cuda.current_stream().cuda_stream
+            rc = _k._fn(
+                xin.data_ptr(), _ib.data_ptr(), _wq.data_ptr(), _wsc.data_ptr(),
+                float(_inv), float(_bsc), _io.data_ptr(), _bo.data_ptr(),
+                float(_os[0]), ob.data_ptr(), *dv, *gr, sp,
+            )
+            if rc != 0:
+                raise RuntimeError(f"Bean fused multibranch {op_name} launch failed rc={rc}")
+            return ob
+    else:
+        def _run_mb(
+            xin: torch.Tensor, _k=kern, _wq=Wq, _wsc=Wsc,
+            _inv=inv_a_sc, _bsc=a_sc, _io=idx_out_i32, _bo=B_out, _os=out_scale_box,
+            _N=N, _K=K, _R=R, _st=out_state,
+        ):
+            m = int(xin.shape[0])
+            if _st[0] != m:
+                ob = torch.empty((m, _N), device=xin.device, dtype=torch.bfloat16)
+                dmap = {"M": m, "N": _N, "K": _K, "R": _R}
+                dv = tuple(dmap[d] for d in _k.dim_names)
+                gr = tuple(int(f(*dv)) for f in _k._grid_fns)
+                _st[:] = [m, ob, dv, gr]
+            ob, dv, gr = _st[1], _st[2], _st[3]
+            sp = torch.cuda.current_stream().cuda_stream
+            rc = _k._fn(
+                xin.data_ptr(), _wq.data_ptr(), _wsc.data_ptr(),
+                float(_inv), float(_bsc), _io.data_ptr(), _bo.data_ptr(),
+                float(_os[0]), ob.data_ptr(), *dv, *gr, sp,
+            )
+            if rc != 0:
+                raise RuntimeError(f"Bean fused multibranch {op_name} launch failed rc={rc}")
+            return ob
+
+    with torch.no_grad():
+        y0 = _run_mb(A_cal).clone()
+        if not torch.isfinite(y0).all():
+            return None
+        if genome.opt_scale:
+            denom = float(y0.float().pow(2).sum().item())
+            if denom > 1e-8:
+                alpha = float((y0.float() * ref.float()).sum().item() / denom)
+                if math.isfinite(alpha) and abs(alpha - 1.0) > 1e-3 and 0.05 <= alpha <= 20.0:
+                    out_scale_box[0] = alpha
+                    y0 = _run_mb(A_cal).clone()
+    return _run_mb, y0, [f"fused_multibranch:{op_name}"]
+
+
 def materialize_genome_runner(
     genome: BeanProgramGenome,
     A_cal: torch.Tensor,
@@ -1268,6 +2087,11 @@ def materialize_genome_runner(
     with torch.no_grad():
         col_rms = A_cal.float().pow(2).mean(dim=0).sqrt().clamp_min(1e-4)
         ref = ref_cal if ref_cal is not None else F.linear(A_cal, B)
+
+    # Fast single-CTA Bean v0.5.2 fusion for 2-branch bulk (i8/f8) + outlier (bf16/f16) genomes!
+    fused_mb = _try_materialize_fused_multibranch(genome, A_cal, B, kcache, ref=ref)
+    if fused_mb is not None:
+        return fused_mb
 
     B_rem = B
     branch_fns: List[Callable[[torch.Tensor], torch.Tensor]] = []
@@ -1330,6 +2154,8 @@ class GPBeanIndividual:
     effective_tflops: float
     genome: Dict[str, Any]
     bean_sources: Dict[str, str]
+    latency_us: float = 0.0
+    timing_mode: str = "cuda_graph"
 
 
 @dataclass
@@ -1341,6 +2167,8 @@ class GPBeanResult:
     pareto_front: List[GPBeanIndividual]
     best_within_budget: GPBeanIndividual
     export_dir: str
+    baseline_us: float = 0.0
+    torch_compile_us: Optional[float] = None
 
 
 def evolve_bean_gp_gemm(
@@ -1352,8 +2180,11 @@ def evolve_bean_gp_gemm(
     max_rel_l2: float = 0.15,
     allow_sparsity: bool = True,
     allow_w4lut: bool = True,
+    allow_emulated_fp8: bool = False,
     export_v3_capsules: bool = True,
     verify_v3_lean: bool = True,
+    use_cuda_graph: bool = True,
+    benchmark_torch_compile: bool = False,
     max_compiles: int = 44,
     seed: int = 20261223,
     warmup: int = 10,
@@ -1361,11 +2192,14 @@ def evolve_bean_gp_gemm(
     export_dir: Optional[Path] = None,
     kcache: Optional[_BeanStageCompilerCache] = None,
 ) -> GPBeanResult:
-    """True Bitter-Lesson Genetic Programming over synthesized `.bean` programs + full CUDA schedules.
+    """True Bitter-Lesson Genetic Programming over synthesized `.bean` v0.5.2 programs + full CUDA schedules.
 
-    Starts from 100% uniform random `.bean` program trees with open TC-MMA schedule mutation,
-    dynamic vs static quantization freedom, multi-branch residual synthesis, subtree crossover,
-    and 14-niche 2D MAP-Elites strictly end-to-end from raw BF16 `A`.
+    Starts from 100% uniform random `.bean` program trees with open TC-MMA schedule mutation
+    (`pipe_stages in {2,3,4}`, `atomic`/`workspace` Split-K), fused Global->SMEM operand views
+    (`f8e4m3`/`f8e5m2`/`i8`, `clamp`, `block_scale`, linear K-folds, `k_gather`), pure-Bean
+    `contract_sp24` across all 5 dtypes (`bf16`/`f16`/`i8`/`f8e4m3`/`f8e5m2`), single-CTA fused
+    multi-branch bulk+outlier contractions, CUDA-Graph end-to-end microsecond scoring, and `.cbean`
+    Lean 4 capsule export.
     """
     from cubean.bean_engine import compile_bean_cuda, encode_to_gbean_v2, load_bean_program
     from cubeans.runtime.dispatch import get_hardware_summary
@@ -1382,26 +2216,41 @@ def evolve_bean_gp_gemm(
     torch.cuda.synchronize()
     with torch.no_grad():
         ref = F.linear(A, B)
-    t_ref = _bench_ms(lambda: F.linear(A, B), warmup=warmup, iters=iters)
 
+    def _measure_us(fn: Callable[[], Any]) -> float:
+        if use_cuda_graph:
+            return bench_cuda_graph_us(fn, warmup=warmup, iters=iters)
+        return _bench_ms(fn, warmup=warmup, iters=iters) * 1000.0
+
+    t_ref_us = _measure_us(lambda: F.linear(A, B))
+    t_ref = t_ref_us / 1000.0
+
+    t_compile_us: Optional[float] = None
+    if benchmark_torch_compile and hasattr(torch, "compile"):
+        try:
+            _comp_lin = torch.compile(lambda x, w: F.linear(x, w), mode="default")
+            t_compile_us = _measure_us(lambda: _comp_lin(A, B))
+        except Exception:
+            t_compile_us = None
+
+    has_native_fp8 = allow_emulated_fp8 or (torch.cuda.get_device_capability(A.device) >= (8, 9))
     dtypes = (
-        ["bf16", "f16", "f8e4m3", "i8"]
-        + (["w4lut_f8", "w4lut_i8"] if allow_w4lut else [])
-        + (["sp24_bf16", "sp24_f16"] if allow_sparsity else [])
+        (["bf16", "f16", "f8e4m3", "f8e5m2", "i8"] if has_native_fp8 else ["bf16", "f16", "i8"])
+        + ((["w4lut_f8", "w4lut_i8"] if has_native_fp8 else ["w4lut_i8"]) if allow_w4lut else [])
+        + ((["sp24_bf16", "sp24_f16", "sp24_i8", "sp24_f8e4m3", "sp24_f8e5m2"] if has_native_fp8 else ["sp24_bf16", "sp24_f16", "sp24_i8"]) if allow_sparsity else [])
     )
     topologies = ["contract1", "chain2", "monarch2"]
     k_transforms = ["identity", "importance", "block64", "stride"]
-    quant_modes = ["dynamic_row", "static_tensor"]
+    quant_modes = ["fused_view", "fused_block_scale", "fused_kfold", "dynamic_row", "static_tensor"]
     clip_pcts = [0.999, 0.9999, 1.0]
+    block_ks = [32, 64]
     mon_gs = [2, 4, 8]
     mon_ss = [16, 24, 32, 48, 64, 96]
 
     kcache = kcache if kcache is not None else _BeanStageCompilerCache(max_compiles=max_compiles)
 
     def _valid_use_bean(dt: str, want_bean: bool) -> bool:
-        if dt.startswith("sp24_"):
-            return False
-        if dt in ("i8", "w4lut_i8"):
+        if dt in ("i8", "w4lut_i8", "f8e5m2", "sp24_i8", "sp24_f8e4m3", "sp24_f8e5m2"):
             return True
         return want_bean
 
@@ -1412,6 +2261,8 @@ def evolve_bean_gp_gemm(
             return "i8"
         return dt
 
+    min_tile_init = 64 if (M >= 256 and N >= 256) else 32
+
     def _pick_sched(dt: str, static_a: bool) -> BeanScheduleGene:
         bdt = _base_mm_dt(dt)
         known = kcache.known_scheds(bdt, static_a)
@@ -1419,21 +2270,31 @@ def evolve_bean_gp_gemm(
             return BeanScheduleGene(**asdict(rng.choice(known)))
         if known and rng.random() < 0.45:
             return BeanScheduleGene(**asdict(rng.choice(known)))
-        return BeanScheduleGene.random(rng, bdt)
+        return BeanScheduleGene.random(rng, bdt, min_tile=min_tile_init)
 
     def _rand_stage() -> BeanStageGene:
         dt = rng.choice(dtypes)
-        use_b = _valid_use_bean(dt, rng.random() < 0.70)
-        qm = rng.choice(quant_modes) if dt in ("f8e4m3", "i8", "w4lut_f8", "w4lut_i8") else "dynamic_row"
-        cp = rng.choice(clip_pcts) if qm == "static_tensor" else 1.0
-        sched = _pick_sched(dt, qm == "static_tensor") if use_b else BeanScheduleGene()
-        return BeanStageGene(dtype=dt, use_bean=use_b, quant_mode=qm, clip_pct=cp, sched=sched)
+        use_b = _valid_use_bean(dt, rng.random() < 0.75)
+        is_q = dt in ("f8e4m3", "f8e5m2", "i8", "w4lut_f8", "w4lut_i8", "sp24_i8", "sp24_f8e4m3", "sp24_f8e5m2")
+        if is_q:
+            if use_b and dt in ("f8e4m3", "f8e5m2", "i8"):
+                # Explore both zero-prep fused views AND 128-bit cp.async static/dynamic quant freely
+                qm = rng.choice(["static_tensor", "dynamic_row", "fused_view", "fused_block_scale", "fused_kfold"])
+            else:
+                qm = rng.choice(["static_tensor", "dynamic_row"])
+        else:
+            qm = "dynamic_row"
+        cp = rng.choice(clip_pcts) if qm != "dynamic_row" else 1.0
+        bk = rng.choice(block_ks) if qm == "fused_block_scale" else 64
+        kop = rng.choice(["+", "-"]) if qm == "fused_kfold" else "+"
+        sched = _pick_sched(dt, qm != "dynamic_row") if use_b else BeanScheduleGene()
+        return BeanStageGene(dtype=dt, use_bean=use_b, quant_mode=qm, clip_pct=cp, block_k=bk, kfold_op=kop, sched=sched)
 
     def _rand_branch() -> BeanBranchGene:
-        kf = 1.0 if rng.random() < 0.35 else round(math.exp(rng.uniform(math.log(0.05), math.log(0.95))), 3)
+        kf = 1.0 if rng.random() < 0.55 else round(math.exp(rng.uniform(math.log(0.05), math.log(0.95))), 3)
         rf = round(math.exp(rng.uniform(math.log(0.04), math.log(0.75))), 3)
         return BeanBranchGene(
-            topology=rng.choice(topologies),
+            topology=rng.choice(["contract1", "contract1", "chain2", "monarch2"]),
             k_transform=rng.choice(k_transforms),
             k_frac=kf,
             rank_frac=rf,
@@ -1450,7 +2311,8 @@ def evolve_bean_gp_gemm(
     def _clone_stage(s: BeanStageGene) -> BeanStageGene:
         return BeanStageGene(
             dtype=s.dtype, use_bean=s.use_bean, quant_mode=s.quant_mode,
-            clip_pct=s.clip_pct, sched=BeanScheduleGene(**asdict(s.sched)),
+            clip_pct=s.clip_pct, block_k=s.block_k, kfold_op=s.kfold_op,
+            sched=BeanScheduleGene(**asdict(s.sched)),
         )
 
     def _clone_branch(b: BeanBranchGene) -> BeanBranchGene:
@@ -1467,27 +2329,32 @@ def evolve_bean_gp_gemm(
             ns.dtype = rng.choice(dtypes)
             ns.use_bean = _valid_use_bean(ns.dtype, ns.use_bean)
             if ns.use_bean:
-                ns.sched = _pick_sched(ns.dtype, ns.quant_mode == "static_tensor")
+                ns.sched = _pick_sched(ns.dtype, ns.quant_mode != "dynamic_row")
         elif choice == 1:
             ns.use_bean = _valid_use_bean(ns.dtype, not ns.use_bean)
         elif choice == 2:
-            if ns.dtype in ("f8e4m3", "i8"):
+            if ns.dtype in ("f8e4m3", "f8e5m2", "i8"):
+                ns.quant_mode = rng.choice(quant_modes if ns.use_bean else ["static_tensor", "dynamic_row"])
+                ns.clip_pct = rng.choice(clip_pcts) if ns.quant_mode != "dynamic_row" else 1.0
+                ns.block_k = rng.choice(block_ks) if ns.quant_mode == "fused_block_scale" else 64
+                ns.kfold_op = rng.choice(["+", "-"]) if ns.quant_mode == "fused_kfold" else "+"
+            elif ns.dtype in ("sp24_i8", "sp24_f8e4m3", "sp24_f8e5m2"):
                 ns.quant_mode = "static_tensor" if ns.quant_mode == "dynamic_row" else "dynamic_row"
                 ns.clip_pct = rng.choice(clip_pcts) if ns.quant_mode == "static_tensor" else 1.0
         elif choice == 3:
-            if ns.quant_mode == "static_tensor":
+            if ns.quant_mode != "dynamic_row":
                 ns.clip_pct = rng.choice(clip_pcts)
             elif ns.use_bean:
                 if kcache.has_compile_budget():
                     ns.sched = ns.sched.mutate(rng, ns.dtype)
                 else:
-                    ns.sched = _pick_sched(ns.dtype, ns.quant_mode == "static_tensor")
+                    ns.sched = _pick_sched(ns.dtype, ns.quant_mode != "dynamic_row")
         else:
             if ns.use_bean:
                 if kcache.has_compile_budget():
                     ns.sched = ns.sched.mutate(rng, ns.dtype)
                 else:
-                    ns.sched = _pick_sched(ns.dtype, ns.quant_mode == "static_tensor")
+                    ns.sched = _pick_sched(ns.dtype, ns.quant_mode != "dynamic_row")
         return ns
 
     def _mutate_branch(b: BeanBranchGene) -> BeanBranchGene:
@@ -1559,6 +2426,8 @@ def evolve_bean_gp_gemm(
         GPBeanIndividual(
             name="cublas_bf16_exact",
             latency_ms=round(t_ref, 4),
+            latency_us=round(t_ref_us, 2),
+            timing_mode="cuda_graph" if use_cuda_graph else "cuda_event",
             speedup_vs_bf16=1.0,
             rel_l2_error=0.0,
             cosine_sim=1.0,
@@ -1593,7 +2462,10 @@ def evolve_bean_gp_gemm(
             continue
         seen.add(sig)
 
-        mat = materialize_genome_runner(genome, A, B, kcache, ref_cal=ref)
+        try:
+            mat = materialize_genome_runner(genome, A, B, kcache, ref_cal=ref)
+        except Exception:
+            continue
         if mat is None:
             continue
         run_all, y_actual, used_preps = mat
@@ -1602,14 +2474,17 @@ def evolve_bean_gp_gemm(
         if not math.isfinite(rl2):
             continue
 
-        t_ms = _bench_ms(lambda _r=run_all, _A=A: _r(_A), warmup=warmup, iters=iters)
+        t_us = _measure_us(lambda _r=run_all, _A=A: _r(_A))
+        t_ms = t_us / 1000.0
         evals += 1
 
         b_srcs: Dict[str, str] = {}
         for br in genome.branches:
             for st in (br.stage1, br.stage2):
                 if st.use_bean:
-                    sa = (st.quant_mode == "static_tensor") and (st.dtype in ("f8e4m3", "i8"))
+                    sa = (st.quant_mode != "dynamic_row") and (
+                        st.dtype in ("f8e4m3", "f8e5m2", "i8", "sp24_i8", "sp24_f8e4m3", "sp24_f8e5m2")
+                    )
                     s_item = kcache.get_source(st.dtype, st.sched, static_a=sa)
                     if s_item is not None:
                         b_srcs[s_item[0]] = s_item[1]
@@ -1621,7 +2496,9 @@ def evolve_bean_gp_gemm(
         ind = GPBeanIndividual(
             name=genome.short_name(),
             latency_ms=round(t_ms, 4),
-            speedup_vs_bf16=round(t_ref / t_ms, 3),
+            latency_us=round(t_us, 2),
+            timing_mode="cuda_graph" if use_cuda_graph else "cuda_event",
+            speedup_vs_bf16=round(t_ref_us / max(t_us, 1e-3), 3),
             rel_l2_error=round(rl2, 5),
             cosine_sim=round(cos, 5),
             effective_tflops=round(flops / (t_ms * 1e9), 1),
@@ -1630,11 +2507,11 @@ def evolve_bean_gp_gemm(
         )
         all_inds.append(ind)
         nk = _niche(rl2)
-        if nk not in archive or t_ms < archive[nk][0].latency_ms:
+        if nk not in archive or t_us < archive[nk][0].latency_us:
             archive[nk] = (ind, genome)
 
     # Extract strict 2D Pareto frontier
-    ordered = sorted(all_inds, key=lambda c: (c.latency_ms, c.rel_l2_error))
+    ordered = sorted(all_inds, key=lambda c: (c.latency_us, c.rel_l2_error))
     front: List[GPBeanIndividual] = []
     best_err = float("inf")
     for c in ordered:
@@ -1643,14 +2520,14 @@ def evolve_bean_gp_gemm(
             best_err = c.rel_l2_error
 
     eligible = [c for c in front if c.rel_l2_error <= max_rel_l2]
-    best = min(eligible, key=lambda c: c.latency_ms) if eligible else front[-1]
+    best = min(eligible, key=lambda c: c.latency_us) if eligible else front[-1]
 
-    # Export Pareto front synthesized `.bean` + `.gbean` v2 + Lean-verified `.gbean3` Operator Capsules!
+    # Export Pareto front synthesized `.bean` + `.gbean` v2 + Lean-verified `.cbean` Operator Capsules!
     hw = get_hardware_summary()
     out_dir = Path(export_dir) if export_dir is not None else (PORTFOLIOS_DIR / f"gp_bean_{hw.arch}")
     out_dir.mkdir(parents=True, exist_ok=True)
     exported_gbeans: Dict[str, str] = {}
-    exported_v3_capsules: Dict[str, Dict[str, Any]] = {}
+    exported_cbeans: Dict[str, Dict[str, Any]] = {}
     for ind in front:
         for kname, bsrc in ind.bean_sources.items():
             if kname in exported_gbeans:
@@ -1668,21 +2545,21 @@ def evolve_bean_gp_gemm(
 
     if export_v3_capsules:
         try:
-            from gemm.capsule_v3 import build_gemm_capsule_v3, export_and_verify_capsule_v3
+            from gemm.capsule_v3 import build_gemm_cbean, export_and_verify_cbean
 
-            # Export the best-within-budget champion + top distinct Pareto winners as `.gbean3` capsules
-            v3_targets = [best] + [c for c in front if c is not best and "branches" in c.genome][:3]
-            for ci, c_ind in enumerate(v3_targets):
+            # Export the best-within-budget champion + top distinct Pareto winners as `.cbean` capsules
+            cbean_targets = [best] + [c for c in front if c is not best and "branches" in c.genome][:3]
+            for ci, c_ind in enumerate(cbean_targets):
                 if "branches" not in c_ind.genome:
                     continue
                 g_obj = BeanProgramGenome.from_dict(c_ind.genome)
-                cname = f"gemm_v3_{M}x{N}x{K}_c{ci}"
-                cap = build_gemm_capsule_v3(g_obj, (M, N, K), name=cname, kcache=kcache)
+                cname = f"gemm_cbean_{M}x{N}x{K}_c{ci}"
+                cap = build_gemm_cbean(g_obj, (M, N, K), name=cname, kcache=kcache)
                 ke_val = int(cap.metadata.get("k_eff", K))
-                summ = export_and_verify_capsule_v3(
-                    cap, out_dir / f"{cname}.gbean3", shape=(M, N, K), k_eff=ke_val, verify_lean=verify_v3_lean
+                summ = export_and_verify_cbean(
+                    cap, out_dir / f"{cname}.cbean", shape=(M, N, K), k_eff=ke_val, verify_lean=verify_v3_lean
                 )
-                exported_v3_capsules[cname] = asdict(summ)
+                exported_cbeans[cname] = asdict(summ)
         except Exception:
             pass
 
@@ -1694,12 +2571,15 @@ def evolve_bean_gp_gemm(
                 "evaluated": evals,
                 "wall_s": round(time.perf_counter() - t0, 2),
                 "baseline_ms": round(t_ref, 4),
+                "baseline_us": round(t_ref_us, 2),
+                "torch_compile_us": round(t_compile_us, 2) if t_compile_us is not None else None,
+                "timing_mode": "cuda_graph" if use_cuda_graph else "cuda_event",
                 "max_rel_l2": max_rel_l2,
                 "end_to_end_from_raw_bf16": True,
                 "best_within_budget": {k: v for k, v in asdict(best).items() if k != "bean_sources"},
                 "pareto_front": [{k: v for k, v in asdict(c).items() if k != "bean_sources"} for c in front],
                 "exported_gbeans": exported_gbeans,
-                "exported_v3_capsules": exported_v3_capsules,
+                "exported_cbeans": exported_cbeans,
             },
             indent=2,
         ) + "\n",
@@ -1709,6 +2589,8 @@ def evolve_bean_gp_gemm(
     return GPBeanResult(
         shape=(M, N, K),
         baseline_ms=t_ref,
+        baseline_us=t_ref_us,
+        torch_compile_us=t_compile_us,
         evaluated=evals,
         wall_s=round(time.perf_counter() - t0, 2),
         pareto_front=front,

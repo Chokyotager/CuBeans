@@ -199,6 +199,25 @@ _MEM_CACHE: Dict[str, BeanJITKernel] = {}
 _MEM_LOCK = threading.Lock()
 
 
+def _find_kir_atomic_outputs(km: Any) -> set[str]:
+    """Detect output tensors written via `KAtomicAddGmem` (e.g. `scatter_add` or atomic Split-K)."""
+    found: set[str] = set()
+
+    def _visit(stmts: Sequence[Any]) -> None:
+        for st in stmts:
+            if type(st).__name__ == "KAtomicAddGmem":
+                tname = getattr(st, "tensor", "")
+                if tname:
+                    found.add(tname)
+            for attr in ("body", "then_body", "else_body"):
+                sub = getattr(st, attr, None)
+                if sub:
+                    _visit(sub)
+
+    _visit(getattr(km, "stmts", ()))
+    return found
+
+
 def _build_launcher_shim(
     *,
     prog: Any,
@@ -211,6 +230,7 @@ def _build_launcher_shim(
     memset_lines: List[str] = []
     argtypes: List[Any] = []
     param_specs: List[Tuple[str, str, bool, bool]] = []
+    eff_atomic = set(atomic_outputs) | _find_kir_atomic_outputs(km)
 
     for p in prog.inputs:
         is_t = bool(p.shape)
@@ -230,7 +250,7 @@ def _build_launcher_shim(
         params_c.append(f"void* {p.name}")
         call_args.append(f"({_c_arg_decl(p.dtype, True, False)}){p.name}")
         argtypes.append(ct.c_void_p)
-        if p.name in atomic_outputs:
+        if p.name in eff_atomic and getattr(km, "splitk_reduce_km", None) is None:
             elem_bytes = 2 if p.dtype in ("f16", "bf16") else (1 if p.dtype in ("i8", "u8", "f8e4m3", "f8e5m2") else 4)
             size_expr = " * ".join([f"(size_t)({d})" for d in p.shape]) + f" * {elem_bytes}ULL"
             memset_lines.append(f"  cudaMemsetAsync({p.name}, 0, {size_expr}, stream);")
@@ -245,6 +265,54 @@ def _build_launcher_shim(
 
     bx, by, bz = km.launch.block_dims
     smem = int(km.launch.dynamic_smem_bytes)
+    red_km = getattr(km, "splitk_reduce_km", None)
+    if red_km is not None:
+        from bean_emit import _grid_expr_to_cuda
+
+        smem_optin_block = ""
+        if smem > 49152:
+            smem_optin_block = (
+                f"  static bool smem_configured = false;\n"
+                f"  if (!smem_configured) {{\n"
+                f"    cudaError_t aerr = cudaFuncSetAttribute({km.name}_partial, cudaFuncAttributeMaxDynamicSharedMemorySize, {smem});\n"
+                f"    if (aerr != cudaSuccess) return (int)aerr;\n"
+                f"    smem_configured = true;\n"
+                f"  }}\n"
+            )
+        n_data_args = len(prog.inputs) + len(prog.outputs)
+        part_args = call_args[:n_data_args] + ["__ws_buf"] + call_args[n_data_args:]
+        red_args = call_args[:n_data_args] + ["(const float*)__ws_buf"] + call_args[n_data_args:]
+        rgx, rgy, rgz = (_grid_expr_to_cuda(e) for e in red_km.launch.grid_expr)
+        rbx, rby, rbz = red_km.launch.block_dims
+        dim_call = ", ".join(tp.dims)
+        shim = f"""
+#include <cuda_runtime.h>
+extern "C" int cubeans_launch_{km.name}(
+    {", ".join(params_c)}
+) {{
+  cudaStream_t stream = (cudaStream_t)stream_ptr;
+  static float* __ws_buf = nullptr;
+  static size_t __ws_cap = 0;
+  size_t __ws_need = (size_t)bean_{km.name}_workspace_bytes({dim_call});
+  if (__ws_need > __ws_cap) {{
+    if (__ws_buf) cudaFree(__ws_buf);
+    cudaError_t merr = cudaMalloc((void**)&__ws_buf, __ws_need);
+    if (merr != cudaSuccess) {{ __ws_buf = nullptr; __ws_cap = 0; return (int)merr; }}
+    __ws_cap = __ws_need;
+  }}
+{smem_optin_block}  dim3 grid((unsigned)gx, (unsigned)gy, (unsigned)gz);
+  dim3 block({bx}, {by}, {bz});
+  {km.name}_partial<<<grid, block, {smem}, stream>>>({", ".join(part_args)});
+  cudaError_t e1 = cudaGetLastError();
+  if (e1 != cudaSuccess) return (int)e1;
+  dim3 rgrid((unsigned)({rgx}), (unsigned)({rgy}), (unsigned)({rgz}));
+  dim3 rblock({rbx}, {rby}, {rbz});
+  {km.name}_reduce<<<rgrid, rblock, 0, stream>>>({", ".join(red_args)});
+  return (int)cudaGetLastError();
+}}
+"""
+        return shim, argtypes, param_specs
+
     smem_optin_block = ""
     if smem > 49152:
         smem_optin_block = (
@@ -281,7 +349,7 @@ def _argtypes_from_param_specs(
         if is_t:
             argtypes.append(ct.c_void_p)
         else:
-            argtypes.append(ct.c_int if dtype == "i32" else ct.c_float)
+            argtypes.append(ct.c_int if dtype == "i32" else (ct.c_uint if dtype == "u32" else ct.c_float))
     argtypes.extend([ct.c_int] * len(dim_names))
     argtypes.extend([ct.c_int, ct.c_int, ct.c_int, ct.c_void_p])
     return argtypes

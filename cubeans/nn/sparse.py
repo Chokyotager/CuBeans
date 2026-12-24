@@ -18,12 +18,19 @@ import torch.nn.functional as F
 
 from cubeans import ops
 
+BEAN_SP24_DTYPES = ("bf16", "f16", "i8", "f8e4m3", "f8e5m2")
+
 LINEAR_MODES = (
     "bf16",
     "fp8_cached",
     "fp8_fwd",
     "fp8_all",
     "sparse_24",
+    "bean_sp24_bf16",
+    "bean_sp24_f16",
+    "bean_sp24_i8",
+    "bean_sp24_f8e4m3",
+    "bean_sp24_f8e5m2",
     # Opt-in aggressive lossy modes (NEVER enabled by default)
     "mxfp4",
     "lowrank_75",
@@ -162,6 +169,276 @@ def prune_24_wanda(weight: torch.Tensor, col_rms: Optional[torch.Tensor] = None)
     return (w4 * mask).reshape(N, K).contiguous()
 
 
+def _sp24_qmax_and_torch_dtype(dtype: str) -> Tuple[Optional[float], torch.dtype]:
+    if dtype == "bf16":
+        return None, torch.bfloat16
+    if dtype == "f16":
+        return None, torch.float16
+    if dtype == "i8":
+        return 127.0, torch.int8
+    if dtype == "f8e4m3":
+        return 448.0, torch.float8_e4m3fn
+    if dtype == "f8e5m2":
+        return 57344.0, torch.float8_e5m2
+    raise ValueError(f"Unsupported Bean contract_sp24 dtype {dtype!r}; choose from {BEAN_SP24_DTYPES}")
+
+
+def pack_sp24_weight(
+    weight: torch.Tensor,
+    col_rms: Optional[torch.Tensor] = None,
+    *,
+    dtype: str = "bf16",
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Wanda/magnitude 2:4 prune & pack `[N, K]` weight into Bean v0.5.2 `contract_sp24` tensors.
+
+    Returns `(w_nz [N, K//2], w_meta_u32 [N, ceil(K/32)], scale_w [N])`:
+      - `w_nz`: compressed nonzero values in `dtype` (`bf16`, `f16`, `i8`, `f8e4m3`, `f8e5m2`)
+      - `w_meta_u32`: ordered 2-bit metadata packed 8 groups per `u32` (stored in `torch.int32`
+        with exact bit pattern; nibble = `(i0 & 3) | ((i1 & 3) << 2)`, `0 <= i0 < i1 <= 3`,
+        OOB padding nibbles = `0x4` -> `0x44444444u`) matching `mma.sp::ordered_metadata` & `Sparse24.lean`
+      - `scale_w`: per-row FP32 dequantization scale (`ones` for `bf16`/`f16`, row absmax/`qmax` for `i8`/`f8*`)
+    """
+    qmax, tdt = _sp24_qmax_and_torch_dtype(dtype)
+    N, K = int(weight.shape[0]), int(weight.shape[1])
+    if K < 4 or K % 4 != 0:
+        raise ValueError(f"pack_sp24_weight requires K >= 4 and K % 4 == 0, got ({N}, {K})")
+    dev = weight.device
+    G = K // 4
+    KM = (G + 7) // 8  # ceil(K / 32)
+
+    with torch.no_grad():
+        wf = weight.detach().float()
+        if col_rms is not None and int(col_rms.numel()) == K:
+            sc_rms = col_rms.to(device=dev, dtype=torch.float32).clamp_min(1e-6).unsqueeze(0)
+            score = (wf.abs() * sc_rms).reshape(N, G, 4)
+        else:
+            score = wf.abs().reshape(N, G, 4)
+
+        idx_top2 = score.topk(2, dim=-1).indices  # [N, G, 2]
+        idx_ord = idx_top2.sort(dim=-1).values    # strictly 0 <= i0 < i1 <= 3
+        w_nz_f = wf.reshape(N, G, 4).gather(-1, idx_ord).reshape(N, K // 2)
+
+        if qmax is not None:
+            scale_w = w_nz_f.abs().amax(dim=-1).clamp_min(1e-6) / float(qmax)
+            scaled = w_nz_f / scale_w.unsqueeze(-1)
+            if dtype == "i8":
+                w_nz = scaled.round().clamp(-127.0, 127.0).to(tdt).contiguous()
+            else:
+                w_nz = scaled.clamp(-float(qmax), float(qmax)).to(tdt).contiguous()
+        else:
+            scale_w = torch.ones((N,), device=dev, dtype=torch.float32)
+            w_nz = w_nz_f.to(tdt).contiguous()
+
+        # Pack 8 ordered 4-bit nibbles per u32 word; pad trailing groups with canonical 0x4 (i0=0, i1=1)
+        nibs = ((idx_ord[..., 0] & 3) | ((idx_ord[..., 1] & 3) << 2)).to(torch.int64)  # [N, G]
+        if G < KM * 8:
+            pad = torch.full((N, KM * 8 - G), 4, device=dev, dtype=torch.int64)
+            nibs = torch.cat([nibs, pad], dim=1)
+        nibs_w = nibs.view(N, KM, 8)
+        shifts = (torch.arange(8, device=dev, dtype=torch.int64) * 4).view(1, 1, 8)
+        meta_i64 = (nibs_w << shifts).sum(dim=-1)
+        w_meta_u32 = meta_i64.to(torch.int32).contiguous()
+
+    return w_nz, w_meta_u32, scale_w.contiguous()
+
+
+def unpack_sp24_dense(
+    w_nz: torch.Tensor,
+    w_meta_u32: torch.Tensor,
+    K: int,
+    scale_w: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Reconstruct exact dense `[N, K]` FP32 matrix from `(w_nz, w_meta_u32, scale_w)`."""
+    N = int(w_nz.shape[0])
+    G = K // 4
+    dev = w_nz.device
+    with torch.no_grad():
+        nz_f = w_nz.float().reshape(N, G, 2)
+        if scale_w is not None:
+            nz_f = nz_f * scale_w.to(device=dev, dtype=torch.float32).view(N, 1, 1)
+        g_idx = torch.arange(G, device=dev, dtype=torch.int64)
+        words = w_meta_u32.to(torch.int64)[:, g_idx // 8]
+        shifts = ((g_idx % 8) * 4).view(1, G)
+        nibs = (words >> shifts) & 0xF
+        i0 = nibs & 0x3
+        i1 = (nibs >> 2) & 0x3
+        dense = torch.zeros((N, G, 4), device=dev, dtype=torch.float32)
+        dense.scatter_(-1, i0.unsqueeze(-1), nz_f[..., 0:1])
+        dense.scatter_(-1, i1.unsqueeze(-1), nz_f[..., 1:2])
+        return dense.reshape(N, K).contiguous()
+
+
+_BEAN_SP24_KERNEL_CACHE: Dict[Tuple[Any, ...], Any] = {}
+
+
+def build_bean_sp24_source(
+    op_name: str,
+    dtype: str,
+    *,
+    a_dtype: Optional[str] = None,
+    with_scale: bool = True,
+    static_a_scale: bool = True,
+) -> str:
+    """Synthesize a pure-Bean v0.5.2 `contract_sp24` linear kernel (`Y[m, n] = W_sp24[n, :] · A[m, :]`)."""
+    adt = a_dtype if a_dtype is not None else dtype
+    acc_expr = "f32(acc)" if dtype == "i8" else "acc"
+    if with_scale and dtype in ("i8", "f8e4m3", "f8e5m2"):
+        if static_a_scale:
+            return (
+                f"bean {op_name}(\n"
+                f"    A: {adt}[M, K], W_nz: {dtype}[N, KH], W_meta: u32[N, KM],\n"
+                f"    ScaleW: f32[N], out_scale: f32\n"
+                f") -> (C: bf16[M, N]) {{\n"
+                f"  par n in 0..N {{\n"
+                f"    par m in 0..M {{\n"
+                f"      let acc = contract_sp24(W_nz[n, :], W_meta[n, :], A[m, :]^T)\n"
+                f"      C[m, n] := bf16({acc_expr} * ScaleW[n] * out_scale)\n"
+                f"    }}\n"
+                f"  }}\n"
+                f"}}\n"
+            )
+        return (
+            f"bean {op_name}(\n"
+            f"    A: {adt}[M, K], W_nz: {dtype}[N, KH], W_meta: u32[N, KM],\n"
+            f"    ScaleA: f32[M], ScaleW: f32[N], out_scale: f32\n"
+            f") -> (C: bf16[M, N]) {{\n"
+            f"  par n in 0..N {{\n"
+            f"    par m in 0..M {{\n"
+            f"      let acc = contract_sp24(W_nz[n, :], W_meta[n, :], A[m, :]^T)\n"
+            f"      C[m, n] := bf16({acc_expr} * ScaleA[m] * ScaleW[n] * out_scale)\n"
+            f"    }}\n"
+            f"  }}\n"
+            f"}}\n"
+        )
+    return (
+        f"bean {op_name}(\n"
+        f"    A: {adt}[M, K], W_nz: {dtype}[N, KH], W_meta: u32[N, KM], out_scale: f32\n"
+        f") -> (C: bf16[M, N]) {{\n"
+        f"  par n in 0..N {{\n"
+        f"    par m in 0..M {{\n"
+        f"      let acc = contract_sp24(W_nz[n, :], W_meta[n, :], A[m, :]^T)\n"
+        f"      C[m, n] := bf16({acc_expr} * out_scale)\n"
+        f"    }}\n"
+        f"  }}\n"
+        f"}}\n"
+    )
+
+
+def get_bean_sp24_kernel(
+    dtype: str,
+    *,
+    a_dtype: Optional[str] = None,
+    with_scale: bool = True,
+    static_a_scale: bool = True,
+    tile_m: int = 64,
+    tile_n: int = 64,
+    tile_k: Optional[int] = None,
+    pipe_stages: int = 2,
+    split_k: int = 1,
+    split_k_mode: str = "workspace",
+) -> Any:
+    """Compile and cache a pure-Bean v0.5.2 `contract_sp24` CUDA kernel."""
+    import tempfile
+    from pathlib import Path
+    from cubeans.runtime.jit import compile_kernel
+
+    adt = a_dtype if a_dtype is not None else dtype
+    tk = int(tile_k) if tile_k is not None else (64 if dtype in ("i8", "f8e4m3", "f8e5m2") else 32)
+    key = (dtype, adt, bool(with_scale), bool(static_a_scale), tile_m, tile_n, tk, int(pipe_stages), int(split_k), str(split_k_mode))
+    cached = _BEAN_SP24_KERNEL_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    tag = f"{dtype}_{adt}_{'sc' if with_scale else 'ns'}_{'st' if static_a_scale else 'dy'}_k{tk}_p{pipe_stages}_sk{split_k}_{split_k_mode[:2]}"
+    op_name = f"bean_sp24_{tag}"
+    src = build_bean_sp24_source(op_name, dtype, a_dtype=adt, with_scale=with_scale, static_a_scale=static_a_scale)
+    td = Path(tempfile.gettempdir()) / "cubeans_bean_sp24_specs"
+    td.mkdir(parents=True, exist_ok=True)
+    sp = td / f"{op_name}.bean"
+    sp.write_text(src, encoding="utf-8")
+
+    ov: Dict[str, Any] = {
+        "c0.mma_mode": "tc_mma",
+        "p0.tile_m": int(tile_m),
+        "p1.tile_n": int(tile_n),
+        "c0.tile_k": int(tk),
+        "c0.pipe_stages": int(pipe_stages),
+        "c0.split_k": int(split_k),
+        "c0.skinny_gemv": 0,
+    }
+    if split_k > 1:
+        ov["c0.split_k_mode"] = str(split_k_mode)
+    try:
+        kern = compile_kernel(sp, dtype="native", schedule_overrides=ov, fp_contract="fast_math", require_zero_spill=False)
+    except Exception:
+        kern = compile_kernel(sp, dtype="native", schedule_overrides=None, fp_contract="fast_math", require_zero_spill=False)
+    _BEAN_SP24_KERNEL_CACHE[key] = kern
+    return kern
+
+
+def run_bean_sp24_linear(
+    x: torch.Tensor,
+    w_nz: torch.Tensor,
+    w_meta_u32: torch.Tensor,
+    scale_w: Optional[torch.Tensor] = None,
+    *,
+    dtype: str = "bf16",
+    a_dtype: Optional[str] = None,
+    scale_a: Optional[torch.Tensor] = None,
+    out_scale: float = 1.0,
+    bias: Optional[torch.Tensor] = None,
+    tile_k: Optional[int] = None,
+    pipe_stages: int = 2,
+    split_k: int = 1,
+    split_k_mode: str = "workspace",
+    out: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Execute a pure-Bean v0.5.2 `contract_sp24` linear layer directly on CUDA tensors."""
+    orig_shape = x.shape[:-1]
+    K = int(x.shape[-1])
+    x2 = x.contiguous().reshape(-1, K)
+    M = int(x2.shape[0])
+    N = int(w_nz.shape[0])
+    KH = int(w_nz.shape[1])
+    KM = int(w_meta_u32.shape[1])
+    adt = a_dtype if a_dtype is not None else dtype
+
+    # Quantize / cast activation if raw BF16/FP32 is passed to a low-precision sp24 kernel
+    qmax_a, tdt_a = _sp24_qmax_and_torch_dtype(adt)
+    eff_scale_a = scale_a
+    if x2.dtype != tdt_a:
+        if qmax_a is not None:
+            eff_scale_a = x2.float().abs().amax(dim=-1).clamp_min(1e-6) / float(qmax_a)
+            scaled = x2.float() / eff_scale_a.unsqueeze(-1)
+            x2 = (scaled.round().clamp(-127.0, 127.0) if adt == "i8" else scaled.clamp(-qmax_a, qmax_a)).to(tdt_a).contiguous()
+        else:
+            x2 = x2.to(tdt_a).contiguous()
+
+    uses_quant_scale = dtype in ("i8", "f8e4m3", "f8e5m2")
+    static_a = eff_scale_a is None
+    kern = get_bean_sp24_kernel(
+        dtype,
+        a_dtype=adt,
+        with_scale=uses_quant_scale,
+        static_a_scale=static_a,
+        tile_k=tile_k,
+        pipe_stages=pipe_stages,
+        split_k=split_k,
+        split_k_mode=split_k_mode,
+    )
+    C2 = out.reshape(M, N) if out is not None else torch.empty((M, N), device=x2.device, dtype=torch.bfloat16)
+    dims = {"M": M, "N": N, "K": K, "KH": KH, "KM": KM}
+    args: Dict[str, Any] = {"A": x2, "W_nz": w_nz, "W_meta": w_meta_u32, "out_scale": float(out_scale), "C": C2}
+    if uses_quant_scale:
+        args["ScaleW"] = scale_w if scale_w is not None else torch.ones((N,), device=x2.device, dtype=torch.float32)
+        if not static_a:
+            args["ScaleA"] = eff_scale_a
+    kern.launch(args, dims)
+    if bias is not None:
+        C2 = C2 + bias.to(C2.dtype)
+    return C2.view(*orig_shape, N)
+
+
 def _to_sparse_24_cutlass(weight: torch.Tensor, col_rms: Optional[torch.Tensor] = None) -> Optional[torch.Tensor]:
     """Pack a BF16/FP16 `[N, K]` weight into a CUTLASS 2:4 `SparseSemiStructuredTensor` (CUDA-Graph safe)."""
     N, K = int(weight.shape[0]), int(weight.shape[1])
@@ -247,6 +524,7 @@ class AdaptiveLinear(nn.Module):
         self._mode: str = "bf16"
         self._fp8_cache: Optional[Tuple[int, torch.Tensor, torch.Tensor]] = None
         self._sp24_cache: Optional[Tuple[int, int, torch.Tensor]] = None
+        self._bean_sp24_cache: Optional[Tuple[int, int, str, torch.Tensor, torch.Tensor, torch.Tensor]] = None
         self._mxfp4_cache: Optional[Tuple[int, torch.Tensor, torch.Tensor]] = None
         self._lowrank_cache: Dict[Tuple[int, float, bool, int], Tuple[Any, ...]] = {}
         self._input_rms: Optional[torch.Tensor] = None
@@ -265,6 +543,7 @@ class AdaptiveLinear(nn.Module):
         obj._mode = "bf16"
         obj._fp8_cache = None
         obj._sp24_cache = None
+        obj._bean_sp24_cache = None
         obj._mxfp4_cache = None
         obj._lowrank_cache = {}
         obj._input_rms = None
@@ -277,6 +556,7 @@ class AdaptiveLinear(nn.Module):
         self._input_rms = rms.detach().float().contiguous()
         self._calib_ver += 1
         self._sp24_cache = None
+        self._bean_sp24_cache = None
         self._lowrank_cache.clear()
 
     @property
@@ -291,6 +571,8 @@ class AdaptiveLinear(nn.Module):
                 self._fp8_cache = None
             if mode != "sparse_24":
                 self._sp24_cache = None
+            if not mode.startswith("bean_sp24_"):
+                self._bean_sp24_cache = None
             if mode != "mxfp4":
                 self._mxfp4_cache = None
             if not mode.startswith("lowrank"):
@@ -300,6 +582,7 @@ class AdaptiveLinear(nn.Module):
     def invalidate_cache(self) -> None:
         self._fp8_cache = None
         self._sp24_cache = None
+        self._bean_sp24_cache = None
         self._mxfp4_cache = None
         self._lowrank_cache.clear()
 
@@ -375,6 +658,22 @@ class AdaptiveLinear(nn.Module):
         self._sp24_cache = (ver, self._calib_ver, w_sp)
         return w_sp
 
+    @torch.compiler.disable
+    def _get_bean_sp24_weight(self, sp_dtype: str) -> Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        if not self.weight.is_cuda or self.in_features < 32 or self.in_features % 4 != 0:
+            return None
+        ver = int(self.weight._version)
+        if (
+            self._bean_sp24_cache is not None
+            and self._bean_sp24_cache[0] == ver
+            and self._bean_sp24_cache[1] == self._calib_ver
+            and self._bean_sp24_cache[2] == sp_dtype
+        ):
+            return self._bean_sp24_cache[3], self._bean_sp24_cache[4], self._bean_sp24_cache[5]
+        w_nz, w_meta, w_sc = pack_sp24_weight(self.weight, self._input_rms, dtype=sp_dtype)
+        self._bean_sp24_cache = (ver, self._calib_ver, sp_dtype, w_nz, w_meta, w_sc)
+        return w_nz, w_meta, w_sc
+
     def forward_prequant(self, xq: torch.Tensor, sx: torch.Tensor, out_shape_prefix: Optional[Tuple[int, ...]] = None) -> torch.Tensor:
         """Fast path consuming already-quantized FP8 activations `(xq: [M, K], sx: [M, 1])` — zero activation quant!"""
         wq, sw = self._get_fp8_weight()
@@ -426,6 +725,15 @@ class AdaptiveLinear(nn.Module):
                 h = F.linear(x, v_f)
                 return F.linear(h, u_f, self.bias)
             return F.linear(x, self.weight, self.bias)
+        if m.startswith("bean_sp24_") and not torch.is_grad_enabled():
+            sp_dt = m[len("bean_sp24_"):]
+            packed = self._get_bean_sp24_weight(sp_dt)
+            if packed is not None and x.is_cuda and x.dim() >= 2:
+                w_nz, w_meta, w_sc = packed
+                out = run_bean_sp24_linear(x, w_nz, w_meta, w_sc, dtype=sp_dt, bias=self.bias)
+                return out.to(x.dtype) if out.dtype != x.dtype else out
+            w_pruned = prune_24_wanda(self.weight, self._input_rms) if self.in_features % 4 == 0 else self.weight
+            return F.linear(x, w_pruned, self.bias)
         if m == "sparse_24":
             w_sp = self._get_sparse24_weight()
             if w_sp is not None and x.dim() >= 2:

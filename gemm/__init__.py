@@ -1,12 +1,14 @@
 """CuBeans Generalized Multi-Regime Evolved GEMM (`gemm/`).
 
-A shape-polymorphic, zero-handwritten-CUDA GEMM portfolio that works at **any and all**
-`(M, N, K)` shapes by pairing:
-1. Pure-Bean Tensor-Core & GEMV schedule evolution across canonical shape regimes
-   (decode, small-batch, small-GEMM, wide-projection, deep-K, large-square, irregular),
-2. Global warm-start + Parallel-Tempering Evolutionary Monte Carlo (`PT_EMC`), and
-3. An O(1) runtime shape router (`GeneralizedGEMM`) that dispatches any `(M, N, K)`
-   to the matching evolved champion kernel.
+A shape-polymorphic, zero-handwritten-CUDA GEMM portfolio powered by Bean v0.5.2 that works at
+**any and all** `(M, N, K)` shapes by pairing:
+1. Pure-Bean Tensor-Core, fused Global->SMEM operand views (`f8e4m3`/`f8e5m2`/`i8`, `clamp`,
+   linear K-folds, `1xBK` `block_scale`, `k_gather`), native 2:4 sparse MMA (`contract_sp24`),
+   single-CTA fused multi-branch bulk+outlier kernels, and hoisted tile/sub-K skipping,
+2. Native `.gbean v2` constant-pool & ISA evolution (`mutate_v2_genome_full`) + `.cbean`
+   Lean 4 verified Operator Capsules with CuBeans host `prepare_hook`, and
+3. An O(1) runtime shape router (`GeneralizedGEMM`), CUDA-Graph Pareto evaluation, and
+   universal drop-in `CuBeansLinear`.
 """
 
 from gemm.regimes import (
@@ -19,6 +21,7 @@ from gemm.regimes import (
 )
 from gemm.evolver import (
     evolve_gemm_portfolio,
+    evolve_sparse_gbean_v2,
     fit_gemm_router,
     load_portfolio,
     save_portfolio,
@@ -37,9 +40,12 @@ from gemm.gp_bean import (
     BeanStageGene,
     GPBeanIndividual,
     GPBeanResult,
+    bench_cuda_graph_us,
     evolve_bean_gp_gemm,
     materialize_genome_runner,
     synthesize_bean_stage_source,
+    synthesize_fused_multibranch_source,
+    synthesize_fused_view_stage_source,
 )
 from gemm.linear import (
     CuBeansLinear,
@@ -47,11 +53,34 @@ from gemm.linear import (
     replace_all_linears,
 )
 from gemm.capsule_v3 import (
+    CBeanExportSummary,
     V3CapsuleExportSummary,
     W4_LUT_BEAN_SOURCES,
     build_gemm_capsule_v3,
+    build_gemm_cbean,
     export_and_verify_capsule_v3,
+    export_and_verify_cbean,
+    make_cubeans_prepare_hook,
     pack_w4_lut_u32,
+    prepare_gemm_capsule_state,
+)
+from gemm.bench import (
+    CudaGraphParetoEntry,
+    evaluate_pareto_cuda_graph,
+)
+from gemm.sparse_evo import (
+    GBeanV2Candidate,
+    GBeanV2EvoResult,
+    V052_EXPAND_OPS,
+    evolve_gbean_v2_sparse_gemm,
+    make_hoisted_affine_band_gemm,
+    make_hoisted_block_mask_gemm,
+    make_hoisted_row_energy_ballot_gemm,
+    make_kmask_skip_gemm,
+    make_subk_slice_gemm,
+    make_v052_mutation_config,
+    mutate_v052_gbean_genome,
+    seed_gbean_v2_from_source,
 )
 from gemm.accelerate_v3 import (
     V3AccelerateReport,
@@ -86,6 +115,7 @@ __all__ = [
     "eval_router_tree",
     "fit_router_tree",
     "evolve_gemm_portfolio",
+    "evolve_sparse_gbean_v2",
     "fit_gemm_router",
     "load_portfolio",
     "save_portfolio",
@@ -100,17 +130,39 @@ __all__ = [
     "BeanStageGene",
     "GPBeanIndividual",
     "GPBeanResult",
+    "bench_cuda_graph_us",
     "evolve_bean_gp_gemm",
     "materialize_genome_runner",
     "synthesize_bean_stage_source",
+    "synthesize_fused_multibranch_source",
+    "synthesize_fused_view_stage_source",
     "CuBeansLinear",
     "ReplaceLinearsReport",
     "replace_all_linears",
+    "CBeanExportSummary",
     "V3CapsuleExportSummary",
     "W4_LUT_BEAN_SOURCES",
     "build_gemm_capsule_v3",
+    "build_gemm_cbean",
     "export_and_verify_capsule_v3",
+    "export_and_verify_cbean",
+    "make_cubeans_prepare_hook",
     "pack_w4_lut_u32",
+    "prepare_gemm_capsule_state",
+    "CudaGraphParetoEntry",
+    "evaluate_pareto_cuda_graph",
+    "GBeanV2Candidate",
+    "GBeanV2EvoResult",
+    "V052_EXPAND_OPS",
+    "evolve_gbean_v2_sparse_gemm",
+    "make_hoisted_affine_band_gemm",
+    "make_hoisted_block_mask_gemm",
+    "make_hoisted_row_energy_ballot_gemm",
+    "make_kmask_skip_gemm",
+    "make_subk_slice_gemm",
+    "make_v052_mutation_config",
+    "mutate_v052_gbean_genome",
+    "seed_gbean_v2_from_source",
     "V3AccelerateReport",
     "accelerate_decoder_model_v3",
     "BitterModelEvolutionResult",
