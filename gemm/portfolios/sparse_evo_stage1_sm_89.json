@@ -1,0 +1,3797 @@
+{
+  "arch": "sm_89",
+  "gpu_name": "NVIDIA GeForce RTX 4080 SUPER",
+  "shapes": [
+    [
+      "fwd_mlp_up",
+      2048,
+      4096,
+      1536
+    ],
+    [
+      "fwd_sq",
+      2048,
+      2048,
+      2048
+    ],
+    [
+      "bwd_dw",
+      1536,
+      4096,
+      2048
+    ]
+  ],
+  "n_evaluated": 28,
+  "n_failed": 0,
+  "elapsed_s": 7.81,
+  "pareto_front": [
+    {
+      "fingerprint": "88f2ef75cf39e231",
+      "desc": "dense[bf16](t128x128x32)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "dense_pack",
+            "compute_dtype": "bf16",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 32,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.763,
+      "mean_rel_rmse": 0.00166,
+      "mean_cosine_sim": 1.0,
+      "mean_bean_ms": 0.3426,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 1.0,
+      "effective_tflops": 66.83,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.3886,
+          "speedup": 0.743,
+          "rel_rmse": 0.00166,
+          "cosine_sim": 1.0,
+          "effective_tflops": 66.31
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2584,
+          "speedup": 0.844,
+          "rel_rmse": 0.00166,
+          "cosine_sim": 1.0,
+          "effective_tflops": 66.48
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.3807,
+          "speedup": 0.709,
+          "rel_rmse": 0.00166,
+          "cosine_sim": 1.0,
+          "effective_tflops": 67.7
+        }
+      ],
+      "compile_s": 0.032,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "b7e1ae09eb2430d8",
+      "desc": "dense[i8](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "dense_pack",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.251,
+      "mean_rel_rmse": 0.01633,
+      "mean_cosine_sim": 0.99987,
+      "mean_bean_ms": 0.2074,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 4.0,
+      "effective_tflops": 109.71,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.2211,
+          "speedup": 1.306,
+          "rel_rmse": 0.01578,
+          "cosine_sim": 0.99988,
+          "effective_tflops": 116.56
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1705,
+          "speedup": 1.28,
+          "rel_rmse": 0.01663,
+          "cosine_sim": 0.99986,
+          "effective_tflops": 100.76
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.2305,
+          "speedup": 1.171,
+          "rel_rmse": 0.01657,
+          "cosine_sim": 0.99986,
+          "effective_tflops": 111.8
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "1a285be13b1ee56a",
+      "desc": "kTopE[i8](k=50%,b=16,s=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.432,
+      "mean_rel_rmse": 0.22435,
+      "mean_cosine_sim": 0.9745,
+      "mean_bean_ms": 0.1806,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 125.75,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1955,
+          "speedup": 1.477,
+          "rel_rmse": 0.22996,
+          "cosine_sim": 0.9732,
+          "effective_tflops": 131.83
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1543,
+          "speedup": 1.414,
+          "rel_rmse": 0.21787,
+          "cosine_sim": 0.97598,
+          "effective_tflops": 111.31
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1921,
+          "speedup": 1.405,
+          "rel_rmse": 0.22521,
+          "cosine_sim": 0.97431,
+          "effective_tflops": 134.12
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "b7eb4c124a16f63f",
+      "desc": "kTopE[i8](k=25%,b=16,s=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.25,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.782,
+      "mean_rel_rmse": 0.32957,
+      "mean_cosine_sim": 0.94412,
+      "mean_bean_ms": 0.1451,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 16.0,
+      "effective_tflops": 156.65,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1601,
+          "speedup": 1.803,
+          "rel_rmse": 0.33404,
+          "cosine_sim": 0.94256,
+          "effective_tflops": 160.91
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1245,
+          "speedup": 1.752,
+          "rel_rmse": 0.3248,
+          "cosine_sim": 0.94578,
+          "effective_tflops": 137.98
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1507,
+          "speedup": 1.792,
+          "rel_rmse": 0.32986,
+          "cosine_sim": 0.94403,
+          "effective_tflops": 171.06
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "0188db65bb5dbd53",
+      "desc": "kFold2x[i8](t128x64x32,clip=0.75)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.375,
+            "k_block": 1,
+            "groups": 8,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 16,
+            "quant_clip": 0.75,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 8365,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 64,
+              "tile_k": 32,
+              "warps_m": 1,
+              "warps_n": 4,
+              "pipe_stages": 1,
+              "swz_B": 0,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "smem_vec",
+              "split_k": 2,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.786,
+      "mean_rel_rmse": 0.51386,
+      "mean_cosine_sim": 0.85798,
+      "mean_bean_ms": 0.1443,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 157.46,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1509,
+          "speedup": 1.913,
+          "rel_rmse": 0.57881,
+          "cosine_sim": 0.82089,
+          "effective_tflops": 170.76
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1297,
+          "speedup": 1.682,
+          "rel_rmse": 0.48041,
+          "cosine_sim": 0.87707,
+          "effective_tflops": 132.44
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1523,
+          "speedup": 1.772,
+          "rel_rmse": 0.48236,
+          "cosine_sim": 0.87598,
+          "effective_tflops": 169.18
+        }
+      ],
+      "compile_s": 0.987,
+      "tag": "RAND"
+    },
+    {
+      "fingerprint": "f1d92c26fcda8aba",
+      "desc": "kFold4x[f8e4m3](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 4,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.895,
+      "mean_rel_rmse": 0.78148,
+      "mean_cosine_sim": 0.78761,
+      "mean_bean_ms": 0.1365,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 166.42,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1452,
+          "speedup": 1.989,
+          "rel_rmse": 0.9136,
+          "cosine_sim": 0.73553,
+          "effective_tflops": 177.54
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1157,
+          "speedup": 1.885,
+          "rel_rmse": 0.71137,
+          "cosine_sim": 0.81542,
+          "effective_tflops": 148.45
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1487,
+          "speedup": 1.815,
+          "rel_rmse": 0.71946,
+          "cosine_sim": 0.81187,
+          "effective_tflops": 173.27
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "4023ee78734ecd4e",
+      "desc": "kFold4x[i8](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 4,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 2.002,
+      "mean_rel_rmse": 0.78158,
+      "mean_cosine_sim": 0.78779,
+      "mean_bean_ms": 0.1293,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 16.0,
+      "effective_tflops": 175.74,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1412,
+          "speedup": 2.045,
+          "rel_rmse": 0.91382,
+          "cosine_sim": 0.73576,
+          "effective_tflops": 182.53
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1084,
+          "speedup": 2.012,
+          "rel_rmse": 0.71132,
+          "cosine_sim": 0.81561,
+          "effective_tflops": 158.44
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1384,
+          "speedup": 1.951,
+          "rel_rmse": 0.71961,
+          "cosine_sim": 0.812,
+          "effective_tflops": 186.24
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "3bd6eb9e03203946",
+      "desc": "kStrd[i8](k=25%,b=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_stride",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.25,
+            "k_block": 32,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 2.653,
+      "mean_rel_rmse": 1.34435,
+      "mean_cosine_sim": 0.31209,
+      "mean_bean_ms": 0.0978,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 16.0,
+      "effective_tflops": 232.91,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1123,
+          "speedup": 2.571,
+          "rel_rmse": 1.54664,
+          "cosine_sim": 0.41691,
+          "effective_tflops": 229.46
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.0806,
+          "speedup": 2.708,
+          "rel_rmse": 1.29865,
+          "cosine_sim": 0.29243,
+          "effective_tflops": 213.2
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1006,
+          "speedup": 2.683,
+          "rel_rmse": 1.18775,
+          "cosine_sim": 0.22692,
+          "effective_tflops": 256.07
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    }
+  ],
+  "all_records": [
+    {
+      "fingerprint": "88f2ef75cf39e231",
+      "desc": "dense[bf16](t128x128x32)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "dense_pack",
+            "compute_dtype": "bf16",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 32,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.763,
+      "mean_rel_rmse": 0.00166,
+      "mean_cosine_sim": 1.0,
+      "mean_bean_ms": 0.3426,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 1.0,
+      "effective_tflops": 66.83,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.3886,
+          "speedup": 0.743,
+          "rel_rmse": 0.00166,
+          "cosine_sim": 1.0,
+          "effective_tflops": 66.31
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2584,
+          "speedup": 0.844,
+          "rel_rmse": 0.00166,
+          "cosine_sim": 1.0,
+          "effective_tflops": 66.48
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.3807,
+          "speedup": 0.709,
+          "rel_rmse": 0.00166,
+          "cosine_sim": 1.0,
+          "effective_tflops": 67.7
+        }
+      ],
+      "compile_s": 0.032,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "21e96841e11ad063",
+      "desc": "dense[f8e4m3](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "dense_pack",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.1,
+      "mean_rel_rmse": 0.02754,
+      "mean_cosine_sim": 0.99962,
+      "mean_bean_ms": 0.2353,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 2.0,
+      "effective_tflops": 96.54,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.254,
+          "speedup": 1.137,
+          "rel_rmse": 0.02742,
+          "cosine_sim": 0.99962,
+          "effective_tflops": 101.47
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1992,
+          "speedup": 1.095,
+          "rel_rmse": 0.02752,
+          "cosine_sim": 0.99962,
+          "effective_tflops": 86.23
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.2528,
+          "speedup": 1.068,
+          "rel_rmse": 0.02769,
+          "cosine_sim": 0.99962,
+          "effective_tflops": 101.92
+        }
+      ],
+      "compile_s": 0.002,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "b7e1ae09eb2430d8",
+      "desc": "dense[i8](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "dense_pack",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.251,
+      "mean_rel_rmse": 0.01633,
+      "mean_cosine_sim": 0.99987,
+      "mean_bean_ms": 0.2074,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 4.0,
+      "effective_tflops": 109.71,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.2211,
+          "speedup": 1.306,
+          "rel_rmse": 0.01578,
+          "cosine_sim": 0.99988,
+          "effective_tflops": 116.56
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1705,
+          "speedup": 1.28,
+          "rel_rmse": 0.01663,
+          "cosine_sim": 0.99986,
+          "effective_tflops": 100.76
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.2305,
+          "speedup": 1.171,
+          "rel_rmse": 0.01657,
+          "cosine_sim": 0.99986,
+          "effective_tflops": 111.8
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "9528c32398c48f47",
+      "desc": "kFold2x[bf16](t128x128x32)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "bf16",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 32,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.963,
+      "mean_rel_rmse": 0.48704,
+      "mean_cosine_sim": 0.89734,
+      "mean_bean_ms": 0.2701,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 2.0,
+      "effective_tflops": 84.36,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.2921,
+          "speedup": 0.988,
+          "rel_rmse": 0.63321,
+          "cosine_sim": 0.84419,
+          "effective_tflops": 88.22
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2156,
+          "speedup": 1.012,
+          "rel_rmse": 0.41368,
+          "cosine_sim": 0.92397,
+          "effective_tflops": 79.7
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.3026,
+          "speedup": 0.892,
+          "rel_rmse": 0.41424,
+          "cosine_sim": 0.92387,
+          "effective_tflops": 85.16
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "9a91c01629d89043",
+      "desc": "kFold2x[f8e4m3](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.483,
+      "mean_rel_rmse": 0.48748,
+      "mean_cosine_sim": 0.89711,
+      "mean_bean_ms": 0.1741,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 4.0,
+      "effective_tflops": 130.45,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1866,
+          "speedup": 1.547,
+          "rel_rmse": 0.63327,
+          "cosine_sim": 0.84403,
+          "effective_tflops": 138.1
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1516,
+          "speedup": 1.44,
+          "rel_rmse": 0.41428,
+          "cosine_sim": 0.92374,
+          "effective_tflops": 113.36
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1842,
+          "speedup": 1.465,
+          "rel_rmse": 0.41489,
+          "cosine_sim": 0.92356,
+          "effective_tflops": 139.89
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "ff76108ec18110bd",
+      "desc": "kFold2x[i8](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.624,
+      "mean_rel_rmse": 0.48733,
+      "mean_cosine_sim": 0.89724,
+      "mean_bean_ms": 0.1593,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 142.58,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1719,
+          "speedup": 1.679,
+          "rel_rmse": 0.63339,
+          "cosine_sim": 0.84411,
+          "effective_tflops": 149.91
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1347,
+          "speedup": 1.619,
+          "rel_rmse": 0.414,
+          "cosine_sim": 0.92386,
+          "effective_tflops": 127.51
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1714,
+          "speedup": 1.575,
+          "rel_rmse": 0.4146,
+          "cosine_sim": 0.92376,
+          "effective_tflops": 150.33
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "f1d92c26fcda8aba",
+      "desc": "kFold4x[f8e4m3](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 4,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.895,
+      "mean_rel_rmse": 0.78148,
+      "mean_cosine_sim": 0.78761,
+      "mean_bean_ms": 0.1365,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 166.42,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1452,
+          "speedup": 1.989,
+          "rel_rmse": 0.9136,
+          "cosine_sim": 0.73553,
+          "effective_tflops": 177.54
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1157,
+          "speedup": 1.885,
+          "rel_rmse": 0.71137,
+          "cosine_sim": 0.81542,
+          "effective_tflops": 148.45
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1487,
+          "speedup": 1.815,
+          "rel_rmse": 0.71946,
+          "cosine_sim": 0.81187,
+          "effective_tflops": 173.27
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "4023ee78734ecd4e",
+      "desc": "kFold4x[i8](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 4,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 2.002,
+      "mean_rel_rmse": 0.78158,
+      "mean_cosine_sim": 0.78779,
+      "mean_bean_ms": 0.1293,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 16.0,
+      "effective_tflops": 175.74,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1412,
+          "speedup": 2.045,
+          "rel_rmse": 0.91382,
+          "cosine_sim": 0.73576,
+          "effective_tflops": 182.53
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1084,
+          "speedup": 2.012,
+          "rel_rmse": 0.71132,
+          "cosine_sim": 0.81561,
+          "effective_tflops": 158.44
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1384,
+          "speedup": 1.951,
+          "rel_rmse": 0.71961,
+          "cosine_sim": 0.812,
+          "effective_tflops": 186.24
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "2f979e75ccd82a51",
+      "desc": "kTopE[bf16](k=50%,b=16,s=32,t128x128x32)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "bf16",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 32,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.899,
+      "mean_rel_rmse": 0.224,
+      "mean_cosine_sim": 0.97457,
+      "mean_bean_ms": 0.2888,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 2.0,
+      "effective_tflops": 78.82,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.3161,
+          "speedup": 0.913,
+          "rel_rmse": 0.22965,
+          "cosine_sim": 0.97327,
+          "effective_tflops": 81.51
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2332,
+          "speedup": 0.936,
+          "rel_rmse": 0.2175,
+          "cosine_sim": 0.97606,
+          "effective_tflops": 73.66
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.317,
+          "speedup": 0.851,
+          "rel_rmse": 0.22486,
+          "cosine_sim": 0.97439,
+          "effective_tflops": 81.28
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "5cb030013be3a764",
+      "desc": "kTopE[f8e4m3](k=50%,b=16,s=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.356,
+      "mean_rel_rmse": 0.22553,
+      "mean_cosine_sim": 0.97422,
+      "mean_bean_ms": 0.1903,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 4.0,
+      "effective_tflops": 119.37,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.2063,
+          "speedup": 1.399,
+          "rel_rmse": 0.23111,
+          "cosine_sim": 0.97293,
+          "effective_tflops": 124.9
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1674,
+          "speedup": 1.303,
+          "rel_rmse": 0.21908,
+          "cosine_sim": 0.97571,
+          "effective_tflops": 102.63
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1973,
+          "speedup": 1.368,
+          "rel_rmse": 0.22641,
+          "cosine_sim": 0.97403,
+          "effective_tflops": 130.59
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "1a285be13b1ee56a",
+      "desc": "kTopE[i8](k=50%,b=16,s=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.432,
+      "mean_rel_rmse": 0.22435,
+      "mean_cosine_sim": 0.9745,
+      "mean_bean_ms": 0.1806,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 125.75,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1955,
+          "speedup": 1.477,
+          "rel_rmse": 0.22996,
+          "cosine_sim": 0.9732,
+          "effective_tflops": 131.83
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1543,
+          "speedup": 1.414,
+          "rel_rmse": 0.21787,
+          "cosine_sim": 0.97598,
+          "effective_tflops": 111.31
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1921,
+          "speedup": 1.405,
+          "rel_rmse": 0.22521,
+          "cosine_sim": 0.97431,
+          "effective_tflops": 134.12
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "f87afed8f0e76a4d",
+      "desc": "kTopE[f8e4m3](k=25%,b=32,s=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 2,
+            "k_keep": 0.25,
+            "k_block": 32,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.739,
+      "mean_rel_rmse": 0.3938,
+      "mean_cosine_sim": 0.9191,
+      "mean_bean_ms": 0.1485,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 153.04,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1632,
+          "speedup": 1.769,
+          "rel_rmse": 0.41076,
+          "cosine_sim": 0.91174,
+          "effective_tflops": 157.89
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1296,
+          "speedup": 1.683,
+          "rel_rmse": 0.38651,
+          "cosine_sim": 0.92229,
+          "effective_tflops": 132.52
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1527,
+          "speedup": 1.767,
+          "rel_rmse": 0.38414,
+          "cosine_sim": 0.92327,
+          "effective_tflops": 168.71
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "b7eb4c124a16f63f",
+      "desc": "kTopE[i8](k=25%,b=16,s=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.25,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.782,
+      "mean_rel_rmse": 0.32957,
+      "mean_cosine_sim": 0.94412,
+      "mean_bean_ms": 0.1451,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 16.0,
+      "effective_tflops": 156.65,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1601,
+          "speedup": 1.803,
+          "rel_rmse": 0.33404,
+          "cosine_sim": 0.94256,
+          "effective_tflops": 160.91
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1245,
+          "speedup": 1.752,
+          "rel_rmse": 0.3248,
+          "cosine_sim": 0.94578,
+          "effective_tflops": 137.98
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1507,
+          "speedup": 1.792,
+          "rel_rmse": 0.32986,
+          "cosine_sim": 0.94403,
+          "effective_tflops": 171.06
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "cf84ff3e1801dfeb",
+      "desc": "kStrd[f8e4m3](k=50%,b=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_stride",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 32,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.77,
+      "mean_rel_rmse": 1.00043,
+      "mean_cosine_sim": 0.62081,
+      "mean_bean_ms": 0.1461,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 4.0,
+      "effective_tflops": 155.5,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1596,
+          "speedup": 1.809,
+          "rel_rmse": 1.0007,
+          "cosine_sim": 0.62659,
+          "effective_tflops": 161.45
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1245,
+          "speedup": 1.752,
+          "rel_rmse": 0.99982,
+          "cosine_sim": 0.42435,
+          "effective_tflops": 137.97
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1542,
+          "speedup": 1.75,
+          "rel_rmse": 1.00078,
+          "cosine_sim": 0.8115,
+          "effective_tflops": 167.08
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "3bd6eb9e03203946",
+      "desc": "kStrd[i8](k=25%,b=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_stride",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.25,
+            "k_block": 32,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 2.653,
+      "mean_rel_rmse": 1.34435,
+      "mean_cosine_sim": 0.31209,
+      "mean_bean_ms": 0.0978,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 16.0,
+      "effective_tflops": 232.91,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1123,
+          "speedup": 2.571,
+          "rel_rmse": 1.54664,
+          "cosine_sim": 0.41691,
+          "effective_tflops": 229.46
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.0806,
+          "speedup": 2.708,
+          "rel_rmse": 1.29865,
+          "cosine_sim": 0.29243,
+          "effective_tflops": 213.2
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1006,
+          "speedup": 2.683,
+          "rel_rmse": 1.18775,
+          "cosine_sim": 0.22692,
+          "effective_tflops": 256.07
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "255e82ff442195a2",
+      "desc": "blkDiag[bf16](G=2,t128x128x32)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "block_diag",
+            "compute_dtype": "bf16",
+            "fold_factor": 1,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 2,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 32,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.05,
+      "mean_rel_rmse": 1.00022,
+      "mean_cosine_sim": 0.71323,
+      "mean_bean_ms": 0.2479,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 2.0,
+      "effective_tflops": 91.99,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.2742,
+          "speedup": 1.053,
+          "rel_rmse": 1.00005,
+          "cosine_sim": 0.71339,
+          "effective_tflops": 93.99
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1951,
+          "speedup": 1.118,
+          "rel_rmse": 0.99999,
+          "cosine_sim": 0.71653,
+          "effective_tflops": 88.05
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.2744,
+          "speedup": 0.984,
+          "rel_rmse": 1.00062,
+          "cosine_sim": 0.70977,
+          "effective_tflops": 93.92
+        }
+      ],
+      "compile_s": 1.063,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "34fe6c9363515afe",
+      "desc": "blkDiag[f8e4m3](G=4,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "block_diag",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 1,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.72,
+      "mean_rel_rmse": 1.75605,
+      "mean_cosine_sim": 0.50981,
+      "mean_bean_ms": 0.1503,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 151.41,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1682,
+          "speedup": 1.716,
+          "rel_rmse": 1.74101,
+          "cosine_sim": 0.50352,
+          "effective_tflops": 153.17
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1311,
+          "speedup": 1.664,
+          "rel_rmse": 1.77003,
+          "cosine_sim": 0.51579,
+          "effective_tflops": 131.04
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1516,
+          "speedup": 1.781,
+          "rel_rmse": 1.7571,
+          "cosine_sim": 0.51013,
+          "effective_tflops": 170.03
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "fe2d58a058cddc9d",
+      "desc": "blkDiag[i8](G=4,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "block_diag",
+            "compute_dtype": "i8",
+            "fold_factor": 1,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.782,
+      "mean_rel_rmse": 1.75613,
+      "mean_cosine_sim": 0.5099,
+      "mean_bean_ms": 0.1453,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 16.0,
+      "effective_tflops": 156.73,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1651,
+          "speedup": 1.748,
+          "rel_rmse": 1.74136,
+          "cosine_sim": 0.5036,
+          "effective_tflops": 156.05
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1239,
+          "speedup": 1.761,
+          "rel_rmse": 1.76989,
+          "cosine_sim": 0.51586,
+          "effective_tflops": 138.63
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1468,
+          "speedup": 1.839,
+          "rel_rmse": 1.75714,
+          "cosine_sim": 0.51025,
+          "effective_tflops": 175.52
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "9bead46f31856579",
+      "desc": "mGath[bf16](m=50%,energy_topk,t128x128x32)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "m_gather",
+            "compute_dtype": "bf16",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 32,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 2,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.103,
+      "mean_rel_rmse": 0.46998,
+      "mean_cosine_sim": 0.88073,
+      "mean_bean_ms": 0.2369,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 2.0,
+      "effective_tflops": 96.61,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.2622,
+          "speedup": 1.101,
+          "rel_rmse": 0.5043,
+          "cosine_sim": 0.86353,
+          "effective_tflops": 98.27
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1789,
+          "speedup": 1.219,
+          "rel_rmse": 0.50947,
+          "cosine_sim": 0.86049,
+          "effective_tflops": 96.01
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.2697,
+          "speedup": 1.001,
+          "rel_rmse": 0.39618,
+          "cosine_sim": 0.91817,
+          "effective_tflops": 95.54
+        }
+      ],
+      "compile_s": 0.001,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "7a7dbd5abef46533",
+      "desc": "0.50*kFold2x[f8e4m3](t128x128x64) + 0.50*kFold2x[i8](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 11,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          },
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 29,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          0.5,
+          0.5
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.802,
+      "mean_rel_rmse": 0.36942,
+      "mean_cosine_sim": 0.934,
+      "mean_bean_ms": 0.3233,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 2.67,
+      "effective_tflops": 70.35,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.36,
+          "speedup": 0.802,
+          "rel_rmse": 0.54963,
+          "cosine_sim": 0.87578,
+          "effective_tflops": 71.58
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2679,
+          "speedup": 0.814,
+          "rel_rmse": 0.27655,
+          "cosine_sim": 0.96379,
+          "effective_tflops": 64.13
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.342,
+          "speedup": 0.789,
+          "rel_rmse": 0.28209,
+          "cosine_sim": 0.96242,
+          "effective_tflops": 75.35
+        }
+      ],
+      "compile_s": 0.684,
+      "tag": "SEED"
+    },
+    {
+      "fingerprint": "b69f0c2138f51179",
+      "desc": "0.65*kFold4x[f8e4m3](t128x128x64) + 0.35*kStrd[i8](k=62%,b=64,t64x128x64,damped_07)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "f8e4m3",
+            "fold_factor": 4,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          },
+          {
+            "mechanism": "k_stride",
+            "compute_dtype": "i8",
+            "fold_factor": 1,
+            "k_keep": 0.625,
+            "k_block": 64,
+            "groups": 2,
+            "m_keep": 0.75,
+            "m_selector": "energy_topk",
+            "sample_rows": 64,
+            "quant_clip": 1.0,
+            "scale_mode": "damped_07",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 7778,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 64,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 1,
+              "warps_n": 4,
+              "pipe_stages": 1,
+              "swz_B": 4,
+              "cta_order": "swizzle2",
+              "epilogue_mode": "smem_vec",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "nm"
+            }
+          }
+        ],
+        "branch_weights": [
+          0.65,
+          0.35
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.004,
+      "mean_rel_rmse": 0.57371,
+      "mean_cosine_sim": 0.83089,
+      "mean_bean_ms": 0.2587,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 3.56,
+      "effective_tflops": 87.99,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.2885,
+          "speedup": 1.001,
+          "rel_rmse": 0.66363,
+          "cosine_sim": 0.77693,
+          "effective_tflops": 89.33
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2094,
+          "speedup": 1.042,
+          "rel_rmse": 0.50643,
+          "cosine_sim": 0.87728,
+          "effective_tflops": 82.05
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.2783,
+          "speedup": 0.97,
+          "rel_rmse": 0.55108,
+          "cosine_sim": 0.83846,
+          "effective_tflops": 92.6
+        }
+      ],
+      "compile_s": 0.984,
+      "tag": "XOVR"
+    },
+    {
+      "fingerprint": "ff73f36bdcb641ae",
+      "desc": "0.70*kTopE[i8](k=75%,b=64,s=16,t128x128x32,clip=0.85,boost_105) + 0.30*kStrd[bf16](k=12%,b=64,t64x64x16,damped_08)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "i8",
+            "fold_factor": 1,
+            "k_keep": 0.75,
+            "k_block": 64,
+            "groups": 2,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 16,
+            "quant_clip": 0.85,
+            "scale_mode": "boost_105",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 5346,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 32,
+              "warps_m": 1,
+              "warps_n": 4,
+              "pipe_stages": 3,
+              "swz_B": 5,
+              "cta_order": "swizzle2",
+              "epilogue_mode": "direct",
+              "split_k": 2,
+              "unroll": 1,
+              "frag_reuse": "nm"
+            }
+          },
+          {
+            "mechanism": "k_stride",
+            "compute_dtype": "bf16",
+            "fold_factor": 1,
+            "k_keep": 0.125,
+            "k_block": 64,
+            "groups": 8,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 64,
+            "quant_clip": 1.0,
+            "scale_mode": "damped_08",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 4970,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 64,
+              "tile_n": 64,
+              "tile_k": 16,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 1,
+              "swz_B": 3,
+              "cta_order": "row",
+              "epilogue_mode": "reg_pack",
+              "split_k": 1,
+              "unroll": 2,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          0.7,
+          0.3
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.798,
+      "mean_rel_rmse": 0.7519,
+      "mean_cosine_sim": 0.83684,
+      "mean_bean_ms": 0.3249,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 3.2,
+      "effective_tflops": 70.06,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.3664,
+          "speedup": 0.788,
+          "rel_rmse": 0.53747,
+          "cosine_sim": 0.84354,
+          "effective_tflops": 70.34
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2684,
+          "speedup": 0.813,
+          "rel_rmse": 1.10956,
+          "cosine_sim": 0.85734,
+          "effective_tflops": 64.01
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.3399,
+          "speedup": 0.794,
+          "rel_rmse": 0.60866,
+          "cosine_sim": 0.80964,
+          "effective_tflops": 75.82
+        }
+      ],
+      "compile_s": 2.164,
+      "tag": "RAND"
+    },
+    {
+      "fingerprint": "1e6eb0562d8b00cf",
+      "desc": "0.50*kTopE[i8](k=25%,b=16,s=32,t128x128x64) + 0.50*kFold4x[i8](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.25,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          },
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 4,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          0.5,
+          0.5
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.875,
+      "mean_rel_rmse": 0.42454,
+      "mean_cosine_sim": 0.91301,
+      "mean_bean_ms": 0.2973,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 76.64,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.3289,
+          "speedup": 0.878,
+          "rel_rmse": 0.4868,
+          "cosine_sim": 0.88953,
+          "effective_tflops": 78.35
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2365,
+          "speedup": 0.923,
+          "rel_rmse": 0.39115,
+          "cosine_sim": 0.92564,
+          "effective_tflops": 72.64
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.3264,
+          "speedup": 0.827,
+          "rel_rmse": 0.39568,
+          "cosine_sim": 0.92386,
+          "effective_tflops": 78.94
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "XOVR"
+    },
+    {
+      "fingerprint": "803a74ffc9905954",
+      "desc": "0.75*kFold4x[i8](t128x128x64) + 0.25*kFold2x[i8](t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 4,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          },
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          0.75,
+          0.25
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.869,
+      "mean_rel_rmse": 0.66928,
+      "mean_cosine_sim": 0.83054,
+      "mean_bean_ms": 0.2991,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 5.33,
+      "effective_tflops": 76.12,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.3361,
+          "speedup": 0.859,
+          "rel_rmse": 0.80326,
+          "cosine_sim": 0.77775,
+          "effective_tflops": 76.67
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2417,
+          "speedup": 0.903,
+          "rel_rmse": 0.59936,
+          "cosine_sim": 0.85815,
+          "effective_tflops": 71.07
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.3196,
+          "speedup": 0.845,
+          "rel_rmse": 0.60523,
+          "cosine_sim": 0.85571,
+          "effective_tflops": 80.63
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "XOVR"
+    },
+    {
+      "fingerprint": "18d2368cd2f629b9",
+      "desc": "0.50*dense[i8](t128x128x64) + 0.50*kTopE[i8](k=25%,b=1,s=32,t128x128x64)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "dense_pack",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          },
+          {
+            "mechanism": "k_energy",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.25,
+            "k_block": 1,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          0.5,
+          0.5
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.705,
+      "mean_rel_rmse": 0.09579,
+      "mean_cosine_sim": 0.99544,
+      "mean_bean_ms": 0.368,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 3.2,
+      "effective_tflops": 61.81,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.4007,
+          "speedup": 0.721,
+          "rel_rmse": 0.10007,
+          "cosine_sim": 0.99503,
+          "effective_tflops": 64.32
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.3005,
+          "speedup": 0.726,
+          "rel_rmse": 0.09249,
+          "cosine_sim": 0.99575,
+          "effective_tflops": 57.16
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.4029,
+          "speedup": 0.67,
+          "rel_rmse": 0.0948,
+          "cosine_sim": 0.99554,
+          "effective_tflops": 63.96
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "XOVR"
+    },
+    {
+      "fingerprint": "97654cdd5e20a04a",
+      "desc": "0.50*kFold2x[i8](t128x128x64) + 0.50*dense[bf16](t128x128x32)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.25,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 64,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          },
+          {
+            "mechanism": "dense_pack",
+            "compute_dtype": "bf16",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 128,
+              "tile_k": 32,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          0.5,
+          0.5
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.442,
+      "mean_rel_rmse": 0.24367,
+      "mean_cosine_sim": 0.97054,
+      "mean_bean_ms": 0.5895,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 0.89,
+      "effective_tflops": 38.7,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.6552,
+          "speedup": 0.441,
+          "rel_rmse": 0.3167,
+          "cosine_sim": 0.95321,
+          "effective_tflops": 39.33
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.4612,
+          "speedup": 0.473,
+          "rel_rmse": 0.20701,
+          "cosine_sim": 0.97922,
+          "effective_tflops": 37.25
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.6522,
+          "speedup": 0.414,
+          "rel_rmse": 0.20731,
+          "cosine_sim": 0.97918,
+          "effective_tflops": 39.51
+        }
+      ],
+      "compile_s": 0.0,
+      "tag": "XOVR"
+    },
+    {
+      "fingerprint": "c90bc135475c8d48",
+      "desc": "dense[bf16](t128x64x32)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "dense_pack",
+            "compute_dtype": "bf16",
+            "fold_factor": 2,
+            "k_keep": 0.5,
+            "k_block": 16,
+            "groups": 4,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 32,
+            "quant_clip": 1.0,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 17,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 64,
+              "tile_k": 32,
+              "warps_m": 2,
+              "warps_n": 2,
+              "pipe_stages": 3,
+              "swz_B": 3,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "direct",
+              "split_k": 1,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 0.726,
+      "mean_rel_rmse": 0.00166,
+      "mean_cosine_sim": 1.0,
+      "mean_bean_ms": 0.3582,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 1.0,
+      "effective_tflops": 63.61,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.3933,
+          "speedup": 0.734,
+          "rel_rmse": 0.00166,
+          "cosine_sim": 1.0,
+          "effective_tflops": 65.52
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.2851,
+          "speedup": 0.765,
+          "rel_rmse": 0.00166,
+          "cosine_sim": 1.0,
+          "effective_tflops": 60.26
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.3962,
+          "speedup": 0.681,
+          "rel_rmse": 0.00166,
+          "cosine_sim": 1.0,
+          "effective_tflops": 65.05
+        }
+      ],
+      "compile_s": 0.972,
+      "tag": "MUT"
+    },
+    {
+      "fingerprint": "0188db65bb5dbd53",
+      "desc": "kFold2x[i8](t128x64x32,clip=0.75)",
+      "genome": {
+        "branches": [
+          {
+            "mechanism": "k_fold",
+            "compute_dtype": "i8",
+            "fold_factor": 2,
+            "k_keep": 0.375,
+            "k_block": 1,
+            "groups": 8,
+            "m_keep": 0.5,
+            "m_selector": "energy_topk",
+            "sample_rows": 16,
+            "quant_clip": 0.75,
+            "scale_mode": "unbiased",
+            "epilogue_mode": "linear",
+            "shrink_thresh": 0.0,
+            "seed": 8365,
+            "schedule": {
+              "mma_mode": "tc_mma",
+              "mma_shape": "m16n8k16",
+              "smem_prec": "native",
+              "tile_m": 128,
+              "tile_n": 64,
+              "tile_k": 32,
+              "warps_m": 1,
+              "warps_n": 4,
+              "pipe_stages": 1,
+              "swz_B": 0,
+              "cta_order": "swizzle8",
+              "epilogue_mode": "smem_vec",
+              "split_k": 2,
+              "unroll": 1,
+              "frag_reuse": "mn"
+            }
+          }
+        ],
+        "branch_weights": [
+          1.0
+        ],
+        "post_shrink": 0.0
+      },
+      "geomean_speedup": 1.786,
+      "mean_rel_rmse": 0.51386,
+      "mean_cosine_sim": 0.85798,
+      "mean_bean_ms": 0.1443,
+      "mean_cublas_ms": 0.259,
+      "ops_per_bf16_flop": 8.0,
+      "effective_tflops": 157.46,
+      "per_shape": [
+        {
+          "role": "fwd_mlp_up",
+          "shape": [
+            2048,
+            4096,
+            1536
+          ],
+          "cublas_ms": 0.2887,
+          "bean_ms": 0.1509,
+          "speedup": 1.913,
+          "rel_rmse": 0.57881,
+          "cosine_sim": 0.82089,
+          "effective_tflops": 170.76
+        },
+        {
+          "role": "fwd_sq",
+          "shape": [
+            2048,
+            2048,
+            2048
+          ],
+          "cublas_ms": 0.2182,
+          "bean_ms": 0.1297,
+          "speedup": 1.682,
+          "rel_rmse": 0.48041,
+          "cosine_sim": 0.87707,
+          "effective_tflops": 132.44
+        },
+        {
+          "role": "bwd_dw",
+          "shape": [
+            1536,
+            4096,
+            2048
+          ],
+          "cublas_ms": 0.27,
+          "bean_ms": 0.1523,
+          "speedup": 1.772,
+          "rel_rmse": 0.48236,
+          "cosine_sim": 0.87598,
+          "effective_tflops": 169.18
+        }
+      ],
+      "compile_s": 0.987,
+      "tag": "RAND"
+    }
+  ]
+}

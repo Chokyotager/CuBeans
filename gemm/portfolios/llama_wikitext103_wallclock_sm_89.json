@@ -1,0 +1,91 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "n_params": 609251328,
+  "wall_budget_s": 29.18,
+  "results": [
+    {
+      "label": "PyTorch torch.compile(fullgraph) + FA2",
+      "steps_done": 100,
+      "train_wall_s": 29.18,
+      "ms_per_step": 291.75,
+      "tok_per_s": 14039.3,
+      "init_val": 6.5537,
+      "val_at_ref_step": 2.6098,
+      "val_at_wall_s": 2.6098,
+      "bpb_at_wall_s": 3.7651,
+      "final_grad_norm": 5.406,
+      "peak_vram_gb": 5.31,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean F01 (full-K i8, 1e-12) + FA2",
+      "steps_done": 110,
+      "train_wall_s": 29.39,
+      "ms_per_step": 267.14,
+      "tok_per_s": 15332.7,
+      "init_val": 6.5531,
+      "val_at_ref_step": 2.653,
+      "val_at_wall_s": 2.6989,
+      "bpb_at_wall_s": 3.8937,
+      "final_grad_norm": 5.75,
+      "peak_vram_gb": 6.6,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean P00 (1.19x, gap=0.00) + FA2",
+      "steps_done": 105,
+      "train_wall_s": 29.36,
+      "ms_per_step": 279.63,
+      "tok_per_s": 14648.1,
+      "init_val": 6.5519,
+      "val_at_ref_step": 2.6492,
+      "val_at_wall_s": 2.6968,
+      "bpb_at_wall_s": 3.8906,
+      "final_grad_norm": 7.625,
+      "peak_vram_gb": 6.56,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean P02 (1.38x, gap=0.14) + FA2",
+      "steps_done": 117,
+      "train_wall_s": 29.4,
+      "ms_per_step": 251.31,
+      "tok_per_s": 16298.4,
+      "init_val": 6.5599,
+      "val_at_ref_step": 2.7266,
+      "val_at_wall_s": 2.7026,
+      "bpb_at_wall_s": 3.899,
+      "final_grad_norm": 6.25,
+      "peak_vram_gb": 6.51,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean P03 (1.50x, gap=0.25) + FA2",
+      "steps_done": 124,
+      "train_wall_s": 29.36,
+      "ms_per_step": 236.75,
+      "tok_per_s": 17301.3,
+      "init_val": 6.5531,
+      "val_at_ref_step": 2.7739,
+      "val_at_wall_s": 2.7686,
+      "bpb_at_wall_s": 3.9943,
+      "final_grad_norm": 6.719,
+      "peak_vram_gb": 6.5,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean P04 (1.82x, gap=0.37) + FA2",
+      "steps_done": 141,
+      "train_wall_s": 29.21,
+      "ms_per_step": 207.18,
+      "tok_per_s": 19770.7,
+      "init_val": 6.5599,
+      "val_at_ref_step": 2.961,
+      "val_at_wall_s": 2.9215,
+      "bpb_at_wall_s": 4.2148,
+      "final_grad_norm": 8.312,
+      "peak_vram_gb": 6.39,
+      "stable": true
+    }
+  ]
+}

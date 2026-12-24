@@ -1,0 +1,66 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "wall_budget_s": 35.11,
+  "results": [
+    {
+      "label": "PyTorch torch.compile(fullgraph) + FA2",
+      "steps_done": 120,
+      "train_wall_s": 35.11,
+      "ms_per_step": 292.56,
+      "tok_per_s": 14000.8,
+      "val_at_ref": 2.5247,
+      "val_at_wall": 2.5247,
+      "bpb_at_wall": 3.6423,
+      "final_gn": 2.641,
+      "peak_vram_gb": 5.31
+    },
+    {
+      "label": "Pure-Bean P06 (2.23x F=full, U25/U25)",
+      "steps_done": 194,
+      "train_wall_s": 35.25,
+      "ms_per_step": 181.71,
+      "tok_per_s": 22541.9,
+      "val_at_ref": 2.6701,
+      "val_at_wall": 2.5622,
+      "bpb_at_wall": 3.6964,
+      "final_gn": 2.625,
+      "peak_vram_gb": 6.03
+    },
+    {
+      "label": "Pure-Bean P10 (3.29x F=full, U25/U12)",
+      "steps_done": 208,
+      "train_wall_s": 35.17,
+      "ms_per_step": 169.09,
+      "tok_per_s": 24223.3,
+      "val_at_ref": 2.6433,
+      "val_at_wall": 2.5304,
+      "bpb_at_wall": 3.6506,
+      "final_gn": 5.625,
+      "peak_vram_gb": 5.98
+    },
+    {
+      "label": "Pure-Bean P13 (4.49x F=full, U12/U12)",
+      "steps_done": 218,
+      "train_wall_s": 35.17,
+      "ms_per_step": 161.33,
+      "tok_per_s": 25388.4,
+      "val_at_ref": 2.7424,
+      "val_at_wall": 2.639,
+      "bpb_at_wall": 3.8073,
+      "final_gn": 8.438,
+      "peak_vram_gb": 5.96
+    },
+    {
+      "label": "Pure-Bean P15 (5.40x F=U50,  U25/U12)",
+      "steps_done": 241,
+      "train_wall_s": 35.18,
+      "ms_per_step": 145.97,
+      "tok_per_s": 28060.3,
+      "val_at_ref": 3.3521,
+      "val_at_wall": 3.2498,
+      "bpb_at_wall": 4.6885,
+      "final_gn": 4.875,
+      "peak_vram_gb": 5.95
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "wall_budget_s": 146.03,
+  "results": [
+    {
+      "label": "PyTorch torch.compile(fullgraph) + FA2 + Muon",
+      "steps_done": 120,
+      "train_wall_s": 146.03,
+      "ms_per_step": 1216.91,
+      "tok_per_s": 3365.9,
+      "val_at_ref": 2.5343,
+      "val_at_wall": 2.5343,
+      "bpb_at_wall": 3.6562,
+      "final_gn": 2.344,
+      "peak_vram_gb": 4.26,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean F01 (full-K i8) + Muon",
+      "steps_done": 123,
+      "train_wall_s": 146.62,
+      "ms_per_step": 1192.03,
+      "tok_per_s": 3436.2,
+      "val_at_ref": 2.5439,
+      "val_at_wall": 2.5406,
+      "bpb_at_wall": 3.6653,
+      "final_gn": 2.297,
+      "peak_vram_gb": 5.56,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean P05 (dA-only U50, full-K dB) + Muon",
+      "steps_done": 123,
+      "train_wall_s": 146.1,
+      "ms_per_step": 1187.79,
+      "tok_per_s": 3448.4,
+      "val_at_ref": 2.5435,
+      "val_at_wall": 2.5404,
+      "bpb_at_wall": 3.6651,
+      "final_gn": 1.922,
+      "peak_vram_gb": 5.28,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean P08 (1.93x U50/U50) + Muon",
+      "steps_done": 128,
+      "train_wall_s": 146.36,
+      "ms_per_step": 1143.42,
+      "tok_per_s": 3582.2,
+      "val_at_ref": 2.5485,
+      "val_at_wall": 2.5375,
+      "bpb_at_wall": 3.6609,
+      "final_gn": 2.109,
+      "peak_vram_gb": 5.09,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean P10 (2.05x U50/U25) + Muon",
+      "steps_done": 130,
+      "train_wall_s": 146.66,
+      "ms_per_step": 1128.18,
+      "tok_per_s": 3630.6,
+      "val_at_ref": 2.5616,
+      "val_at_wall": 2.546,
+      "bpb_at_wall": 3.6732,
+      "final_gn": 2.0,
+      "peak_vram_gb": 5.12,
+      "stable": true
+    }
+  ]
+}

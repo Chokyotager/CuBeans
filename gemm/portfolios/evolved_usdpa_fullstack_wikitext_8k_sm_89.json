@@ -1,0 +1,78 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "wall_budget_s": 47.05,
+  "results": [
+    {
+      "label": "PyTorch torch.compile(fullgraph) + FA2",
+      "steps_done": 80,
+      "train_wall_s": 47.05,
+      "ms_per_step": 588.14,
+      "tok_per_s": 13928.7,
+      "val_at_ref": 2.6681,
+      "val_at_wall": 2.6681,
+      "bpb_at_wall": 3.8492,
+      "final_gn": 2.078,
+      "peak_vram_gb": 7.13
+    },
+    {
+      "label": "cuBLAS + Evolved Pure-Bean SDPA U12/U12",
+      "steps_done": 83,
+      "train_wall_s": 47.1,
+      "ms_per_step": 567.42,
+      "tok_per_s": 14437.2,
+      "val_at_ref": 2.6741,
+      "val_at_wall": 2.6746,
+      "bpb_at_wall": 3.8587,
+      "final_gn": 1.867,
+      "peak_vram_gb": 7.04
+    },
+    {
+      "label": "cuBLAS + Evolved Pure-Bean SDPA U12/U06",
+      "steps_done": 84,
+      "train_wall_s": 47.21,
+      "ms_per_step": 562.08,
+      "tok_per_s": 14574.4,
+      "val_at_ref": 2.6762,
+      "val_at_wall": 2.6753,
+      "bpb_at_wall": 3.8596,
+      "final_gn": 2.359,
+      "peak_vram_gb": 7.03
+    },
+    {
+      "label": "cuBLAS + Evolved Pure-Bean SDPA U06/U06",
+      "steps_done": 85,
+      "train_wall_s": 47.51,
+      "ms_per_step": 558.9,
+      "tok_per_s": 14657.3,
+      "val_at_ref": 2.6777,
+      "val_at_wall": 2.6736,
+      "bpb_at_wall": 3.8572,
+      "final_gn": 1.508,
+      "peak_vram_gb": 7.02
+    },
+    {
+      "label": "100% Pure-Bean (GEMM U50/U50 + SDPA U12/U06)",
+      "steps_done": 122,
+      "train_wall_s": 47.17,
+      "ms_per_step": 386.67,
+      "tok_per_s": 21186.1,
+      "val_at_ref": 2.6801,
+      "val_at_wall": 2.6118,
+      "bpb_at_wall": 3.768,
+      "final_gn": 2.828,
+      "peak_vram_gb": 8.18
+    },
+    {
+      "label": "100% Pure-Bean (GEMM U50/U50 + SDPA U06/U06)",
+      "steps_done": 123,
+      "train_wall_s": 47.07,
+      "ms_per_step": 382.7,
+      "tok_per_s": 21405.6,
+      "val_at_ref": 2.6957,
+      "val_at_wall": 2.6272,
+      "bpb_at_wall": 3.7903,
+      "final_gn": 2.172,
+      "peak_vram_gb": 8.17
+    }
+  ]
+}

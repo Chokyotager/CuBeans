@@ -92,8 +92,13 @@ def _ensemble_mean_std(model: Any, X: np.ndarray) -> Tuple[np.ndarray, np.ndarra
     return preds.mean(axis=0), preds.std(axis=0)
 
 
-class SurrogateMAPElites:
+from cubeans.evolve.optimizers import EvolutionaryOptimizer
+
+
+class SurrogateMAPElites(EvolutionaryOptimizer):
     """Surrogate-Assisted MAP-Elites proposer for discrete Bean schedule vectors."""
+
+    name: str = "surrogate_ehvi"
 
     def __init__(
         self,
@@ -108,6 +113,7 @@ class SurrogateMAPElites:
     ) -> None:
         if not HAS_SKLEARN:
             raise RuntimeError("scikit-learn is required for SurrogateMAPElites")
+        super().__init__()
         self.schema = schema
         self.encoder = KnobEncoder(schema)
         self.limits = self.encoder.limits
@@ -115,6 +121,7 @@ class SurrogateMAPElites:
         self.legality_fn = legality_fn
         self.default_q = self._canon([int(x) for x in schema.default_vector()])
         self.objective = objective
+        self._seed = int(seed)
         self.rng = random.Random(seed)
         self.beta = float(beta)
         self.pool_size = int(pool_size)
@@ -132,6 +139,31 @@ class SurrogateMAPElites:
         self._reg_lat: Optional[Any] = None
         self._reg_mem: Optional[Any] = None
         self._dirty: bool = False
+
+    def clone(self) -> "SurrogateMAPElites":
+        return SurrogateMAPElites(
+            self.schema,
+            objective=self.objective,
+            seed=self._seed,
+            beta=self.beta,
+            pool_size=self.pool_size,
+            canonicalise_fn=self.canonicalise_fn,
+            legality_fn=self.legality_fn,
+        )
+
+    def _propose(self) -> Optional[Tuple[Any, str]]:
+        nxt = self.ask(batch_size=1)
+        return (nxt[0], "surr_ehvi") if nxt else None
+
+    def stats(self) -> Dict[str, Any]:
+        return {
+            "optimizer": self.name,
+            "n_evaluated": len(self.all_q),
+            "n_valid": len(self.valid_q),
+            "n_elites": len(self.elites),
+            "legality_pruned": self.legality_pruned,
+            "surrogate_active": self._reg_lat is not None,
+        }
 
     def _canon(self, q: Sequence[int]) -> List[int]:
         clamped = [int(x) % lim for x, lim in zip(q, self.limits)]

@@ -23,6 +23,7 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint as _torch_checkpoint
 
+from cubeans.evolve.optimizers import make_schema_proposer
 from cubeans.evolve.surrogate import HAS_SKLEARN, SurrogateMAPElites
 from cubeans.ops.torch_ops import get_runtime_config, set_runtime_config
 
@@ -189,6 +190,7 @@ def evolve_memory_policy(
     warmup: int = 1,
     iters: int = 4,
     seed: int = 42,
+    optimizer: Optional[Any] = None,
     apply_best: bool = True,
 ) -> MemoryPolicyResult:
     """Evolve selective per-layer activation recomputation + kernel memory mode under a VRAM budget."""
@@ -305,8 +307,10 @@ def evolve_memory_policy(
     _record(q_stash, pol_stash, base_ms, base_vram, base_ok)
     _record(q_full, pol_full, full_ms, full_vram, full_ok)
 
-    if HAS_SKLEARN and len(knobs) >= 2:
-        proposer = SurrogateMAPElites(schema, objective="pareto", seed=seed, beta=1.25, pool_size=1024)
+    if (HAS_SKLEARN or optimizer is not None) and len(knobs) >= 2:
+        proposer = make_schema_proposer(
+            schema, optimizer=optimizer, objective="pareto", seed=seed, beta=1.25, pool_size=1024
+        )
         proposer.seen.add(tuple(q_stash))
         proposer.seen.add(tuple(q_full))
         proposer.tell(q_stash, feasible=base_ok, latency_ms=base_ms if base_ok else None, mem_score=int(round(base_vram * 10.0)) if base_ok else None)

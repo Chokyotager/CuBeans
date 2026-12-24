@@ -1,0 +1,877 @@
+cbean 1
+capsule unbiased_bf16_gemm_fb_cbean
+io_sig (A:bf16[M,K], B:bf16[N,K]) -> (C:bf16[M,N])
+state_sig ()
+capsule_json <<EOF
+{
+  "assumptions": [],
+  "bwd_dag": {
+    "explicit_edges": [],
+    "extra_io_inputs": [
+      {
+        "dtype": "bf16",
+        "name": "dC",
+        "shape": [
+          "M",
+          "N"
+        ]
+      },
+      {
+        "dtype": "bf16",
+        "name": "A",
+        "shape": [
+          "M",
+          "K"
+        ]
+      },
+      {
+        "dtype": "bf16",
+        "name": "B",
+        "shape": [
+          "N",
+          "K"
+        ]
+      },
+      {
+        "dtype": "i32",
+        "name": "off_da",
+        "shape": []
+      },
+      {
+        "dtype": "i32",
+        "name": "off_db",
+        "shape": []
+      }
+    ],
+    "extra_io_outputs": [
+      {
+        "dtype": "bf16",
+        "name": "dA",
+        "shape": [
+          "M",
+          "K"
+        ]
+      },
+      {
+        "dtype": "bf16",
+        "name": "dB",
+        "shape": [
+          "N",
+          "K"
+        ]
+      }
+    ],
+    "intermediates": [
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "i8",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "da_AQ",
+        "owner": "megakernel",
+        "shape": [
+          "M",
+          "CE_da"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "i8",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "da_BQ",
+        "owner": "megakernel",
+        "shape": [
+          "K",
+          "CE_da"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f32",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "da_Sa",
+        "owner": "megakernel",
+        "shape": [
+          "M"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f32",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "da_Sb",
+        "owner": "megakernel",
+        "shape": [
+          "K"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "bf16",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "da_bT",
+        "owner": "megakernel",
+        "shape": [
+          "K",
+          "CE_da"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f8e4m3",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "db_AQ",
+        "owner": "megakernel",
+        "shape": [
+          "N",
+          "CE_db"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f8e4m3",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "db_BQ",
+        "owner": "megakernel",
+        "shape": [
+          "K",
+          "CE_db"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f32",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "db_Sa",
+        "owner": "megakernel",
+        "shape": [
+          "N"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "bf16",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "db_aT",
+        "owner": "megakernel",
+        "shape": [
+          "N",
+          "CE_db"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f32",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "db_Sb",
+        "owner": "megakernel",
+        "shape": [
+          "K"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "bf16",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "db_bT",
+        "owner": "megakernel",
+        "shape": [
+          "K",
+          "CE_db"
+        ],
+        "strides": null
+      }
+    ],
+    "name": "ugemm_bwd",
+    "stages": [
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_da_pka_i8_r8(X: bf16[M, N], off: i32) -> (Q: i8[M, CE_da], Scale: f32[M])\nisa_dict 0:enter_par:1:1.2 1:enter_tile_fold:1:1.2 2:add_i:1:0.8 3:safe_idx:1:0.9 4:load_tensor:1:1.6 5:cast_f32:1:1 6:abs_f:1:0.8 7:fold_yield:1:1.3 8:end_block:1:1.4 9:const_f:1:1.2 10:div_f:1:1.2 11:max_f:1:0.9 12:store_out:1:1.5 13:mul_f:1:1.6 14:neg_f:1:1.1 15:clamp_f:1:0.7 16:cast_i8:1:0.5 17:enter_for:1:0.8 18:enter_if:1:0.7 19:else_branch:1:0.5 20:enter_scan_fold:1:0.6 21:add_f:1:1.5 22:sub_f:1:1.4 23:min_f:1:0.9 24:pow_f:1:0.6 25:exp_f:1:1.2 26:log_f:1:1 27:log1p_f:1:0.7 28:expm1_f:1:0.7 29:sqrt_f:1:0.9 30:rsqrt_f:1:1.1 31:tanh_f:1:0.9 32:sigmoid_f:1:1 33:softplus_f:1:0.7 34:logsigmoid_f:1:0.7 35:erf_f:1:0.8 36:sin_f:1:0.6 37:cos_f:1:0.6 38:floor_f:1:0.5 39:ceil_f:1:0.5 40:round_f:1:0.5 41:trunc_f:1:0.5 42:cast_f16:1:0.6 43:cast_bf16:1:0.6 44:cast_i32:1:0.7 45:quant_i8:1:0.6 46:stop_grad:1:0.5 47:straight_through:1:0.5 48:sub_i:1:0.8 49:mul_i:1:0.7 50:floordiv_i:1:0.8 51:mod_i:1:0.8 52:bit_and:1:0.4 53:bit_or:1:0.4 54:bit_xor:1:0.4 55:bit_not:1:0.4 56:shl:1:0.4 57:shr:1:0.4 58:const_i:1:0.8 59:cmp_f:1:0.9 60:cmp_i:1:1 61:isfinite_f:1:0.5 62:isnan_f:1:0.4 63:isinf_f:1:0.4 64:logic_and:1:0.7 65:logic_or:1:0.7 66:logic_not:1:0.6 67:mask_f:1:1.1 68:mask_i:1:0.6 69:mask_vec:1:0.6 70:mask_absent:1:0.8 71:absent_val:1:0.5 72:load_slice:1:1 73:gather_tensor:1:0.8 74:permute_view:1:0.5 75:contract:1:1.4 76:vec_binop:1:0.8 77:vec_unop:1:0.7 78:vec_scale:1:0.9 79:vec_index:1:1.1 80:outer_prod:1:0.5 81:mat_index:1:0.5 82:sort_vec:1:0.5 83:scatter_state:1:0.8 84:scatter_add_out:1:0.8 85:rand_u01:1:0.5 86:rand_norm:1:0.5 87:rand_idx:1:0.5 88:pop_op:1:0.6 89:oracle_eval:1:0.6 90:lift_lse:1:0.8 91:vec_scalar_op:1:0.7 92:vec_binop_ext:1:0.5 93:vec_unop_ext:1:0.5 94:vec_clamp:1:0.5 95:lazy_expr:1:0.4 96:cast_f8e4m3:1:0.5 97:cast_f8e5m2:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0 127.0 1e-12\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 8 0 1 1 11 2 0 0 2 0 9 4 63 0 3 0 0 9 1 0 4 0 11 0 0 0 5 1 12 11 0 0 6 0 11 12 0 0 7 0 0 11 0 0 8 0 0 0 0 0 9 0 12 16 0 0 10 0 13 11 12 0 9 0 12 17 0 0 11 0 14 13 12 0 9 0 11 1 0 0 10 0 12 11 14 0 12 1 14 0 0 0 0 0 1 2 9 0 2 0 10 4 9 0 3 0 0 10 1 0 4 0 11 0 0 0 5 1 13 11 0 0 13 0 11 13 12 0 9 0 13 16 0 0 14 0 14 13 0 0 9 0 13 16 0 0 15 0 15 11 14 13 16 0 10 15 0 0 12 0 10 0 1 0 8 0 0 0 0 0 8 0 0 0 0 0\n@cuda 2 0 1 1 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "dC",
+          "off": "off_da"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "Q": "da_AQ",
+          "Scale": "da_Sa"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "da_pka",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_da_trb_r8(X: bf16[N, K], off: i32) -> (XT: bf16[K, CE_da])\nisa_dict 0:enter_par:1:1.2 1:add_i:1:0.8 2:safe_idx:1:0.9 3:load_tensor:1:1.6 4:store_out:1:1.5 5:end_block:1:1.4 6:enter_for:1:0.8 7:enter_if:1:0.7 8:else_branch:1:0.5 9:enter_tile_fold:1:1.2 10:enter_scan_fold:1:0.6 11:fold_yield:1:1.3 12:add_f:1:1.5 13:sub_f:1:1.4 14:mul_f:1:1.6 15:div_f:1:1.2 16:max_f:1:0.9 17:min_f:1:0.9 18:pow_f:1:0.6 19:clamp_f:1:0.7 20:neg_f:1:1.1 21:abs_f:1:0.8 22:const_f:1:1.2 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f32:1:1 41:cast_f16:1:0.6 42:cast_bf16:1:0.6 43:cast_i32:1:0.7 44:quant_i8:1:0.6 45:stop_grad:1:0.5 46:straight_through:1:0.5 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_slice:1:1 72:gather_tensor:1:0.8 73:permute_view:1:0.5 74:contract:1:1.4 75:vec_binop:1:0.8 76:vec_unop:1:0.7 77:vec_scale:1:0.9 78:vec_index:1:1.1 79:outer_prod:1:0.5 80:mat_index:1:0.5 81:sort_vec:1:0.5 82:scatter_state:1:0.8 83:scatter_add_out:1:0.8 84:rand_u01:1:0.5 85:rand_norm:1:0.5 86:rand_idx:1:0.5 87:pop_op:1:0.6 88:oracle_eval:1:0.6 89:lift_lse:1:0.8 90:vec_scalar_op:1:0.7 91:vec_binop_ext:1:0.5 92:vec_unop_ext:1:0.5 93:vec_clamp:1:0.5 94:lazy_expr:1:0.4 95:cast_f8e4m3:1:0.5 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 2 8 0 0 0 0 1 9 0 1 0 10 4 8 0 2 0 0 10 0 0 3 0 11 0 0 0 4 0 11 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0\n@cuda 1 1\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "B",
+          "off": "off_da"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "XT": "da_bT"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "da_trb",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_da_pkb_i8(X: bf16[K, CE_da]) -> (Q: i8[K, CE_da], Scale: f32[K])\nisa_dict 0:enter_par:1:1.2 1:enter_tile_fold:1:1.2 2:load_tensor:1:1.6 3:cast_f32:1:1 4:abs_f:1:0.8 5:fold_yield:1:1.3 6:end_block:1:1.4 7:const_f:1:1.2 8:div_f:1:1.2 9:max_f:1:0.9 10:store_out:1:1.5 11:mul_f:1:1.6 12:neg_f:1:1.1 13:clamp_f:1:0.7 14:cast_i8:1:0.5 15:enter_for:1:0.8 16:enter_if:1:0.7 17:else_branch:1:0.5 18:enter_scan_fold:1:0.6 19:add_f:1:1.5 20:sub_f:1:1.4 21:min_f:1:0.9 22:pow_f:1:0.6 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f16:1:0.6 41:cast_bf16:1:0.6 42:cast_i32:1:0.7 43:quant_i8:1:0.6 44:stop_grad:1:0.5 45:straight_through:1:0.5 46:add_i:1:0.8 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_slice:1:1 72:gather_tensor:1:0.8 73:safe_idx:1:0.9 74:permute_view:1:0.5 75:contract:1:1.4 76:vec_binop:1:0.8 77:vec_unop:1:0.7 78:vec_scale:1:0.9 79:vec_index:1:1.1 80:outer_prod:1:0.5 81:mat_index:1:0.5 82:sort_vec:1:0.5 83:scatter_state:1:0.8 84:scatter_add_out:1:0.8 85:rand_u01:1:0.5 86:rand_norm:1:0.5 87:rand_idx:1:0.5 88:pop_op:1:0.6 89:oracle_eval:1:0.6 90:lift_lse:1:0.8 91:vec_scalar_op:1:0.7 92:vec_binop_ext:1:0.5 93:vec_unop_ext:1:0.5 94:vec_clamp:1:0.5 95:lazy_expr:1:0.4 96:cast_f8e4m3:1:0.5 97:cast_f8e5m2:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0 127.0 1e-12\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 6 0 1 1 10 1 0 0 2 0 10 0 0 0 3 1 11 10 0 0 4 0 10 11 0 0 5 0 0 10 0 0 6 0 0 0 0 0 7 0 11 16 0 0 8 0 12 10 11 0 7 0 11 17 0 0 9 0 13 12 11 0 7 0 10 1 0 0 8 0 11 10 13 0 10 1 13 0 0 0 0 0 1 1 7 0 2 0 10 0 1 0 3 1 12 10 0 0 11 0 10 12 11 0 7 0 12 16 0 0 12 0 13 12 0 0 7 0 12 16 0 0 13 0 14 10 13 12 14 0 8 14 0 0 10 0 8 0 1 0 6 0 0 0 0 0 6 0 0 0 0 0\n@cuda 2 0 1 1 2 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "da_bT"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "Q": "da_BQ",
+          "Scale": "da_Sb"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "da_pkb",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "smem_use",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 32768
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_da_mmr_i8_r8(A: i8[M, CE_da], B: i8[K, CE_da], SA: f32[M], SB: f32[K]) -> (C: bf16[M, K])\nisa_dict 0:enter_par:1:1.2 1:contract:1:1.4 2:cast_f32:1:1 3:vec_index:1:1.1 4:mul_f:1:1.6 5:const_f:1:1.2 6:cast_bf16:1:0.6 7:store_out:1:1.5 8:end_block:1:1.4 9:enter_for:1:0.8 10:enter_if:1:0.7 11:else_branch:1:0.5 12:enter_tile_fold:1:1.2 13:enter_scan_fold:1:0.6 14:fold_yield:1:1.3 15:add_f:1:1.5 16:sub_f:1:1.4 17:div_f:1:1.2 18:max_f:1:0.9 19:min_f:1:0.9 20:pow_f:1:0.6 21:clamp_f:1:0.7 22:neg_f:1:1.1 23:abs_f:1:0.8 24:exp_f:1:1.2 25:log_f:1:1 26:log1p_f:1:0.7 27:expm1_f:1:0.7 28:sqrt_f:1:0.9 29:rsqrt_f:1:1.1 30:tanh_f:1:0.9 31:sigmoid_f:1:1 32:softplus_f:1:0.7 33:logsigmoid_f:1:0.7 34:erf_f:1:0.8 35:sin_f:1:0.6 36:cos_f:1:0.6 37:floor_f:1:0.5 38:ceil_f:1:0.5 39:round_f:1:0.5 40:trunc_f:1:0.5 41:cast_f16:1:0.6 42:cast_i32:1:0.7 43:quant_i8:1:0.6 44:stop_grad:1:0.5 45:straight_through:1:0.5 46:add_i:1:0.8 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_tensor:1:1.6 72:load_slice:1:1 73:gather_tensor:1:0.8 74:safe_idx:1:0.9 75:permute_view:1:0.5 76:vec_binop:1:0.8 77:vec_unop:1:0.7 78:vec_scale:1:0.9 79:outer_prod:1:0.5 80:mat_index:1:0.5 81:sort_vec:1:0.5 82:scatter_state:1:0.8 83:scatter_add_out:1:0.8 84:rand_u01:1:0.5 85:rand_norm:1:0.5 86:rand_idx:1:0.5 87:pop_op:1:0.6 88:oracle_eval:1:0.6 89:lift_lse:1:0.8 90:vec_scalar_op:1:0.7 91:vec_binop_ext:1:0.5 92:vec_unop_ext:1:0.5 93:vec_clamp:1:0.5 94:lazy_expr:1:0.4 95:cast_f8e4m3:1:0.5 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0 8.0\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 7 0 0 0 0 2 8 0 1 1 11 0 0 0 2 1 12 11 0 0 3 1 11 0 0 0 4 0 13 12 11 0 3 0 11 0 0 0 4 0 12 13 11 0 5 0 11 16 0 0 4 0 13 12 11 0 6 0 11 13 0 0 7 0 11 0 0 0 8 0 0 0 0 0 8 0 0 0 0 0\n@cuda 4 4 1 1 4 2 2 0 2 0 3 0 0 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "A": "da_AQ",
+          "B": "da_BQ",
+          "SA": "da_Sa",
+          "SB": "da_Sb"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "C": "dA"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "da_mm",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_db_tra_r8(X: bf16[M, N], off: i32) -> (XT: bf16[N, CE_db])\nisa_dict 0:enter_par:1:1.2 1:add_i:1:0.8 2:safe_idx:1:0.9 3:load_tensor:1:1.6 4:store_out:1:1.5 5:end_block:1:1.4 6:enter_for:1:0.8 7:enter_if:1:0.7 8:else_branch:1:0.5 9:enter_tile_fold:1:1.2 10:enter_scan_fold:1:0.6 11:fold_yield:1:1.3 12:add_f:1:1.5 13:sub_f:1:1.4 14:mul_f:1:1.6 15:div_f:1:1.2 16:max_f:1:0.9 17:min_f:1:0.9 18:pow_f:1:0.6 19:clamp_f:1:0.7 20:neg_f:1:1.1 21:abs_f:1:0.8 22:const_f:1:1.2 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f32:1:1 41:cast_f16:1:0.6 42:cast_bf16:1:0.6 43:cast_i32:1:0.7 44:quant_i8:1:0.6 45:stop_grad:1:0.5 46:straight_through:1:0.5 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_slice:1:1 72:gather_tensor:1:0.8 73:permute_view:1:0.5 74:contract:1:1.4 75:vec_binop:1:0.8 76:vec_unop:1:0.7 77:vec_scale:1:0.9 78:vec_index:1:1.1 79:outer_prod:1:0.5 80:mat_index:1:0.5 81:sort_vec:1:0.5 82:scatter_state:1:0.8 83:scatter_add_out:1:0.8 84:rand_u01:1:0.5 85:rand_norm:1:0.5 86:rand_idx:1:0.5 87:pop_op:1:0.6 88:oracle_eval:1:0.6 89:lift_lse:1:0.8 90:vec_scalar_op:1:0.7 91:vec_binop_ext:1:0.5 92:vec_unop_ext:1:0.5 93:vec_clamp:1:0.5 94:lazy_expr:1:0.4 95:cast_f8e4m3:1:0.5 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 2 8 0 0 0 0 1 9 0 1 0 10 4 8 0 2 0 0 10 0 0 3 0 11 0 0 0 4 0 11 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0\n@cuda 1 1\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "dC",
+          "off": "off_db"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "XT": "db_aT"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "db_tra",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_db_pka_f8e4m3(X: bf16[N, CE_db]) -> (Q: f8e4m3[N, CE_db], Scale: f32[N])\nisa_dict 0:enter_par:1:1.2 1:enter_tile_fold:1:1.2 2:load_tensor:1:1.6 3:cast_f32:1:1 4:abs_f:1:0.8 5:fold_yield:1:1.3 6:end_block:1:1.4 7:const_f:1:1.2 8:div_f:1:1.2 9:max_f:1:0.9 10:store_out:1:1.5 11:mul_f:1:1.6 12:neg_f:1:1.1 13:clamp_f:1:0.7 14:cast_f8e4m3:1:0.5 15:enter_for:1:0.8 16:enter_if:1:0.7 17:else_branch:1:0.5 18:enter_scan_fold:1:0.6 19:add_f:1:1.5 20:sub_f:1:1.4 21:min_f:1:0.9 22:pow_f:1:0.6 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f16:1:0.6 41:cast_bf16:1:0.6 42:cast_i32:1:0.7 43:quant_i8:1:0.6 44:stop_grad:1:0.5 45:straight_through:1:0.5 46:add_i:1:0.8 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_slice:1:1 72:gather_tensor:1:0.8 73:safe_idx:1:0.9 74:permute_view:1:0.5 75:contract:1:1.4 76:vec_binop:1:0.8 77:vec_unop:1:0.7 78:vec_scale:1:0.9 79:vec_index:1:1.1 80:outer_prod:1:0.5 81:mat_index:1:0.5 82:sort_vec:1:0.5 83:scatter_state:1:0.8 84:scatter_add_out:1:0.8 85:rand_u01:1:0.5 86:rand_norm:1:0.5 87:rand_idx:1:0.5 88:pop_op:1:0.6 89:oracle_eval:1:0.6 90:lift_lse:1:0.8 91:vec_scalar_op:1:0.7 92:vec_binop_ext:1:0.5 93:vec_unop_ext:1:0.5 94:vec_clamp:1:0.5 95:lazy_expr:1:0.4 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0 448.0 1e-12\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 6 0 1 1 10 1 0 0 2 0 10 0 0 0 3 1 11 10 0 0 4 0 10 11 0 0 5 0 0 10 0 0 6 0 0 0 0 0 7 0 11 16 0 0 8 0 12 10 11 0 7 0 11 17 0 0 9 0 13 12 11 0 7 0 10 1 0 0 8 0 11 10 13 0 10 1 13 0 0 0 0 0 1 1 7 0 2 0 10 0 1 0 3 1 12 10 0 0 11 0 10 12 11 0 7 0 12 16 0 0 12 0 13 12 0 0 7 0 12 16 0 0 13 0 14 10 13 12 14 0 10 14 0 0 10 0 10 0 1 0 6 0 0 0 0 0 6 0 0 0 0 0\n@cuda 2 0 1 1 2 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "db_aT"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "Q": "db_AQ",
+          "Scale": "db_Sa"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "db_pka",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_db_trb_r8(X: bf16[M, K], off: i32) -> (XT: bf16[K, CE_db])\nisa_dict 0:enter_par:1:1.2 1:add_i:1:0.8 2:safe_idx:1:0.9 3:load_tensor:1:1.6 4:store_out:1:1.5 5:end_block:1:1.4 6:enter_for:1:0.8 7:enter_if:1:0.7 8:else_branch:1:0.5 9:enter_tile_fold:1:1.2 10:enter_scan_fold:1:0.6 11:fold_yield:1:1.3 12:add_f:1:1.5 13:sub_f:1:1.4 14:mul_f:1:1.6 15:div_f:1:1.2 16:max_f:1:0.9 17:min_f:1:0.9 18:pow_f:1:0.6 19:clamp_f:1:0.7 20:neg_f:1:1.1 21:abs_f:1:0.8 22:const_f:1:1.2 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f32:1:1 41:cast_f16:1:0.6 42:cast_bf16:1:0.6 43:cast_i32:1:0.7 44:quant_i8:1:0.6 45:stop_grad:1:0.5 46:straight_through:1:0.5 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_slice:1:1 72:gather_tensor:1:0.8 73:permute_view:1:0.5 74:contract:1:1.4 75:vec_binop:1:0.8 76:vec_unop:1:0.7 77:vec_scale:1:0.9 78:vec_index:1:1.1 79:outer_prod:1:0.5 80:mat_index:1:0.5 81:sort_vec:1:0.5 82:scatter_state:1:0.8 83:scatter_add_out:1:0.8 84:rand_u01:1:0.5 85:rand_norm:1:0.5 86:rand_idx:1:0.5 87:pop_op:1:0.6 88:oracle_eval:1:0.6 89:lift_lse:1:0.8 90:vec_scalar_op:1:0.7 91:vec_binop_ext:1:0.5 92:vec_unop_ext:1:0.5 93:vec_clamp:1:0.5 94:lazy_expr:1:0.4 95:cast_f8e4m3:1:0.5 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 2 8 0 0 0 0 1 9 0 1 0 10 4 8 0 2 0 0 10 0 0 3 0 11 0 0 0 4 0 11 0 0 0 5 0 0 0 0 0 5 0 0 0 0 0\n@cuda 1 1\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "A",
+          "off": "off_db"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "XT": "db_bT"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "db_trb",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_db_pkb_f8e4m3(X: bf16[K, CE_db]) -> (Q: f8e4m3[K, CE_db], Scale: f32[K])\nisa_dict 0:enter_par:1:1.2 1:enter_tile_fold:1:1.2 2:load_tensor:1:1.6 3:cast_f32:1:1 4:abs_f:1:0.8 5:fold_yield:1:1.3 6:end_block:1:1.4 7:const_f:1:1.2 8:div_f:1:1.2 9:max_f:1:0.9 10:store_out:1:1.5 11:mul_f:1:1.6 12:neg_f:1:1.1 13:clamp_f:1:0.7 14:cast_f8e4m3:1:0.5 15:enter_for:1:0.8 16:enter_if:1:0.7 17:else_branch:1:0.5 18:enter_scan_fold:1:0.6 19:add_f:1:1.5 20:sub_f:1:1.4 21:min_f:1:0.9 22:pow_f:1:0.6 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f16:1:0.6 41:cast_bf16:1:0.6 42:cast_i32:1:0.7 43:quant_i8:1:0.6 44:stop_grad:1:0.5 45:straight_through:1:0.5 46:add_i:1:0.8 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_slice:1:1 72:gather_tensor:1:0.8 73:safe_idx:1:0.9 74:permute_view:1:0.5 75:contract:1:1.4 76:vec_binop:1:0.8 77:vec_unop:1:0.7 78:vec_scale:1:0.9 79:vec_index:1:1.1 80:outer_prod:1:0.5 81:mat_index:1:0.5 82:sort_vec:1:0.5 83:scatter_state:1:0.8 84:scatter_add_out:1:0.8 85:rand_u01:1:0.5 86:rand_norm:1:0.5 87:rand_idx:1:0.5 88:pop_op:1:0.6 89:oracle_eval:1:0.6 90:lift_lse:1:0.8 91:vec_scalar_op:1:0.7 92:vec_binop_ext:1:0.5 93:vec_unop_ext:1:0.5 94:vec_clamp:1:0.5 95:lazy_expr:1:0.4 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0 448.0 1e-12\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 6 0 1 1 10 1 0 0 2 0 10 0 0 0 3 1 11 10 0 0 4 0 10 11 0 0 5 0 0 10 0 0 6 0 0 0 0 0 7 0 11 16 0 0 8 0 12 10 11 0 7 0 11 17 0 0 9 0 13 12 11 0 7 0 10 1 0 0 8 0 11 10 13 0 10 1 13 0 0 0 0 0 1 1 7 0 2 0 10 0 1 0 3 1 12 10 0 0 11 0 10 12 11 0 7 0 12 16 0 0 12 0 13 12 0 0 7 0 12 16 0 0 13 0 14 10 13 12 14 0 10 14 0 0 10 0 10 0 1 0 6 0 0 0 0 0 6 0 0 0 0 0\n@cuda 2 0 1 1 2 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "db_bT"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "Q": "db_BQ",
+          "Scale": "db_Sb"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "db_pkb",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "smem_use",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 32768
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_db_mmr_f8e4m3_r8(A: f8e4m3[N, CE_db], B: f8e4m3[K, CE_db], SA: f32[N], SB: f32[K]) -> (C: bf16[N, K])\nisa_dict 0:enter_par:1:1.2 1:contract:1:1.4 2:vec_index:1:1.1 3:mul_f:1:1.6 4:const_f:1:1.2 5:cast_bf16:1:0.6 6:store_out:1:1.5 7:end_block:1:1.4 8:enter_for:1:0.8 9:enter_if:1:0.7 10:else_branch:1:0.5 11:enter_tile_fold:1:1.2 12:enter_scan_fold:1:0.6 13:fold_yield:1:1.3 14:add_f:1:1.5 15:sub_f:1:1.4 16:div_f:1:1.2 17:max_f:1:0.9 18:min_f:1:0.9 19:pow_f:1:0.6 20:clamp_f:1:0.7 21:neg_f:1:1.1 22:abs_f:1:0.8 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f32:1:1 41:cast_f16:1:0.6 42:cast_i32:1:0.7 43:quant_i8:1:0.6 44:stop_grad:1:0.5 45:straight_through:1:0.5 46:add_i:1:0.8 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_tensor:1:1.6 72:load_slice:1:1 73:gather_tensor:1:0.8 74:safe_idx:1:0.9 75:permute_view:1:0.5 76:vec_binop:1:0.8 77:vec_unop:1:0.7 78:vec_scale:1:0.9 79:outer_prod:1:0.5 80:mat_index:1:0.5 81:sort_vec:1:0.5 82:scatter_state:1:0.8 83:scatter_add_out:1:0.8 84:rand_u01:1:0.5 85:rand_norm:1:0.5 86:rand_idx:1:0.5 87:pop_op:1:0.6 88:oracle_eval:1:0.6 89:lift_lse:1:0.8 90:vec_scalar_op:1:0.7 91:vec_binop_ext:1:0.5 92:vec_unop_ext:1:0.5 93:vec_clamp:1:0.5 94:lazy_expr:1:0.4 95:cast_f8e4m3:1:0.5 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0 8.0\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 7 0 0 0 0 2 8 0 1 1 11 0 0 0 2 1 12 0 0 0 3 0 13 11 12 0 2 0 11 0 0 0 3 0 12 13 11 0 4 0 11 16 0 0 3 0 13 12 11 0 5 0 11 13 0 0 6 0 11 0 0 0 7 0 0 0 0 0 7 0 0 0 0 0\n@cuda 4 4 1 1 4 2 2 0 2 0 3 0 0 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "A": "db_AQ",
+          "B": "db_BQ",
+          "SA": "db_Sa",
+          "SB": "db_Sb"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "C": "dB"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "db_mm",
+        "workspace_bytes": 0
+      }
+    ]
+  },
+  "dim_args": [],
+  "format": "cbean",
+  "fwd_dag": {
+    "explicit_edges": [],
+    "extra_io_inputs": [],
+    "extra_io_outputs": [],
+    "intermediates": [
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f8e4m3",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "f_AQ",
+        "owner": "megakernel",
+        "shape": [
+          "M",
+          "K"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f8e4m3",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "f_BQ",
+        "owner": "megakernel",
+        "shape": [
+          "N",
+          "K"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f32",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "f_Sa",
+        "owner": "megakernel",
+        "shape": [
+          "M"
+        ],
+        "strides": null
+      },
+      {
+        "alias_byte_offset": 0,
+        "alias_of": null,
+        "alignment_bytes": 128,
+        "comm_hint": "none",
+        "device_id": 0,
+        "dtype": "f32",
+        "is_layer_array": false,
+        "kind": "activation",
+        "l2_persist": false,
+        "layout": "row_major",
+        "lifetime": null,
+        "name": "f_Sb",
+        "owner": "megakernel",
+        "shape": [
+          "N"
+        ],
+        "strides": null
+      }
+    ],
+    "name": "ugemm_fwd",
+    "stages": [
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_f_pka_f8e4m3(X: bf16[M, K]) -> (Q: f8e4m3[M, K], Scale: f32[M])\nisa_dict 0:enter_par:1:1.2 1:enter_tile_fold:1:1.2 2:load_tensor:1:1.6 3:cast_f32:1:1 4:abs_f:1:0.8 5:fold_yield:1:1.3 6:end_block:1:1.4 7:const_f:1:1.2 8:div_f:1:1.2 9:max_f:1:0.9 10:store_out:1:1.5 11:mul_f:1:1.6 12:neg_f:1:1.1 13:clamp_f:1:0.7 14:cast_f8e4m3:1:0.5 15:enter_for:1:0.8 16:enter_if:1:0.7 17:else_branch:1:0.5 18:enter_scan_fold:1:0.6 19:add_f:1:1.5 20:sub_f:1:1.4 21:min_f:1:0.9 22:pow_f:1:0.6 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f16:1:0.6 41:cast_bf16:1:0.6 42:cast_i32:1:0.7 43:quant_i8:1:0.6 44:stop_grad:1:0.5 45:straight_through:1:0.5 46:add_i:1:0.8 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_slice:1:1 72:gather_tensor:1:0.8 73:safe_idx:1:0.9 74:permute_view:1:0.5 75:contract:1:1.4 76:vec_binop:1:0.8 77:vec_unop:1:0.7 78:vec_scale:1:0.9 79:vec_index:1:1.1 80:outer_prod:1:0.5 81:mat_index:1:0.5 82:sort_vec:1:0.5 83:scatter_state:1:0.8 84:scatter_add_out:1:0.8 85:rand_u01:1:0.5 86:rand_norm:1:0.5 87:rand_idx:1:0.5 88:pop_op:1:0.6 89:oracle_eval:1:0.6 90:lift_lse:1:0.8 91:vec_scalar_op:1:0.7 92:vec_binop_ext:1:0.5 93:vec_unop_ext:1:0.5 94:vec_clamp:1:0.5 95:lazy_expr:1:0.4 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0 448.0 1e-12\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 6 0 1 1 10 1 0 0 2 0 10 0 0 0 3 1 11 10 0 0 4 0 10 11 0 0 5 0 0 10 0 0 6 0 0 0 0 0 7 0 11 16 0 0 8 0 12 10 11 0 7 0 11 17 0 0 9 0 13 12 11 0 7 0 10 1 0 0 8 0 11 10 13 0 10 1 13 0 0 0 0 0 1 1 7 0 2 0 10 0 1 0 3 1 12 10 0 0 11 0 10 12 11 0 7 0 12 16 0 0 12 0 13 12 0 0 7 0 12 16 0 0 13 0 14 10 13 12 14 0 10 14 0 0 10 0 10 0 1 0 6 0 0 0 0 0 6 0 0 0 0 0\n@cuda 2 0 1 1 2 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "A"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "Q": "f_AQ",
+          "Scale": "f_Sa"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "f_pka",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "noop",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 0
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_f_pkb_f8e4m3(X: bf16[N, K]) -> (Q: f8e4m3[N, K], Scale: f32[N])\nisa_dict 0:enter_par:1:1.2 1:enter_tile_fold:1:1.2 2:load_tensor:1:1.6 3:cast_f32:1:1 4:abs_f:1:0.8 5:fold_yield:1:1.3 6:end_block:1:1.4 7:const_f:1:1.2 8:div_f:1:1.2 9:max_f:1:0.9 10:store_out:1:1.5 11:mul_f:1:1.6 12:neg_f:1:1.1 13:clamp_f:1:0.7 14:cast_f8e4m3:1:0.5 15:enter_for:1:0.8 16:enter_if:1:0.7 17:else_branch:1:0.5 18:enter_scan_fold:1:0.6 19:add_f:1:1.5 20:sub_f:1:1.4 21:min_f:1:0.9 22:pow_f:1:0.6 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f16:1:0.6 41:cast_bf16:1:0.6 42:cast_i32:1:0.7 43:quant_i8:1:0.6 44:stop_grad:1:0.5 45:straight_through:1:0.5 46:add_i:1:0.8 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_slice:1:1 72:gather_tensor:1:0.8 73:safe_idx:1:0.9 74:permute_view:1:0.5 75:contract:1:1.4 76:vec_binop:1:0.8 77:vec_unop:1:0.7 78:vec_scale:1:0.9 79:vec_index:1:1.1 80:outer_prod:1:0.5 81:mat_index:1:0.5 82:sort_vec:1:0.5 83:scatter_state:1:0.8 84:scatter_add_out:1:0.8 85:rand_u01:1:0.5 86:rand_norm:1:0.5 87:rand_idx:1:0.5 88:pop_op:1:0.6 89:oracle_eval:1:0.6 90:lift_lse:1:0.8 91:vec_scalar_op:1:0.7 92:vec_binop_ext:1:0.5 93:vec_unop_ext:1:0.5 94:vec_clamp:1:0.5 95:lazy_expr:1:0.4 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0 448.0 1e-12\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 6 0 1 1 10 1 0 0 2 0 10 0 0 0 3 1 11 10 0 0 4 0 10 11 0 0 5 0 0 10 0 0 6 0 0 0 0 0 7 0 11 16 0 0 8 0 12 10 11 0 7 0 11 17 0 0 9 0 13 12 11 0 7 0 10 1 0 0 8 0 11 10 13 0 10 1 13 0 0 0 0 0 1 1 7 0 2 0 10 0 1 0 3 1 12 10 0 0 11 0 10 12 11 0 7 0 12 16 0 0 12 0 13 12 0 0 7 0 12 16 0 0 13 0 14 10 13 12 14 0 10 14 0 0 10 0 10 0 1 0 6 0 0 0 0 0 6 0 0 0 0 0\n@cuda 2 0 1 1 2 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "X": "B"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "Q": "f_BQ",
+          "Scale": "f_Sb"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "f_pkb",
+        "workspace_bytes": 0
+      },
+      {
+        "control": {
+          "cond_id": 0,
+          "first": null,
+          "kind": "smem_use",
+          "max_iters": 1,
+          "second": null,
+          "smem_bytes": 32768
+        },
+        "cute_layouts": [],
+        "dim_bindings": {},
+        "extern_desc": {},
+        "extern_kind": null,
+        "fallback_bean_spec": null,
+        "gbean_v2_text": "version 2\nsig ugemm_f_mmr_f8e4m3_r1(A: f8e4m3[M, K], B: f8e4m3[N, K], SA: f32[M], SB: f32[N]) -> (C: bf16[M, N])\nisa_dict 0:enter_par:1:1.2 1:contract:1:1.4 2:vec_index:1:1.1 3:mul_f:1:1.6 4:cast_bf16:1:0.6 5:store_out:1:1.5 6:end_block:1:1.4 7:enter_for:1:0.8 8:enter_if:1:0.7 9:else_branch:1:0.5 10:enter_tile_fold:1:1.2 11:enter_scan_fold:1:0.6 12:fold_yield:1:1.3 13:add_f:1:1.5 14:sub_f:1:1.4 15:div_f:1:1.2 16:max_f:1:0.9 17:min_f:1:0.9 18:pow_f:1:0.6 19:clamp_f:1:0.7 20:neg_f:1:1.1 21:abs_f:1:0.8 22:const_f:1:1.2 23:exp_f:1:1.2 24:log_f:1:1 25:log1p_f:1:0.7 26:expm1_f:1:0.7 27:sqrt_f:1:0.9 28:rsqrt_f:1:1.1 29:tanh_f:1:0.9 30:sigmoid_f:1:1 31:softplus_f:1:0.7 32:logsigmoid_f:1:0.7 33:erf_f:1:0.8 34:sin_f:1:0.6 35:cos_f:1:0.6 36:floor_f:1:0.5 37:ceil_f:1:0.5 38:round_f:1:0.5 39:trunc_f:1:0.5 40:cast_f32:1:1 41:cast_f16:1:0.6 42:cast_i32:1:0.7 43:quant_i8:1:0.6 44:stop_grad:1:0.5 45:straight_through:1:0.5 46:add_i:1:0.8 47:sub_i:1:0.8 48:mul_i:1:0.7 49:floordiv_i:1:0.8 50:mod_i:1:0.8 51:bit_and:1:0.4 52:bit_or:1:0.4 53:bit_xor:1:0.4 54:bit_not:1:0.4 55:shl:1:0.4 56:shr:1:0.4 57:const_i:1:0.8 58:cmp_f:1:0.9 59:cmp_i:1:1 60:isfinite_f:1:0.5 61:isnan_f:1:0.4 62:isinf_f:1:0.4 63:logic_and:1:0.7 64:logic_or:1:0.7 65:logic_not:1:0.6 66:mask_f:1:1.1 67:mask_i:1:0.6 68:mask_vec:1:0.6 69:mask_absent:1:0.8 70:absent_val:1:0.5 71:load_tensor:1:1.6 72:load_slice:1:1 73:gather_tensor:1:0.8 74:safe_idx:1:0.9 75:permute_view:1:0.5 76:vec_binop:1:0.8 77:vec_unop:1:0.7 78:vec_scale:1:0.9 79:outer_prod:1:0.5 80:mat_index:1:0.5 81:sort_vec:1:0.5 82:scatter_state:1:0.8 83:scatter_add_out:1:0.8 84:rand_u01:1:0.5 85:rand_norm:1:0.5 86:rand_idx:1:0.5 87:pop_op:1:0.6 88:oracle_eval:1:0.6 89:lift_lse:1:0.8 90:vec_scalar_op:1:0.7 91:vec_binop_ext:1:0.5 92:vec_unop_ext:1:0.5 93:vec_clamp:1:0.5 94:lazy_expr:1:0.4 95:cast_f8e4m3:1:0.5 96:cast_f8e5m2:1:0.5 97:cast_i8:1:0.5 98:cast_u8:1:0.5 99:e8m0_scale:1:0.5 100:unpack_i4_lo:1:0.5 101:unpack_i4_hi:1:0.5 102:dequant:1:0.6 103:quant_f8e4m3:1:0.5 104:quant_f8e5m2:1:0.5 105:pack_i4x2:1:0.5 106:unpack_f4_lo:1:0.5 107:unpack_f4_hi:1:0.5 108:pack_f4e2m1x2:1:0.5 109:quant_f4e2m1:1:0.5 110:dequant_mxfp4:1:0.6 111:dequant_nvfp4:1:0.6 112:cast_f4e2m1:1:0.5 113:popc_u32:1:0.5 114:bfe_u32:1:0.5 115:bfi_u32:1:0.5 116:fshl_u32:1:0.5 117:fshr_u32:1:0.5 118:warp_lut:1:0.5 119:enter_while_tile:1:0.5 120:contract_view:1:0.5 121:contract_sp24:1:0.5\nconsts 0.0 1.0 -1.0 0.5 2.0 -0.5 0.25 0.1 0.79788456 0.044715 0.70710678 1e-05 -1e+30 10.0 0.01 -2.0\niconsts 0 1 2 -1 4 8 16 32\ngene 0 0 0 0 7 0 0 0 0 2 8 0 1 1 11 0 0 0 2 0 12 0 0 0 3 0 13 11 12 0 2 1 11 0 0 0 3 0 12 13 11 0 4 0 11 12 0 0 5 0 11 0 0 0 6 0 0 0 0 0 6 0 0 0 0 0\n@cuda 4 4 1 1 4 2 2 0 2 0 3 0 0 0 0\n",
+        "grid_dims": [
+          "auto",
+          "auto",
+          "auto"
+        ],
+        "inputs": {
+          "A": "f_AQ",
+          "B": "f_BQ",
+          "SA": "f_Sa",
+          "SB": "f_Sb"
+        },
+        "kind": "gbean_v2",
+        "outputs": {
+          "C": "C"
+        },
+        "regs_per_thread_est": 64,
+        "schedule_ir": null,
+        "smem_bytes_override": null,
+        "smem_fuse_group": null,
+        "stage_id": "f_mm",
+        "workspace_bytes": 0
+      }
+    ]
+  },
+  "io_sig": {
+    "inputs": [
+      {
+        "dtype": "bf16",
+        "name": "A",
+        "shape": [
+          "M",
+          "K"
+        ]
+      },
+      {
+        "dtype": "bf16",
+        "name": "B",
+        "shape": [
+          "N",
+          "K"
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "dtype": "bf16",
+        "name": "C",
+        "shape": [
+          "M",
+          "N"
+        ]
+      }
+    ]
+  },
+  "metadata": {
+    "dag_tag": "F=f8e4m3:FR|dA=i8:U12R|dB=f8e4m3:U12R",
+    "derived_dims": {
+      "CE_da": {
+        "align": 16,
+        "base": "N",
+        "den": 8,
+        "num": 1
+      },
+      "CE_db": {
+        "align": 16,
+        "base": "M",
+        "den": 8,
+        "num": 1
+      }
+    },
+    "leg_cfgs": {
+      "da": {
+        "dt": "i8",
+        "kind": "urot",
+        "rot_den": 8,
+        "sm": "row"
+      },
+      "db": {
+        "dt": "f8e4m3",
+        "kind": "urot",
+        "rot_den": 8,
+        "sm": "row"
+      },
+      "f": {
+        "dt": "f8e4m3",
+        "kind": "urot",
+        "rot_den": 1,
+        "sm": "row"
+      }
+    },
+    "op_family": "unbiased_bf16_gemm_fb",
+    "stage_ops": {}
+  },
+  "mut_state": [],
+  "name": "unbiased_bf16_gemm_fb_cbean",
+  "state_sig": [],
+  "version": 1
+}
+EOF

@@ -53,6 +53,30 @@ from gemm.capsule_v3 import (
     export_and_verify_capsule_v3,
     pack_w4_lut_u32,
 )
+from gemm.accelerate_v3 import (
+    V3AccelerateReport,
+    accelerate_decoder_model_v3,
+)
+from gemm.bitter_lesson_v3 import (
+    BitterModelEvolutionResult,
+    BitterModelParetoPoint,
+    EvolvedCoreKernel,
+    apply_bitter_genome,
+    evolve_model_bitter_lesson,
+    evolve_unrestricted_core_kernel,
+)
+from gemm.sparse_evo import (
+    BeanScheduleGene as SparseBeanScheduleGene,
+    CompiledSparseGEMM,
+    EvolvedSparseLinear,
+    SparseBranchGene,
+    SparseGEMMGenome,
+    SparseTrainingContext,
+    Stage1ParetoResult,
+    compile_sparse_genome,
+    run_stage1_pareto_evolution,
+    run_stage2_training_validation,
+)
 
 __all__ = [
     "GEMMRegime",
@@ -87,4 +111,22 @@ __all__ = [
     "build_gemm_capsule_v3",
     "export_and_verify_capsule_v3",
     "pack_w4_lut_u32",
+    "V3AccelerateReport",
+    "accelerate_decoder_model_v3",
+    "BitterModelEvolutionResult",
+    "BitterModelParetoPoint",
+    "EvolvedCoreKernel",
+    "apply_bitter_genome",
+    "evolve_model_bitter_lesson",
+    "evolve_unrestricted_core_kernel",
+    "SparseBeanScheduleGene",
+    "CompiledSparseGEMM",
+    "EvolvedSparseLinear",
+    "SparseBranchGene",
+    "SparseGEMMGenome",
+    "SparseTrainingContext",
+    "Stage1ParetoResult",
+    "compile_sparse_genome",
+    "run_stage1_pareto_evolution",
+    "run_stage2_training_validation",
 ]

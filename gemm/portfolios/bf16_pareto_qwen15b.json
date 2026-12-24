@@ -1,0 +1,1323 @@
+{
+  "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+  "layers": {
+    "L14_gate_proj": {
+      "name": "L14_gate_proj",
+      "shape": [
+        1024,
+        8960,
+        1536
+      ],
+      "dense_bf16_ms": 0.28006,
+      "n_evaluated": 120,
+      "elapsed_s": 6.5,
+      "pure_bf16_pareto": [
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 32,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=32)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.03013,
+          "val_rel_rmse": 0.48307,
+          "speedup": 9.295
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 64,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=64)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.03311,
+          "val_rel_rmse": 0.4453,
+          "speedup": 8.458
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 96,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.001
+          },
+          "desc": "lowrank[bf16](r=96)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.04511,
+          "val_rel_rmse": 0.42078,
+          "speedup": 6.208
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.3125,
+            "rank": 192,
+            "n_keep": 0.625,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=192)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.05463,
+          "val_rel_rmse": 0.37526,
+          "speedup": 5.126
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 256,
+            "n_keep": 0.625,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=256)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.08612,
+          "val_rel_rmse": 0.35296,
+          "speedup": 3.252
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 384,
+            "n_keep": 1.0,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=384)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.09628,
+          "val_rel_rmse": 0.31605,
+          "speedup": 2.909
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 512,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=512)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.13751,
+          "val_rel_rmse": 0.28521,
+          "speedup": 2.037
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 640,
+            "n_keep": 0.625,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=640)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.18944,
+          "val_rel_rmse": 0.25745,
+          "speedup": 1.478
+        },
+        {
+          "genome": {
+            "family": "hybrid",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.1875,
+            "rank": 640,
+            "n_keep": 0.5,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.001
+          },
+          "desc": "hybrid[bf16](G=1, k=19%, r=640, sp_first)",
+          "internal_dtype": "bf16",
+          "family": "hybrid",
+          "cold_ms": 0.27502,
+          "val_rel_rmse": 0.22179,
+          "speedup": 1.018
+        },
+        {
+          "genome": {
+            "family": "dense",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 0,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "dense[bf16]",
+          "internal_dtype": "bf16",
+          "family": "dense",
+          "cold_ms": 0.28006,
+          "val_rel_rmse": 0.00165,
+          "speedup": 1.0
+        }
+      ],
+      "unrestricted_pareto": [
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 32,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=32)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.03013,
+          "val_rel_rmse": 0.48307,
+          "speedup": 9.295
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 64,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=64)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.03311,
+          "val_rel_rmse": 0.4453,
+          "speedup": 8.458
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 96,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.001
+          },
+          "desc": "lowrank[bf16](r=96)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.04511,
+          "val_rel_rmse": 0.42078,
+          "speedup": 6.208
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.3125,
+            "rank": 192,
+            "n_keep": 0.625,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=192)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.05463,
+          "val_rel_rmse": 0.37526,
+          "speedup": 5.126
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 256,
+            "n_keep": 0.625,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=256)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.08612,
+          "val_rel_rmse": 0.35296,
+          "speedup": 3.252
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 384,
+            "n_keep": 1.0,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=384)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.09628,
+          "val_rel_rmse": 0.31605,
+          "speedup": 2.909
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 512,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=512)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.13751,
+          "val_rel_rmse": 0.28521,
+          "speedup": 2.037
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 1.0,
+            "rank": 640,
+            "n_keep": 0.625,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=640)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.18944,
+          "val_rel_rmse": 0.25745,
+          "speedup": 1.478
+        },
+        {
+          "genome": {
+            "family": "grouped_k",
+            "internal_dtype": "f8e4m3",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 384,
+            "n_keep": 1.0,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "grpK[f8e4m3](G=1, k=100%)",
+          "internal_dtype": "f8e4m3",
+          "family": "grouped_k",
+          "cold_ms": 0.23708,
+          "val_rel_rmse": 0.0246,
+          "speedup": 1.181
+        },
+        {
+          "genome": {
+            "family": "dense",
+            "internal_dtype": "i8",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 0,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "dense[i8]",
+          "internal_dtype": "i8",
+          "family": "dense",
+          "cold_ms": 0.26514,
+          "val_rel_rmse": 0.01907,
+          "speedup": 1.056
+        },
+        {
+          "genome": {
+            "family": "dense",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 0,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "dense[bf16]",
+          "internal_dtype": "bf16",
+          "family": "dense",
+          "cold_ms": 0.28006,
+          "val_rel_rmse": 0.00165,
+          "speedup": 1.0
+        }
+      ]
+    },
+    "L14_down_proj": {
+      "name": "L14_down_proj",
+      "shape": [
+        1024,
+        1536,
+        8960
+      ],
+      "dense_bf16_ms": 0.31706,
+      "n_evaluated": 120,
+      "elapsed_s": 6.2,
+      "pure_bf16_pareto": [
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 0,
+            "n_keep": 0.375,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=0)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02148,
+          "val_rel_rmse": 0.84646,
+          "speedup": 14.761
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.4375,
+            "rank": 64,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.001
+          },
+          "desc": "lowrank[bf16](r=64)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02668,
+          "val_rel_rmse": 0.76458,
+          "speedup": 11.884
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.375,
+            "rank": 128,
+            "n_keep": 0.875,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=128)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.05398,
+          "val_rel_rmse": 0.70266,
+          "speedup": 5.874
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 4,
+            "k_keep": 0.125,
+            "rank": 160,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=160)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.07638,
+          "val_rel_rmse": 0.67874,
+          "speedup": 4.151
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.4375,
+            "rank": 192,
+            "n_keep": 0.875,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=192)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.08307,
+          "val_rel_rmse": 0.65718,
+          "speedup": 3.817
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.125,
+            "rank": 256,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=256)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.08627,
+          "val_rel_rmse": 0.61899,
+          "speedup": 3.675
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.75,
+            "rank": 384,
+            "n_keep": 1.0,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=384)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.12541,
+          "val_rel_rmse": 0.55458,
+          "speedup": 2.528
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 4,
+            "k_keep": 0.1,
+            "rank": 512,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=512)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.1364,
+          "val_rel_rmse": 0.50061,
+          "speedup": 2.324
+        },
+        {
+          "genome": {
+            "family": "hybrid",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.375,
+            "rank": 96,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "hybrid[bf16](G=1, k=38%, r=96, sp_first)",
+          "internal_dtype": "bf16",
+          "family": "hybrid",
+          "cold_ms": 0.18483,
+          "val_rel_rmse": 0.43553,
+          "speedup": 1.715
+        },
+        {
+          "genome": {
+            "family": "hybrid",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.375,
+            "rank": 128,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.001
+          },
+          "desc": "hybrid[bf16](G=2, k=38%, r=128, sp_first)",
+          "internal_dtype": "bf16",
+          "family": "hybrid",
+          "cold_ms": 0.20692,
+          "val_rel_rmse": 0.41866,
+          "speedup": 1.532
+        },
+        {
+          "genome": {
+            "family": "hybrid",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.625,
+            "rank": 64,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "hybrid[bf16](G=1, k=62%, r=64, sp_first)",
+          "internal_dtype": "bf16",
+          "family": "hybrid",
+          "cold_ms": 0.2414,
+          "val_rel_rmse": 0.2926,
+          "speedup": 1.313
+        },
+        {
+          "genome": {
+            "family": "hybrid",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.625,
+            "rank": 160,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 0.0001
+          },
+          "desc": "hybrid[bf16](G=1, k=62%, r=160, sp_first)",
+          "internal_dtype": "bf16",
+          "family": "hybrid",
+          "cold_ms": 0.29181,
+          "val_rel_rmse": 0.25505,
+          "speedup": 1.087
+        },
+        {
+          "genome": {
+            "family": "dense",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 0,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "dense[bf16]",
+          "internal_dtype": "bf16",
+          "family": "dense",
+          "cold_ms": 0.31706,
+          "val_rel_rmse": 0.00231,
+          "speedup": 1.0
+        }
+      ],
+      "unrestricted_pareto": [
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 0,
+            "n_keep": 0.375,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=0)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02148,
+          "val_rel_rmse": 0.84646,
+          "speedup": 14.761
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.4375,
+            "rank": 64,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.001
+          },
+          "desc": "lowrank[bf16](r=64)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02668,
+          "val_rel_rmse": 0.76458,
+          "speedup": 11.884
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.375,
+            "rank": 128,
+            "n_keep": 0.875,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=128)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.05398,
+          "val_rel_rmse": 0.70266,
+          "speedup": 5.874
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 4,
+            "k_keep": 0.125,
+            "rank": 160,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=160)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.07638,
+          "val_rel_rmse": 0.67874,
+          "speedup": 4.151
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.4375,
+            "rank": 192,
+            "n_keep": 0.875,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "lowrank[bf16](r=192)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.08307,
+          "val_rel_rmse": 0.65718,
+          "speedup": 3.817
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.125,
+            "rank": 256,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=256)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.08627,
+          "val_rel_rmse": 0.61899,
+          "speedup": 3.675
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.75,
+            "rank": 384,
+            "n_keep": 1.0,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=384)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.12541,
+          "val_rel_rmse": 0.55458,
+          "speedup": 2.528
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 4,
+            "k_keep": 0.1,
+            "rank": 512,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "lr_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=512)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.1364,
+          "val_rel_rmse": 0.50061,
+          "speedup": 2.324
+        },
+        {
+          "genome": {
+            "family": "hybrid",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.375,
+            "rank": 96,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "hybrid[bf16](G=1, k=38%, r=96, sp_first)",
+          "internal_dtype": "bf16",
+          "family": "hybrid",
+          "cold_ms": 0.18483,
+          "val_rel_rmse": 0.43553,
+          "speedup": 1.715
+        },
+        {
+          "genome": {
+            "family": "hybrid",
+            "internal_dtype": "bf16",
+            "groups": 2,
+            "k_keep": 0.375,
+            "rank": 128,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.001
+          },
+          "desc": "hybrid[bf16](G=2, k=38%, r=128, sp_first)",
+          "internal_dtype": "bf16",
+          "family": "hybrid",
+          "cold_ms": 0.20692,
+          "val_rel_rmse": 0.41866,
+          "speedup": 1.532
+        },
+        {
+          "genome": {
+            "family": "hybrid",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.625,
+            "rank": 64,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 1e-05
+          },
+          "desc": "hybrid[bf16](G=1, k=62%, r=64, sp_first)",
+          "internal_dtype": "bf16",
+          "family": "hybrid",
+          "cold_ms": 0.2414,
+          "val_rel_rmse": 0.2926,
+          "speedup": 1.313
+        },
+        {
+          "genome": {
+            "family": "hybrid",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 0.625,
+            "rank": 160,
+            "n_keep": 0.875,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 0.0001
+          },
+          "desc": "hybrid[bf16](G=1, k=62%, r=160, sp_first)",
+          "internal_dtype": "bf16",
+          "family": "hybrid",
+          "cold_ms": 0.29181,
+          "val_rel_rmse": 0.25505,
+          "speedup": 1.087
+        },
+        {
+          "genome": {
+            "family": "dense",
+            "internal_dtype": "bf16",
+            "groups": 1,
+            "k_keep": 1.0,
+            "rank": 0,
+            "n_keep": 1.0,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "dense[bf16]",
+          "internal_dtype": "bf16",
+          "family": "dense",
+          "cold_ms": 0.31706,
+          "val_rel_rmse": 0.00231,
+          "speedup": 1.0
+        }
+      ]
+    },
+    "L14_q_proj": {
+      "name": "L14_q_proj",
+      "shape": [
+        1024,
+        1536,
+        1536
+      ],
+      "dense_bf16_ms": 0.06171,
+      "n_evaluated": 120,
+      "elapsed_s": 3.3,
+      "pure_bf16_pareto": [
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.25,
+            "rank": 64,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.001
+          },
+          "desc": "lowrank[bf16](r=64)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.01729,
+          "val_rel_rmse": 0.40169,
+          "speedup": 3.569
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 96,
+            "n_keep": 0.75,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.001
+          },
+          "desc": "lowrank[bf16](r=96)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.01948,
+          "val_rel_rmse": 0.33586,
+          "speedup": 3.168
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 128,
+            "n_keep": 0.5,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=128)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02178,
+          "val_rel_rmse": 0.29339,
+          "speedup": 2.833
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.75,
+            "rank": 160,
+            "n_keep": 0.75,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=160)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02428,
+          "val_rel_rmse": 0.26178,
+          "speedup": 2.542
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.75,
+            "rank": 192,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=192)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02696,
+          "val_rel_rmse": 0.23696,
+          "speedup": 2.289
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 256,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=256)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02822,
+          "val_rel_rmse": 0.1981,
+          "speedup": 2.187
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 320,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=320)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.03164,
+          "val_rel_rmse": 0.16917,
+          "speedup": 1.95
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.75,
+            "rank": 384,
+            "n_keep": 0.75,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=384)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.04342,
+          "val_rel_rmse": 0.14588,
+          "speedup": 1.421
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 32,
+            "k_keep": 0.75,
+            "rank": 512,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=512)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.05112,
+          "val_rel_rmse": 0.10927,
+          "speedup": 1.207
+        },
+        {
+          "genome": {
+            "family": "dense",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 128,
+            "n_keep": 0.875,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "dense[bf16]",
+          "internal_dtype": "bf16",
+          "family": "dense",
+          "cold_ms": 0.05835,
+          "val_rel_rmse": 0.00221,
+          "speedup": 1.058
+        }
+      ],
+      "unrestricted_pareto": [
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.25,
+            "rank": 64,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.001
+          },
+          "desc": "lowrank[bf16](r=64)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.01729,
+          "val_rel_rmse": 0.40169,
+          "speedup": 3.569
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 96,
+            "n_keep": 0.75,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.001
+          },
+          "desc": "lowrank[bf16](r=96)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.01948,
+          "val_rel_rmse": 0.33586,
+          "speedup": 3.168
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 128,
+            "n_keep": 0.5,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=128)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02178,
+          "val_rel_rmse": 0.29339,
+          "speedup": 2.833
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.75,
+            "rank": 160,
+            "n_keep": 0.75,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=160)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02428,
+          "val_rel_rmse": 0.26178,
+          "speedup": 2.542
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.75,
+            "rank": 192,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=192)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02696,
+          "val_rel_rmse": 0.23696,
+          "speedup": 2.289
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 256,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=256)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.02822,
+          "val_rel_rmse": 0.1981,
+          "speedup": 2.187
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 320,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "lr_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=320)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.03164,
+          "val_rel_rmse": 0.16917,
+          "speedup": 1.95
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.75,
+            "rank": 384,
+            "n_keep": 0.75,
+            "cluster_rows": true,
+            "order": "sp_first",
+            "ridge": 0.0001
+          },
+          "desc": "lowrank[bf16](r=384)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.04342,
+          "val_rel_rmse": 0.14588,
+          "speedup": 1.421
+        },
+        {
+          "genome": {
+            "family": "lowrank",
+            "internal_dtype": "bf16",
+            "groups": 32,
+            "k_keep": 0.75,
+            "rank": 512,
+            "n_keep": 0.625,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "lowrank[bf16](r=512)",
+          "internal_dtype": "bf16",
+          "family": "lowrank",
+          "cold_ms": 0.05112,
+          "val_rel_rmse": 0.10927,
+          "speedup": 1.207
+        },
+        {
+          "genome": {
+            "family": "dense",
+            "internal_dtype": "bf16",
+            "groups": 16,
+            "k_keep": 0.3125,
+            "rank": 128,
+            "n_keep": 0.875,
+            "cluster_rows": false,
+            "order": "sp_first",
+            "ridge": 0.01
+          },
+          "desc": "dense[bf16]",
+          "internal_dtype": "bf16",
+          "family": "dense",
+          "cold_ms": 0.05835,
+          "val_rel_rmse": 0.00221,
+          "speedup": 1.058
+        }
+      ]
+    }
+  }
+}

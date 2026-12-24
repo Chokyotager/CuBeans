@@ -1,0 +1,113 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "suites": [
+    {
+      "suite": "Llama-826M (7B-width, T=4096)",
+      "n_params": 826314752,
+      "dim": 4096,
+      "n_layers": 4,
+      "n_heads": 32,
+      "mlp_dim": 11008,
+      "seq_len": 4096,
+      "steps": 50,
+      "results": [
+        {
+          "label": "PyTorch torch.compile() + FA2",
+          "init_val_loss": 8.4279,
+          "final_train_loss": 7.3661,
+          "final_val_loss": 7.3483,
+          "val_drop": 1.0797,
+          "ms_per_step": 391.57,
+          "tok_per_s": 10460.5,
+          "peak_vram_gb": 7.07,
+          "mean_grad_norm": 2.934,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean (GEMM lossless + SDPA 4x) + compile glue",
+          "init_val_loss": 8.439,
+          "final_train_loss": 7.5612,
+          "final_val_loss": 7.5502,
+          "val_drop": 0.8887,
+          "ms_per_step": 320.95,
+          "tok_per_s": 12761.9,
+          "peak_vram_gb": 9.04,
+          "mean_grad_norm": 1.937,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean (GEMM lossless + FA2) + compile glue",
+          "init_val_loss": 8.4316,
+          "final_train_loss": 7.526,
+          "final_val_loss": 7.5171,
+          "val_drop": 0.9145,
+          "ms_per_step": 329.22,
+          "tok_per_s": 12441.7,
+          "peak_vram_gb": 8.36,
+          "mean_grad_norm": 3.061,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean (GEMM fastfwd + SDPA 4x) + compile glue",
+          "init_val_loss": 8.4392,
+          "final_train_loss": 8.4509,
+          "final_val_loss": 8.4332,
+          "val_drop": 0.006,
+          "ms_per_step": 306.6,
+          "tok_per_s": 13359.5,
+          "peak_vram_gb": 8.91,
+          "mean_grad_norm": 25484.8,
+          "stable": true
+        }
+      ]
+    },
+    {
+      "suite": "Llama-624M (7B-width, T=8192)",
+      "n_params": 623931392,
+      "dim": 4096,
+      "n_layers": 3,
+      "n_heads": 32,
+      "mlp_dim": 11008,
+      "seq_len": 8192,
+      "steps": 40,
+      "results": [
+        {
+          "label": "PyTorch torch.compile() + FA2",
+          "init_val_loss": 8.4312,
+          "final_train_loss": 6.4825,
+          "final_val_loss": 6.4633,
+          "val_drop": 1.968,
+          "ms_per_step": 599.83,
+          "tok_per_s": 13657.2,
+          "peak_vram_gb": 7.22,
+          "mean_grad_norm": 2.937,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean (GEMM lossless + SDPA 4x) + compile glue",
+          "init_val_loss": 8.4267,
+          "final_train_loss": 7.5447,
+          "final_val_loss": 7.5427,
+          "val_drop": 0.884,
+          "ms_per_step": 464.35,
+          "tok_per_s": 17641.8,
+          "peak_vram_gb": 10.32,
+          "mean_grad_norm": 1.512,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean (GEMM fastfwd + SDPA 4x) + compile glue",
+          "init_val_loss": 8.4266,
+          "final_train_loss": 8.4316,
+          "final_val_loss": 8.4144,
+          "val_drop": 0.0122,
+          "ms_per_step": 447.64,
+          "tok_per_s": 18300.5,
+          "peak_vram_gb": 10.15,
+          "mean_grad_norm": 3551.0,
+          "stable": true
+        }
+      ]
+    }
+  ]
+}

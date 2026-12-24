@@ -397,6 +397,13 @@ def compile(
     cuda_graph_clone_outputs: bool = False,
     example_inputs: Optional[Any] = None,
     patch_modules: bool = True,
+    lossy_target: Optional[Any] = None,
+    lossy_constraints: Optional[Any] = None,
+    lossy_optimizer: Optional[Any] = None,
+    lossy_budget: int = 16,
+    lossy_time_budget: Optional[Any] = None,
+    lossy_trainable: bool = True,
+    lossy_gemm_cbean: Optional[Any] = None,
 ) -> nn.Module:
     """Accelerate a PyTorch / HuggingFace model with CuBeans kernels (optionally double-compiled with Inductor).
 
@@ -432,10 +439,32 @@ def compile(
                         `"cuda-graph"` pre-capture or Pareto policy search.
         patch_modules: Replace compatible RMSNorm/LayerNorm/MLP (and FP8 Linear) modules in-place via `apply_to_model`.
     """
-    if mode not in ("default", "autotune", "max-autotune", "min-memory", "cuda-graph"):
+    if mode not in ("default", "autotune", "max-autotune", "min-memory", "cuda-graph", "lossy"):
         raise ValueError(
-            f"Unsupported mode {mode!r}; expected 'default' | 'autotune' | 'max-autotune' | 'min-memory' | 'cuda-graph'"
+            f"Unsupported mode {mode!r}; expected 'default' | 'autotune' | 'max-autotune' | 'min-memory' | 'cuda-graph' | 'lossy'"
         )
+
+    if mode == "lossy":
+        from cubeans.evolve.api import AccuracySpec, compile_lossy_model
+        if dtype in ("bf16", "bfloat16", "auto"):
+            model = model.to(dtype=torch.bfloat16)
+        elif dtype in ("fp16", "f16", "float16"):
+            model = model.to(dtype=torch.float16)
+        spec = lossy_target if lossy_target is not None else AccuracySpec(max_rmse=max_error if max_error > 0.05 else 0.50)
+        model = compile_lossy_model(
+            model,
+            example_inputs=example_inputs,
+            target=spec,
+            constraints=lossy_constraints,
+            optimizer=lossy_optimizer,
+            budget=lossy_budget,
+            time_budget=lossy_time_budget,
+            trainable=lossy_trainable,
+            gemm_cbean=lossy_gemm_cbean,
+        )
+        if use_torch_compile:
+            return torch.compile(model, backend=(backend if inductor else backend_eager))
+        return model
 
     use_cg = bool(cuda_graph or mode == "cuda-graph")
 

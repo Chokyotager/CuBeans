@@ -942,7 +942,7 @@ def test_wave2_ssm_moe_act_norm_loss() -> None:
 
 
 def test_wave2_p4_infer_and_p5_gemm_quant_ops() -> None:
-    """Verify Wave-2 P4 Inference/Sampling + P5 GEMM/LoRA/Quant/Vision/Ops/Optimisers against FP64 PyTorch."""
+    """Verify Wave-2 P4 Inference/Sampling + P5 GEMM/LoRA/Quant/Vision/Ops/Optimizers against FP64 PyTorch."""
     sp = torch.cuda.current_stream().cuda_stream
 
     # 1. Flash Decoding Split-KV + State Merge == Exact Full Attention!
@@ -1300,7 +1300,7 @@ def test_wave3_all_26_specs() -> None:
     lr64 = OLP_p.double() - LP_p.double()
     _check("kl_penalty_k3", KL_k3, 0.05 * (torch.exp(lr64) - 1.0 - lr64), _tol("f32"))
 
-    # 4. Optimisers (Adagrad, RMSProp, AdEMAMix) + Gated FlashAttention + Short Causal Conv1D
+    # 4. Optimizers (Adagrad, RMSProp, AdEMAMix) + Gated FlashAttention + Short Causal Conv1D
     P0 = torch.randn(N_l, device="cuda")
     G0 = torch.randn(N_l, device="cuda")
     S0 = torch.rand(N_l, device="cuda") + 0.1

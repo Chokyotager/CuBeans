@@ -22,6 +22,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from cubeans.evolve.optimizers import make_schema_proposer
 from cubeans.evolve.surrogate import HAS_SKLEARN, SurrogateMAPElites
 from cubeans.nn.sparse import (
     ATTN_SPARSITY_MODES,
@@ -587,6 +588,7 @@ def evolve_model_policy(
     warmup: int = 2,
     iters: int = 8,
     seed: int = 42,
+    optimizer: Optional[Any] = None,
     apply_best: bool = True,
     save_name: Optional[str] = None,
 ) -> PolicySearchResult:
@@ -891,8 +893,10 @@ def evolve_model_policy(
         )
     ]
 
-    if HAS_SKLEARN:
-        proposer = SurrogateMAPElites(schema, objective="pareto", seed=seed, beta=1.25, pool_size=1024)
+    if HAS_SKLEARN or optimizer is not None:
+        proposer = make_schema_proposer(
+            schema, optimizer=optimizer, objective="pareto", seed=seed, beta=1.25, pool_size=1024
+        )
         proposer.seen.add(tuple(default_q))
         proposer.tell(default_q, feasible=True, latency_ms=baseline_ms, mem_score=0)
         budget_rem = max(0, int(max_candidates) - 1)
@@ -1017,6 +1021,7 @@ def evolve_precision(
     warmup: int = 2,
     iters: int = 8,
     seed: int = 42,
+    optimizer: Optional[Any] = None,
     apply_best: bool = True,
     save_name: Optional[str] = None,
 ) -> PolicySearchResult:
@@ -1043,6 +1048,7 @@ def evolve_precision(
         warmup=warmup,
         iters=iters,
         seed=seed,
+        optimizer=optimizer,
         apply_best=apply_best,
         save_name=save_name,
     )
@@ -1063,6 +1069,7 @@ def evolve_sparsity(
     warmup: int = 2,
     iters: int = 8,
     seed: int = 42,
+    optimizer: Optional[Any] = None,
     apply_best: bool = True,
     save_name: Optional[str] = None,
 ) -> PolicySearchResult:
@@ -1094,6 +1101,7 @@ def evolve_sparsity(
         warmup=warmup,
         iters=iters,
         seed=seed,
+        optimizer=optimizer,
         apply_best=apply_best,
         save_name=save_name,
     )

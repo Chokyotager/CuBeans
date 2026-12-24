@@ -194,3 +194,96 @@ def test_gbean_v3_w4lut_capsule_export_and_lean_verify(tmp_path):
         assert summ.num_stages == 3
         assert "W_pack" in summ.state_tensors and "Codebook" in summ.state_tensors
 
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_accelerate_decoder_model_v3_parity():
+    import copy
+    import torch.nn as nn
+    from types import SimpleNamespace
+    from gemm import accelerate_decoder_model_v3
+
+    class _MiniRMSNorm(nn.Module):
+        def __init__(self, d):
+            super().__init__()
+            self.weight = nn.Parameter(torch.ones(d))
+            self.variance_epsilon = 1e-6
+
+        def forward(self, x):
+            rms = x.float().pow(2).mean(dim=-1, keepdim=True).add(self.variance_epsilon).rsqrt()
+            return (x.float() * rms).to(x.dtype) * self.weight
+
+    class _MiniAttn(nn.Module):
+        def __init__(self, d=512, hq=8, hkv=2):
+            super().__init__()
+            self.head_dim = d // hq
+            self.hq, self.hkv = hq, hkv
+            self.q_proj = nn.Linear(d, d, bias=True)
+            self.k_proj = nn.Linear(d, hkv * self.head_dim, bias=True)
+            self.v_proj = nn.Linear(d, hkv * self.head_dim, bias=True)
+            self.o_proj = nn.Linear(d, d, bias=False)
+
+        def forward(self, x, pos):
+            b, s, _ = x.shape
+            q = self.q_proj(x).view(b, s, self.hq, self.head_dim).transpose(1, 2)
+            k = self.k_proj(x).view(b, s, self.hkv, self.head_dim).transpose(1, 2)
+            v = self.v_proj(x).view(b, s, self.hkv, self.head_dim).transpose(1, 2)
+            cos, sin = pos[0].unsqueeze(1), pos[1].unsqueeze(1)
+            q1, q2 = q.chunk(2, dim=-1); k1, k2 = k.chunk(2, dim=-1)
+            q = q * cos + torch.cat((-q2, q1), dim=-1) * sin
+            k = k * cos + torch.cat((-k2, k1), dim=-1) * sin
+            o = torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=(self.hq != self.hkv))
+            return self.o_proj(o.transpose(1, 2).contiguous().view(b, s, -1))
+
+    class _MiniMLP(nn.Module):
+        def __init__(self, d=512, inter=1024):
+            super().__init__()
+            self.gate_proj = nn.Linear(d, inter, bias=False)
+            self.up_proj = nn.Linear(d, inter, bias=False)
+            self.down_proj = nn.Linear(inter, d, bias=False)
+
+        def forward(self, x):
+            return self.down_proj(torch.nn.functional.silu(self.gate_proj(x)) * self.up_proj(x))
+
+    class _MiniLayer(nn.Module):
+        def __init__(self, d=512, inter=1024):
+            super().__init__()
+            self.input_layernorm = _MiniRMSNorm(d)
+            self.self_attn = _MiniAttn(d)
+            self.post_attention_layernorm = _MiniRMSNorm(d)
+            self.mlp = _MiniMLP(d, inter)
+
+        def forward(self, x, position_embeddings=None):
+            x = x + self.self_attn(self.input_layernorm(x), position_embeddings)
+            return x + self.mlp(self.post_attention_layernorm(x))
+
+    class _MiniLM(nn.Module):
+        def __init__(self, vocab=512, d=512, inter=1024):
+            super().__init__()
+            self.model = nn.Module()
+            self.model.embed = nn.Embedding(vocab, d)
+            self.model.layers = nn.ModuleList([_MiniLayer(d, inter), _MiniLayer(d, inter)])
+            self.model.norm = _MiniRMSNorm(d)
+            self.lm_head = nn.Linear(d, vocab, bias=False)
+
+        def forward(self, ids):
+            x = self.model.embed(ids)
+            b, s, _ = x.shape
+            hd = 64
+            cos = torch.ones((b, s, hd), device=x.device, dtype=x.dtype)
+            sin = torch.zeros((b, s, hd), device=x.device, dtype=x.dtype)
+            for layer in self.model.layers:
+                x = layer(x, position_embeddings=(cos, sin))
+            return SimpleNamespace(logits=self.lm_head(self.model.norm(x)))
+
+    torch.manual_seed(11)
+    m0 = _MiniLM().to(device="cuda", dtype=torch.bfloat16).eval()
+    ids = torch.randint(0, 512, (1, 128), device="cuda")
+    with torch.no_grad():
+        ref = m0(ids).logits
+    mw, rep = accelerate_decoder_model_v3(copy.deepcopy(m0), ids, target_avg_mlp_keep=1.0)
+    with torch.no_grad():
+        got = mw(ids).logits
+    assert rep.num_layers == 2 and rep.avg_mlp_keep == 1.0
+    cos_sim = float(torch.nn.functional.cosine_similarity(got.float().reshape(-1), ref.float().reshape(-1), dim=0))
+    assert cos_sim > 0.99, f"MiniLM pure-Bean v3 cosine too low: {cos_sim}"
+

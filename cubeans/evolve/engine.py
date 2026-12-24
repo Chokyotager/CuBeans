@@ -11,6 +11,7 @@ import statistics
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from cubeans.evolve.optimizers import make_schema_proposer
 from cubeans.evolve.surrogate import HAS_SKLEARN, SurrogateMAPElites
 from cubeans.library import resolve_spec
 from cubeans.runtime.cache import DiskCache, get_default_cache
@@ -209,6 +210,7 @@ def _autotune_single_spec(
     max_regs: Optional[int] = None,
     max_smem_bytes: Optional[int] = None,
     strategy: str = "auto",
+    optimizer: Optional[Any] = None,
     compile_workers: int = 4,
     seed: int = 42,
     warm_starts: Optional[Sequence[Sequence[int]]] = None,
@@ -320,8 +322,8 @@ def _autotune_single_spec(
                 if proposer is not None:
                     proposer.tell(q, feasible=False)
 
-    if use_surrogate:
-        proposer = SurrogateMAPElites(schema, objective=objective, seed=seed)
+    if use_surrogate or optimizer is not None:
+        proposer = make_schema_proposer(schema, optimizer=optimizer, objective=objective, seed=seed)
         # Collect warm starts from explicit args + existing catalog/cache
         ws_list: List[List[int]] = [list(w) for w in (warm_starts or []) if len(w) == len(schema.knobs)]
         existing = dc.get_tuned_schedule(spec_info.spec_id, hw.arch, dtype, regime=regime)
@@ -426,6 +428,7 @@ def autotune(
     max_regs: Optional[int] = None,
     max_smem_bytes: Optional[int] = None,
     strategy: str = "auto",
+    optimizer: Optional[Any] = None,
     compile_workers: int = 4,
     seed: int = 42,
     warm_starts: Optional[Sequence[Sequence[int]]] = None,
@@ -456,6 +459,7 @@ def autotune(
             max_regs=max_regs,
             max_smem_bytes=max_smem_bytes,
             strategy=strategy,
+            optimizer=optimizer,
             compile_workers=compile_workers,
             seed=seed,
             warm_starts=warm_starts,
@@ -530,6 +534,7 @@ def autotune(
                 max_regs=max_regs,
                 max_smem_bytes=max_smem_bytes,
                 strategy=strategy,
+                optimizer=optimizer,
                 compile_workers=compile_workers,
                 seed=seed,
             )

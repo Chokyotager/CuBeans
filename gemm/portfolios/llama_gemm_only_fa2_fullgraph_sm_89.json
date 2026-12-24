@@ -1,0 +1,117 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "suites": [
+    {
+      "suite": "Llama-826M (7B-width, T=4096)",
+      "n_params": 826314752,
+      "seq_len": 4096,
+      "steps": 50,
+      "results": [
+        {
+          "label": "PyTorch torch.compile(fullgraph) + FA2",
+          "init_val_loss": 8.4431,
+          "final_train_loss": 7.3637,
+          "final_val_loss": 7.3595,
+          "val_drop": 1.0835,
+          "ms_per_step": 393.42,
+          "tok_per_s": 10411.3,
+          "peak_vram_gb": 7.08,
+          "final_grad_norm": 1.43,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean GEMM F01 (full-K i8) + FA2 + fullgraph",
+          "init_val_loss": 8.4439,
+          "final_train_loss": 7.5119,
+          "final_val_loss": 7.515,
+          "val_drop": 0.929,
+          "ms_per_step": 343.69,
+          "tok_per_s": 11917.7,
+          "peak_vram_gb": 8.37,
+          "final_grad_norm": 1.227,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean GEMM P01 (v2 E50T bwd) + FA2 + fullgraph",
+          "init_val_loss": 8.4439,
+          "final_train_loss": 7.5451,
+          "final_val_loss": 7.5461,
+          "val_drop": 0.8978,
+          "ms_per_step": 310.21,
+          "tok_per_s": 13204.1,
+          "peak_vram_gb": 8.23,
+          "final_grad_norm": 1.391,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean GEMM P02 (v2 E50R 3leg) + FA2 + fullgraph",
+          "init_val_loss": 8.4295,
+          "final_train_loss": 8.1588,
+          "final_val_loss": 8.1667,
+          "val_drop": 0.2628,
+          "ms_per_step": 280.53,
+          "tok_per_s": 14600.9,
+          "peak_vram_gb": 8.15,
+          "final_grad_norm": 4.469,
+          "stable": true
+        }
+      ]
+    },
+    {
+      "suite": "Llama-624M (7B-width, T=8192)",
+      "n_params": 623931392,
+      "seq_len": 8192,
+      "steps": 40,
+      "results": [
+        {
+          "label": "PyTorch torch.compile(fullgraph) + FA2",
+          "init_val_loss": 8.4318,
+          "final_train_loss": 6.4999,
+          "final_val_loss": 6.4884,
+          "val_drop": 1.9434,
+          "ms_per_step": 601.62,
+          "tok_per_s": 13616.6,
+          "peak_vram_gb": 7.22,
+          "final_grad_norm": 3.422,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean GEMM F01 (full-K i8) + FA2 + fullgraph",
+          "init_val_loss": 8.4317,
+          "final_train_loss": 7.482,
+          "final_val_loss": 7.4817,
+          "val_drop": 0.95,
+          "ms_per_step": 502.05,
+          "tok_per_s": 16317.0,
+          "peak_vram_gb": 9.03,
+          "final_grad_norm": 1.023,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean GEMM P01 (v2 E50T bwd) + FA2 + fullgraph",
+          "init_val_loss": 8.4317,
+          "final_train_loss": 7.4944,
+          "final_val_loss": 7.4951,
+          "val_drop": 0.9366,
+          "ms_per_step": 440.14,
+          "tok_per_s": 18612.2,
+          "peak_vram_gb": 8.8,
+          "final_grad_norm": 0.949,
+          "stable": true
+        },
+        {
+          "label": "Pure-Bean GEMM P02 (v2 E50R 3leg) + FA2 + fullgraph",
+          "init_val_loss": 8.4247,
+          "final_train_loss": 7.8031,
+          "final_val_loss": 7.7965,
+          "val_drop": 0.6282,
+          "ms_per_step": 412.23,
+          "tok_per_s": 19872.5,
+          "peak_vram_gb": 8.69,
+          "final_grad_norm": 2.094,
+          "stable": true
+        }
+      ]
+    }
+  ]
+}

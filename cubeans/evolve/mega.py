@@ -30,6 +30,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from cubeans.evolve.optimizers import make_schema_proposer
 from cubeans.evolve.surrogate import HAS_SKLEARN, SurrogateMAPElites
 from cubeans.runtime.cache import get_default_cache
 from cubeans.runtime.dispatch import get_hardware_summary
@@ -319,6 +320,7 @@ def evolve_megakernel(
     fp_contract: str = "fast_math",
     verify_lean: bool = False,
     seed: int = 42,
+    optimizer: Optional[Any] = None,
     save_cache: bool = True,
 ) -> MegaEvolutionResult:
     """Evolve a Bean v0.4 `MegaGraph` via Surrogate-Assisted MAP-Elites over `MegaGenomeSchema`.
@@ -370,8 +372,9 @@ def evolve_megakernel(
                 return False
         return True
 
-    proposer = SurrogateMAPElites(
+    proposer = make_schema_proposer(
         schema,
+        optimizer=optimizer,
         objective=objective,
         seed=seed,
         pool_size=2048,

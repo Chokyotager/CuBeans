@@ -1,6 +1,6 @@
-"""CuBeans `.gbean v3` Operator Capsule Integration (`gemm/capsule_v3.py`).
+"""CuBeans `.cbean` Operator Capsule Integration (`gemm/capsule_v3.py`).
 
-Wires Bean v0.5.0's `.gbean v3` Operator Capsule stack (`bean_gbean_v3`, `GBeanV3.lean`,
+Wires Bean v0.5.1's `.cbean` Operator Capsule stack (`bean_cbean`, `CBean.lean`,
 `CuTeLayout.lean`, `bean_sched_ir`) directly into CuBeans's Bitter-Lesson GEMM evolver:
   1. **Bit-Packed 4-Bit `u32` (`bfe.u32`) + 16-Entry Codebook LUT Stages (`w4lut_f8`, `w4lut_i8`)**:
      4x weight compression (`8` nibbles per `u32`) unpacked via pure-Bean PTX `bfe.u32` +
@@ -8,11 +8,11 @@ Wires Bean v0.5.0's `.gbean v3` Operator Capsule stack (`bean_gbean_v3`, `GBeanV
   2. **Host `prepare(B, A_cal)` STE Calibration (Outside Lean TCB)**:
      Optimizes mixed-dtype `state_sig` (`W_pack: u32`, `Codebook: f32[16]`, `ScaleB: f32[N]`)
      via Adam + Straight-Through Estimators (`argmin ||A_cal @ W_hat^T - A_cal @ B^T||_2^2`).
-  3. **`.gbean v3` Capsule Builder, Serializer, & Lean 4 Verifier**:
-     Translates any evolved `BeanProgramGenome` into a real `GBeanV3Capsule` with fixed
+  3. **`.cbean` Capsule Builder, Serializer, & Lean 4 Verifier**:
+     Translates any evolved `BeanProgramGenome` into a real `CBeanCapsule` with fixed
      `io_sig` (`A -> C`), evolvable `state_sig`, multi-stage `fwd_dag` (`.gbean v2` leaves +
      `cublaslt_gemm`/`cusparselt_matmul` externs), `CuTeLayout`s, physically legal `ScheduleIR`,
-     256B-aligned arena planning, and formal Lean 4 `Bean.Verified.GBeanV3` verification.
+     256B-aligned arena planning, and formal Lean 4 `Bean.Verified.CBean` verification.
 """
 
 from __future__ import annotations
@@ -169,7 +169,7 @@ def build_gemm_capsule_v3(
     kcache: Any = None,
     include_bwd_dag: bool = False,
 ) -> Any:
-    """Translate an evolved `BeanProgramGenome` into a Bean v0.5.0 `GBeanV3Capsule`.
+    """Translate an evolved `BeanProgramGenome` into a Bean v0.5.1 `CBeanCapsule`.
 
     Preserves fixed external `io_sig` (`A: bf16[M, K] -> C: bf16[M, N]`), synthesizes
     evolvable mixed-dtype `state_sig`, multi-stage `fwd_dag` (`.gbean v2` leaves +
@@ -178,12 +178,12 @@ def build_gemm_capsule_v3(
     ensure_bean_on_path()
     from bean_ast import Param
     from bean_emit_cute import CuteLayoutSpec
-    from bean_gbean_v3 import (
+    from bean_cbean import (
+        CBeanCapsule,
         CapsuleDagSpec,
         CapsuleIOSig,
         CapsuleStage,
         CapsuleStateParam,
-        GBeanV3Capsule,
         tile_control_noop,
         tile_control_smem,
     )
@@ -218,16 +218,16 @@ def build_gemm_capsule_v3(
     use_gather = k_eff < K
     k_sym = "KE" if use_gather else "K"
     if use_gather:
-        state_params.append(CapsuleStateParam("Idx", "i32", ("KE",), init_kind="custom", trainable_in_prepare=False))
+        state_params.append(CapsuleStateParam("Idx", "i32", ("KE",), init_kind="custom"))
 
     # Case 1: Bit-packed 4-bit u32 (`bfe`) + 16-entry LUT codebook -> FP8/INT8 GEMM
     if dt in ("w4lut_f8", "w4lut_i8"):
         mm_dt = "f8e4m3" if dt == "w4lut_f8" else "i8"
         lut_name = "gp_u32_bfe_1d_lut_f8" if mm_dt == "f8e4m3" else "gp_u32_bfe_1d_lut_i8"
         state_params.extend([
-            CapsuleStateParam("W_pack", "u32", ("NW",), init_kind="pack_u32_lut", init_meta={"bits": 4}, trainable_in_prepare=False),
-            CapsuleStateParam("Codebook", "f32", ("CB",), init_kind="custom", trainable_in_prepare=True),
-            CapsuleStateParam("ScaleB", "f32", ("N",), init_kind="scale_ones", trainable_in_prepare=True),
+            CapsuleStateParam("W_pack", "u32", ("NW",), init_kind="custom", init_meta={"recipe": "pack_u32_lut", "bits": 4}),
+            CapsuleStateParam("Codebook", "f32", ("CB",), init_kind="custom", init_meta={"recipe": "nf4_codebook"}),
+            CapsuleStateParam("ScaleB", "f32", ("N",), init_kind="ones", init_meta={"recipe": "scale_ones"}),
         ])
         intermediates.append(MegaBuffer("W_deq", mm_dt, ("L",), kind="activation", owner="megakernel"))
         stages.append(
@@ -284,8 +284,8 @@ def build_gemm_capsule_v3(
     # Case 2: FP8 / INT8 direct or gathered stage
     elif dt in ("f8e4m3", "i8"):
         state_params.extend([
-            CapsuleStateParam("B_q", dt, ("N", k_sym), init_kind="absmax_quant", init_meta={"bits": 8}, trainable_in_prepare=True),
-            CapsuleStateParam("ScaleB", "f32", ("N",), init_kind="scale_ones", trainable_in_prepare=True),
+            CapsuleStateParam("B_q", dt, ("N", k_sym), init_kind="custom", init_meta={"recipe": "absmax_quant", "bits": 8}),
+            CapsuleStateParam("ScaleB", "f32", ("N",), init_kind="ones", init_meta={"recipe": "scale_ones"}),
         ])
         if static_a:
             q_prep = (
@@ -352,7 +352,7 @@ def build_gemm_capsule_v3(
     elif dt in ("sp24_bf16", "sp24_f16"):
         base_dt = "f16" if dt == "sp24_f16" else "bf16"
         state_params.append(
-            CapsuleStateParam("B_sp24", base_dt, ("N", k_sym), init_kind="nm_prune_2_4", init_meta={"n": 2, "m": 4})
+            CapsuleStateParam("B_sp24", base_dt, ("N", k_sym), init_kind="custom", init_meta={"recipe": "nm_prune_2_4", "n": 2, "m": 4})
         )
         stages.append(
             CapsuleStage(
@@ -369,7 +369,7 @@ def build_gemm_capsule_v3(
         )
     else:
         base_dt = "f16" if dt == "f16" else "bf16"
-        state_params.append(CapsuleStateParam("B_w", base_dt, ("N", k_sym), init_kind="copy_weight"))
+        state_params.append(CapsuleStateParam("B_w", base_dt, ("N", k_sym), init_kind="copy"))
         mm_src = synthesize_bean_stage_source(f"v3_mm_{base_dt}", base_dt, with_scale=True)
         stages.append(
             CapsuleStage(
@@ -400,7 +400,7 @@ def build_gemm_capsule_v3(
             f"  }}\n"
             f"}}\n"
         )
-        state_params.append(CapsuleStateParam("B_bwd", "bf16", ("K", "N"), init_kind="custom", trainable_in_prepare=False))
+        state_params.append(CapsuleStateParam("B_bwd", "bf16", ("K", "N"), init_kind="custom"))
         bwd_dag = CapsuleDagSpec(
             name=f"{name}_bwd",
             stages=(
@@ -420,7 +420,7 @@ def build_gemm_capsule_v3(
             extra_io_outputs=(Param("dA", "bf16", ["M", "K"], is_output=True),),
         )
 
-    return GBeanV3Capsule(
+    return CBeanCapsule(
         name=name,
         io_sig=io_sig,
         state_sig=tuple(state_params),
@@ -443,21 +443,21 @@ def export_and_verify_capsule_v3(
     k_eff: Optional[int] = None,
     verify_lean: bool = True,
 ) -> V3CapsuleExportSummary:
-    """Serialize a `GBeanV3Capsule` to `.gbean3`, plan arenas, and verify via `Bean.Verified.GBeanV3`."""
+    """Serialize a `CBeanCapsule` to `.cbean`, plan arenas, and verify via `Bean.Verified.CBean`."""
     ensure_bean_on_path()
-    from bean_gbean_v3 import format_gbean_v3, parse_gbean_v3_text, verify_gbean_v3_strict
+    from bean_cbean import format_cbean, parse_cbean_text, verify_cbean_strict
     from bean_sched_ir import discover_hardware_spec
 
     M, N, K = (int(shape[0]), int(shape[1]), int(shape[2]))
     ke = int(k_eff if k_eff is not None else K)
     dims = {"M": M, "N": N, "K": K, "KE": ke, "L": N * ke, "NW": (N * ke) // 8, "CB": 16}
 
-    txt = format_gbean_v3(capsule)
+    txt = format_cbean(capsule)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(txt, encoding="utf-8")
     # Round-trip check
-    rt = parse_gbean_v3_text(txt)
+    rt = parse_cbean_text(txt)
     arena = rt.plan_arenas(dims, direction="fwd")
 
     lean_ok = False
@@ -466,7 +466,7 @@ def export_and_verify_capsule_v3(
     errs: List[str] = []
     if verify_lean:
         hw = discover_hardware_spec()
-        rep = verify_gbean_v3_strict(rt, dims, hw=hw, verify_lean=True)
+        rep = verify_cbean_strict(rt, dims, hw=hw, verify_lean=True)
         lean_ok = bool(rep.passed and rep.lean_verified)
         lean_tier = str(rep.cert_tier)
         lean_ms = round(float(rep.lean_elapsed_s or 0.0) * 1000.0, 1)

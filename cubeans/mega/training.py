@@ -975,6 +975,8 @@ class ThreeMegaLlamaTrainer:
             pure-Bean ``MegaLayerLoop`` ``MK1 (Fwd+Loss) -> MK2 (Zero-Transpose Bwd) -> MK3 (ClipAdamW)``
             in 3 persistent CUDA megakernel launches.
       - ``"cublas"``: Always use the CUDA-Graph-fused cuBLASLt GEMM + Bean non-GEMMs + Bean ``MK3`` path.
+      - ``"cbean"``: Always use CUDA-Graph-fused evolved pure-Bean ``.cbean`` linear capsules
+        (``cbean_genome``) + Bean non-GEMMs + Bean ``MK3`` ``MegaClipAdamW`` (1 replay/step!).
       - ``"bean"``: Always use pure-Bean ``MK1 -> MK2 -> MK3`` persistent megakernels.
     """
 
@@ -997,6 +999,7 @@ class ThreeMegaLlamaTrainer:
         scheduling_mode: str = "static",
         num_ctas: Optional[int] = None,
         gemm_backend: str = "auto",
+        cbean_genome: Optional[Any] = None,
         use_cuda_graph: bool = True,
         use_compile: bool = True,
         seed: int = 42,
@@ -1013,8 +1016,19 @@ class ThreeMegaLlamaTrainer:
             D=D, I=intermediate_size, V=vocab_size, NUM_LAYERS=self.L,
         )
 
-        if gemm_backend not in ("auto", "cublas", "bean"):
-            raise ValueError(f"Unsupported gemm_backend={gemm_backend!r}; expected 'auto', 'cublas', or 'bean'")
+        if gemm_backend not in ("auto", "cublas", "bean", "cbean"):
+            raise ValueError(f"Unsupported gemm_backend={gemm_backend!r}; expected 'auto', 'cublas', 'bean', or 'cbean'")
+        if gemm_backend == "cbean" and cbean_genome is None:
+            raise ValueError("gemm_backend='cbean' requires cbean_genome (JointTrainableCBean or dict)")
+        self._cbean_ctx: Optional[Any] = None
+        if gemm_backend == "cbean":
+            from gemm.sparse_evo.joint_cbean import (
+                JointCBeanTrainingContext,
+                JointTrainableCBean,
+                compile_joint_cbean,
+            )
+            jc = JointTrainableCBean.from_dict(cbean_genome) if isinstance(cbean_genome, dict) else cbean_genome
+            self._cbean_ctx = JointCBeanTrainingContext(compile_joint_cbean(jc))
         if gemm_backend == "auto":
             # Default dense compute-bound BF16/FP16 GEMMs to cuBLASLt (fused in CUDA Graph with Bean ops + MK3);
             # keep pure-Bean MK1/MK2 for small-batch / explicit genome schedules!
@@ -1027,7 +1041,8 @@ class ThreeMegaLlamaTrainer:
         else:
             self.gemm_backend = gemm_backend
         self.use_cuda_graph = bool(use_cuda_graph)
-        self.use_compile = bool(use_compile)
+        # Custom autograd .cbean kernels execute directly via Bean JIT + CUDAGraph (no Dynamo graph breaks)
+        self.use_compile = False if self.gemm_backend == "cbean" else bool(use_compile)
 
         self.layers = nn.ModuleList([
             nn.ParameterDict({
@@ -1063,7 +1078,7 @@ class ThreeMegaLlamaTrainer:
         self._step_graph: Optional[torch.cuda.CUDAGraph] = None
         self._hybrid_compiled_fn: Optional[Any] = None
 
-        if self.gemm_backend == "cublas":
+        if self.gemm_backend in ("cublas", "cbean"):
             self.g_mk1 = None
             self.g_mk2 = None
             self._plan1 = None
@@ -1192,23 +1207,29 @@ class ThreeMegaLlamaTrainer:
         return a1, a2
 
     def _hybrid_fwd_loss(self, h: torch.Tensor, targets_i64: torch.Tensor) -> torch.Tensor:
-        """Hybrid cuBLASLt GEMM + Bean fused non-GEMMs (`rmsnorm`, `swiglu`, `cross_entropy`) + zero-copy SDPA."""
+        """Hybrid cuBLASLt or evolved `.cbean` GEMM + Bean fused non-GEMMs + zero-copy SDPA."""
         import torch.nn.functional as F
         from cubeans import ops
 
         B, T, NH, HD, D = self.dims["B"], self.dims["T"], self.dims["NH"], self.dims["HD"], self.dims["D"]
+        if self._cbean_ctx is not None:
+            from gemm.sparse_evo.joint_cbean import _JointCBeanLinearFn
+            jctx = self._cbean_ctx
+            lin = lambda x, w: _JointCBeanLinearFn.apply(x, w, jctx)
+        else:
+            lin = F.linear
         for p in self.layers:
             xn1 = ops.rmsnorm(h, p["norm1"], 1e-6)
-            q = F.linear(xn1, p["q"]).view(B, T, NH, HD).transpose(1, 2)
-            k = F.linear(xn1, p["k"]).view(B, T, NH, HD).transpose(1, 2)
-            v = F.linear(xn1, p["v"]).view(B, T, NH, HD).transpose(1, 2)
+            q = lin(xn1, p["q"]).view(B, T, NH, HD).transpose(1, 2)
+            k = lin(xn1, p["k"]).view(B, T, NH, HD).transpose(1, 2)
+            v = lin(xn1, p["v"]).view(B, T, NH, HD).transpose(1, 2)
             o = F.scaled_dot_product_attention(q, k, v, is_causal=True).transpose(1, 2).contiguous().view(B * T, D)
-            h2 = h + F.linear(o, p["o"])
+            h2 = h + lin(o, p["o"])
             xn2 = ops.rmsnorm(h2, p["norm2"], 1e-6)
-            g = F.linear(xn2, p["gate"])
-            u = F.linear(xn2, p["up"])
+            g = lin(xn2, p["gate"])
+            u = lin(xn2, p["up"])
             sw = ops.swiglu(g, u)
-            h = h2 + F.linear(sw, p["down"])
+            h = h2 + lin(sw, p["down"])
         hf = ops.rmsnorm(h, self.w_final, 1e-6)
         logits = F.linear(hf, self.w_lm)
         return ops.cross_entropy(logits, targets_i64)
@@ -1294,7 +1315,7 @@ class ThreeMegaLlamaTrainer:
     @torch.no_grad()
     def forward_backward(self, h_in: torch.Tensor, targets: torch.Tensor) -> float:
         """Run Fwd + Loss + Backward (populates all `p.grad` in-place, without stepping optimizer)."""
-        if self.gemm_backend == "cublas":
+        if self.gemm_backend in ("cublas", "cbean"):
             if self._hybrid_graph is not None:
                 self.h_work.copy_(h_in.contiguous())
                 self._targets_i64.copy_(targets.contiguous().long())
@@ -1320,7 +1341,7 @@ class ThreeMegaLlamaTrainer:
     @torch.no_grad()
     def step(self, h_in: torch.Tensor, targets: torch.Tensor, *, return_loss: bool = True) -> Optional[float]:
         """Execute ONE complete training step (1 single CUDA Graph replay for `Fwd+Bwd+MK3` when captured!)."""
-        if self.gemm_backend == "cublas":
+        if self.gemm_backend in ("cublas", "cbean"):
             if self._step_graph is not None:
                 self.h_work.copy_(h_in.contiguous())
                 self._targets_i64.copy_(targets.contiguous().long())

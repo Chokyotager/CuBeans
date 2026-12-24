@@ -1,0 +1,66 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "wall_budget_s": 47.25,
+  "results": [
+    {
+      "label": "PyTorch torch.compile(fullgraph) + FA2",
+      "steps_done": 80,
+      "train_wall_s": 47.25,
+      "ms_per_step": 590.68,
+      "tok_per_s": 13868.8,
+      "val_at_ref": 2.6012,
+      "val_at_wall": 2.6012,
+      "bpb_at_wall": 3.7527,
+      "final_gn": 2.5,
+      "peak_vram_gb": 7.13
+    },
+    {
+      "label": "cuBLAS GEMM + Pure-Bean Unbiased-SDPA 1/4",
+      "steps_done": 79,
+      "train_wall_s": 47.31,
+      "ms_per_step": 598.82,
+      "tok_per_s": 13680.1,
+      "val_at_ref": null,
+      "val_at_wall": 2.6195,
+      "bpb_at_wall": 3.7791,
+      "final_gn": 2.281,
+      "peak_vram_gb": 7.19
+    },
+    {
+      "label": "cuBLAS GEMM + Pure-Bean Unbiased-SDPA 1/8",
+      "steps_done": 83,
+      "train_wall_s": 47.78,
+      "ms_per_step": 575.61,
+      "tok_per_s": 14232.0,
+      "val_at_ref": 2.6027,
+      "val_at_wall": 2.6045,
+      "bpb_at_wall": 3.7576,
+      "final_gn": 1.75,
+      "peak_vram_gb": 7.16
+    },
+    {
+      "label": "100% Pure-Bean (GEMM U50/U50 + SDPA 1/8)",
+      "steps_done": 119,
+      "train_wall_s": 47.63,
+      "ms_per_step": 400.26,
+      "tok_per_s": 20466.8,
+      "val_at_ref": 2.6543,
+      "val_at_wall": 2.5895,
+      "bpb_at_wall": 3.7359,
+      "final_gn": 1.461,
+      "peak_vram_gb": 8.22
+    },
+    {
+      "label": "100% Pure-Bean (GEMM U25/U12 + SDPA 1/8)",
+      "steps_done": 151,
+      "train_wall_s": 47.26,
+      "ms_per_step": 312.99,
+      "tok_per_s": 26173.2,
+      "val_at_ref": 2.7365,
+      "val_at_wall": 2.6381,
+      "bpb_at_wall": 3.806,
+      "final_gn": 3.562,
+      "peak_vram_gb": 8.04
+    }
+  ]
+}

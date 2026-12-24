@@ -1,0 +1,42 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "n_params": 213927936,
+  "results": [
+    {
+      "label": "PyTorch torch.compile() + FA2",
+      "init_val_loss": 8.0333,
+      "final_train_loss": 5.8243,
+      "final_val_loss": 5.8253,
+      "val_drop": 2.208,
+      "ms_per_step": 118.75,
+      "tok_per_s": 34491.7,
+      "peak_vram_gb": 2.82,
+      "mean_grad_norm": 4.206,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean Drop-In (GEMM hi-acc + Global SDPA 4x)",
+      "init_val_loss": 8.0294,
+      "final_train_loss": 7.546,
+      "final_val_loss": 7.5384,
+      "val_drop": 0.491,
+      "ms_per_step": 106.72,
+      "tok_per_s": 38381.2,
+      "peak_vram_gb": 4.26,
+      "mean_grad_norm": 1.011,
+      "stable": true
+    },
+    {
+      "label": "Pure-Bean Drop-In (GEMM fastest + Global SDPA 8x)",
+      "init_val_loss": 8.0292,
+      "final_train_loss": 7.9849,
+      "final_val_loss": 7.9934,
+      "val_drop": 0.0358,
+      "ms_per_step": 90.79,
+      "tok_per_s": 45117.2,
+      "peak_vram_gb": 4.77,
+      "mean_grad_norm": 449.583,
+      "stable": true
+    }
+  ]
+}

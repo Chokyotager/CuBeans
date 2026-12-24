@@ -1,0 +1,60 @@
+{
+  "wall_budget_s": 34.45,
+  "results": [
+    {
+      "label": "PyTorch torch.compile(fullgraph) + FA2",
+      "steps_done": 120,
+      "train_wall_s": 34.45,
+      "ms_per_step": 287.07,
+      "tok_per_s": 14268.3,
+      "val_at_ref": 2.5246,
+      "val_at_wall": 2.5246,
+      "bpb_at_wall": 3.6422,
+      "final_gn": 2.828
+    },
+    {
+      "label": "Pure-Bean F01 (100% full-K lossless)",
+      "steps_done": 131,
+      "train_wall_s": 34.6,
+      "ms_per_step": 264.08,
+      "tok_per_s": 15510.2,
+      "val_at_ref": 2.5197,
+      "val_at_wall": 2.5065,
+      "bpb_at_wall": 3.6161,
+      "final_gn": 2.328
+    },
+    {
+      "label": "Pure-Bean Unbiased-75% bwd (rot 3/4 * 4/3)",
+      "steps_done": 140,
+      "train_wall_s": 34.52,
+      "ms_per_step": 246.57,
+      "tok_per_s": 16612.1,
+      "val_at_ref": 2.5589,
+      "val_at_wall": 2.5255,
+      "bpb_at_wall": 3.6435,
+      "final_gn": 2.484
+    },
+    {
+      "label": "Pure-Bean Unbiased-50% bwd (rot 1/2 * 2.0)",
+      "steps_done": 164,
+      "train_wall_s": 34.59,
+      "ms_per_step": 210.92,
+      "tok_per_s": 19419.3,
+      "val_at_ref": 2.5371,
+      "val_at_wall": 2.4859,
+      "bpb_at_wall": 3.5864,
+      "final_gn": 2.016
+    },
+    {
+      "label": "Pure-Bean Unbiased-50% dA-only (full-K dB)",
+      "steps_done": 140,
+      "train_wall_s": 34.68,
+      "ms_per_step": 247.74,
+      "tok_per_s": 16533.5,
+      "val_at_ref": 2.5748,
+      "val_at_wall": 2.5388,
+      "bpb_at_wall": 3.6627,
+      "final_gn": 2.438
+    }
+  ]
+}

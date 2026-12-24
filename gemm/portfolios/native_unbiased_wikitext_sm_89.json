@@ -1,0 +1,54 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+  "wall_budget_s": 34.74,
+  "results": [
+    {
+      "label": "PyTorch torch.compile(fullgraph) + FA2",
+      "steps_done": 120,
+      "train_wall_s": 34.74,
+      "ms_per_step": 289.48,
+      "tok_per_s": 14149.3,
+      "val_at_ref": 2.524,
+      "val_at_wall": 2.524,
+      "bpb_at_wall": 3.6413,
+      "final_gn": 2.891,
+      "peak_vram_gb": 5.31
+    },
+    {
+      "label": "Pure-Bean P08 (1.93x U50/U50, F=i8)",
+      "steps_done": 166,
+      "train_wall_s": 34.9,
+      "ms_per_step": 210.25,
+      "tok_per_s": 19481.9,
+      "val_at_ref": 2.5563,
+      "val_at_wall": 2.512,
+      "bpb_at_wall": 3.624,
+      "final_gn": 1.828,
+      "peak_vram_gb": 6.13
+    },
+    {
+      "label": "Pure-Bean P09 (2.01x U50/U50, F=f8)",
+      "steps_done": 164,
+      "train_wall_s": 34.93,
+      "ms_per_step": 212.97,
+      "tok_per_s": 19232.5,
+      "val_at_ref": 2.5472,
+      "val_at_wall": 2.5092,
+      "bpb_at_wall": 3.62,
+      "final_gn": 2.016,
+      "peak_vram_gb": 6.13
+    },
+    {
+      "label": "Pure-Bean P10 (2.05x U50/U25, muon=0.037)",
+      "steps_done": 181,
+      "train_wall_s": 34.86,
+      "ms_per_step": 192.6,
+      "tok_per_s": 21267.2,
+      "val_at_ref": 2.6102,
+      "val_at_wall": 2.5329,
+      "bpb_at_wall": 3.6542,
+      "final_gn": 2.438,
+      "peak_vram_gb": 6.16
+    }
+  ]
+}
