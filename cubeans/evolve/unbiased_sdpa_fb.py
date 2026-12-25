@@ -1170,7 +1170,10 @@ def evolve_unbiased_sdpa_fb(
     max_pers_bias: float = 0.08,
     max_mean_log_norm: float = 0.15,
     max_adam_cycle: float = 0.05,
+    max_step_var: Optional[float] = None,
     time_budget_s: float = 600.0,
+    max_evals: Optional[int] = None,
+    require_zero_spill: bool = False,
     optimizer: Any = None,
     compile_workers: int = 6,
     device: str = "cuda:0",
@@ -1257,26 +1260,39 @@ def evolve_unbiased_sdpa_fb(
         def _compile_one(cand: CBeanCapsule):
             try:
                 t0 = time.perf_counter()
-                comp = compile_unbiased_sdpa_fb(cand, require_zero_spill=False)
+                comp = compile_unbiased_sdpa_fb(cand, require_zero_spill=require_zero_spill)
                 return comp, time.perf_counter() - t0, None
             except Exception as exc:
                 return None, 0.0, exc
 
         n_workers = max(1, int(compile_workers))
+
+        def _within_budget() -> bool:
+            if (time.perf_counter() - t_start) >= time_budget_s:
+                return False
+            if max_evals is not None and (len(records) + n_failed) >= int(max_evals):
+                return False
+            return True
+
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             def _submit(k: int):
+                if max_evals is not None:
+                    rem = int(max_evals) - (len(records) + n_failed)
+                    k = max(0, min(k, rem))
+                if k <= 0:
+                    return [], []
                 b = opt.ask_batch(k)
                 return b, [pool.submit(_compile_one, it[0]) for it in b]
 
             cur_b, cur_f = _submit(n_workers)
-            while (time.perf_counter() - t_start) < time_budget_s and cur_b:
+            while _within_budget() and cur_b:
                 comp_res = [f.result() for f in cur_f]
                 nxt_b, nxt_f = ([], [])
-                if (time.perf_counter() - t_start) < time_budget_s:
+                if _within_budget() and (max_evals is None or (len(records) + n_failed + len(cur_b)) < int(max_evals)):
                     nxt_b, nxt_f = _submit(n_workers)
 
                 for (cand, tag), (comp, c_s, c_err) in zip(cur_b, comp_res):
-                    if (time.perf_counter() - t_start) >= time_budget_s:
+                    if not _within_budget():
                         break
                     fp = usdpa_fp(cand)
                     mech = str((cand.metadata or {}).get("dag_tag", "bf16"))
@@ -1300,6 +1316,7 @@ def evolve_unbiased_sdpa_fb(
                             and um["pers_bias"] <= max_pers_bias
                             and um["mean_log_norm"] <= max_mean_log_norm
                             and um["adam_cycle"] <= max_adam_cycle
+                            and (max_step_var is None or um["step_var"] <= max_step_var)
                         )
                         trainable = feas
 

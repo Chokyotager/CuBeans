@@ -37,6 +37,21 @@ from cubeans.evolve.global_sdpa_fb import (
     make_blank_slate_global_sdpa_fb_cbean,
     run_cbean_sdpa_trainable,
 )
+from cubeans.evolve.unbiased_gemm_fb import (
+    CompiledUnbiasedGemmFB,
+    UnbiasedGemmFBRecord,
+    compile_unbiased_gemm_fb,
+    evolve_unbiased_gemm_fb,
+    make_blank_slate_unbiased_gemm_fb_cbean,
+)
+from cubeans.evolve.unbiased_sdpa_fb import (
+    CompiledUnbiasedSDPAFB,
+    UnbiasedSDPAFBRecord,
+    build_sdpa_workloads,
+    compile_unbiased_sdpa_fb,
+    evolve_unbiased_sdpa_fb,
+    make_unbiased_sdpa_fb_cbean,
+)
 from cubeans.evolve.engine import AutotuneResult, EvolutionResult, ParetoEntry, autotune, evolve
 from cubeans.evolve.mega import (
     MegaEvolutionResult,
@@ -87,6 +102,8 @@ __all__ = [
     "CBeanDAGRecord",
     "CandidateOutcome",
     "CompiledCBeanDAG",
+    "CompiledUnbiasedGemmFB",
+    "CompiledUnbiasedSDPAFB",
     "EvolutionConstraints",
     "EvolutionSpace",
     "EvolutionaryOptimizer",
@@ -108,12 +125,17 @@ __all__ = [
     "SchemaOptimizerAdapter",
     "SurrogateMAPElites",
     "SurrogateMAPElitesOptimizer",
+    "UnbiasedGemmFBRecord",
+    "UnbiasedSDPAFBRecord",
     "apply_mega_genome",
     "apply_memory_policy",
     "apply_model_policy",
     "autotune",
+    "build_sdpa_workloads",
     "compile_cbean_dag",
     "compile_lossy_model",
+    "compile_unbiased_gemm_fb",
+    "compile_unbiased_sdpa_fb",
     "derive_mega_genome_schema",
     "describe_evolution_boundaries",
     "distill_sparse_recovery",
@@ -126,6 +148,8 @@ __all__ = [
     "evolve_op",
     "evolve_precision",
     "evolve_sparsity",
+    "evolve_unbiased_gemm_fb",
+    "evolve_unbiased_sdpa_fb",
     "kl_divergence_error",
     "load_cbean",
     "make_schema_proposer",

@@ -417,7 +417,7 @@ class CompiledUnbiasedGemmFB:
                 continue
             shp = tuple(_resolve_sym_dim(str(x), dim_env, meta_dims) for x in b.shape)
             env[b.name] = self._get_buf(f"f:{b.name}", shp, dev, _TORCH_DTYPE[b.dtype])
-        env["C"] = self._get_buf("out:C", (M, N), dev, torch.bfloat16)
+        env["C"] = torch.empty((M, N), device=dev, dtype=torch.bfloat16)
 
         s0 = torch.cuda.current_stream(dev).cuda_stream
         for st in self.fwd_stages:
@@ -447,8 +447,8 @@ class CompiledUnbiasedGemmFB:
                 continue
             shp = tuple(_resolve_sym_dim(str(x), dim_env, meta_dims) for x in b.shape)
             env[b.name] = self._get_buf(f"b:{b.name}", shp, dev, _TORCH_DTYPE[b.dtype])
-        env["dA"] = self._get_buf("out:dA", (M, K), dev, torch.bfloat16)
-        env["dB"] = self._get_buf("out:dB", (N, K), dev, torch.bfloat16)
+        env["dA"] = torch.empty((M, K), device=dev, dtype=torch.bfloat16)
+        env["dB"] = torch.empty((N, K), device=dev, dtype=torch.bfloat16)
 
         s0 = torch.cuda.current_stream(dev)
         s_db, (ev_pre, ev_db) = self._get_aux(dev)
@@ -828,7 +828,10 @@ def evolve_unbiased_gemm_fb(
     max_step_log_norm: float = 2.20,
     max_adam_cycle: float = 0.28,
     max_muon_cycle: float = 0.28,
+    max_step_var: Optional[float] = None,
     time_budget_s: float = 720.0,
+    max_evals: Optional[int] = None,
+    require_zero_spill: bool = False,
     optimizer: Any = None,
     compile_workers: int = 6,
     device: str = "cuda:0",
@@ -907,27 +910,40 @@ def evolve_unbiased_gemm_fb(
         def _compile_one(cand: CBeanCapsule):
             try:
                 t0 = time.perf_counter()
-                comp = compile_unbiased_gemm_fb(cand, require_zero_spill=False)
+                comp = compile_unbiased_gemm_fb(cand, require_zero_spill=require_zero_spill)
                 return comp, time.perf_counter() - t0, None
             except Exception as exc:
                 return None, 0.0, exc
 
         n_workers = max(1, int(compile_workers))
         ev0, ev1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+
+        def _within_budget() -> bool:
+            if (time.perf_counter() - t_start) >= time_budget_s:
+                return False
+            if max_evals is not None and (len(records) + n_failed) >= int(max_evals):
+                return False
+            return True
+
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             def _submit(k: int):
+                if max_evals is not None:
+                    rem = int(max_evals) - (len(records) + n_failed)
+                    k = max(0, min(k, rem))
+                if k <= 0:
+                    return [], []
                 b = opt.ask_batch(k)
                 return b, [pool.submit(_compile_one, it[0]) for it in b]
 
             cur_b, cur_f = _submit(n_workers)
-            while (time.perf_counter() - t_start) < time_budget_s and cur_b:
+            while _within_budget() and cur_b:
                 comp_res = [f.result() for f in cur_f]
                 nxt_b, nxt_f = ([], [])
-                if (time.perf_counter() - t_start) < time_budget_s:
+                if _within_budget() and (max_evals is None or (len(records) + n_failed + len(cur_b)) < int(max_evals)):
                     nxt_b, nxt_f = _submit(n_workers)
 
                 for (cand, tag), (comp, c_s, c_err) in zip(cur_b, comp_res):
-                    if (time.perf_counter() - t_start) >= time_budget_s:
+                    if not _within_budget():
                         break
                     fp = ugemm_fp(cand)
                     mech = str((cand.metadata or {}).get("dag_tag", "dense"))
@@ -952,6 +968,7 @@ def evolve_unbiased_gemm_fb(
                             and um["step_log_norm"] <= max_step_log_norm
                             and um["adam_cycle"] <= max_adam_cycle
                             and um["muon_cycle"] <= max_muon_cycle
+                            and (max_step_var is None or um["step_var"] <= max_step_var)
                         )
 
                         # Step 2: Benchmark L2-flushed speed across Llama-7B shapes (warm probe bailout on wl 0!)

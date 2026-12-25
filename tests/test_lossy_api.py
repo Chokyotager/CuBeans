@@ -413,3 +413,78 @@ def test_bean_052_sp24_and_mixed_mc_end_to_end(tmp_path: Path):
     assert cbean_p.read_text().startswith("cbean 1\n")
     reloaded = cubeans.load_cbean(cbean_p)
     assert torch.allclose(y.detach().float(), reloaded(A, B).float(), atol=2e-2, rtol=2e-2)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_universal_unbiased_metrics_api_gemm_and_sdpa(tmp_path: Path):
+    """Verify universal zero-corpus metrics (pers_bias, log_norm, adam_cycle, muon_cycle, step_var)
+    are wired into AccuracySpec, EvolvedOp.select(), evolve_op/evolve_einsum, load_cbean, and fullgraph torch.compile."""
+    spec = cubeans.AccuracySpec.universal(
+        max_pers_bias=0.12,
+        max_log_norm=0.15,
+        max_adam_cycle=0.28,
+        max_muon_cycle=0.28,
+        max_fwd_err=0.08,
+    )
+    assert spec.mode == "unbiased"
+
+    # 1. Universal Unbiased GEMM via evolve_einsum
+    gemm_op = cubeans.evolve_einsum(
+        "m k, n k -> m n",
+        shapes={"m": 512, "n": 512, "k": 512},
+        trainable=True,
+        target=spec,
+        budget=2,
+        verbose=False,
+    )
+    assert gemm_op.kind == "unbiased_gemm"
+    assert len(gemm_op.pareto) >= 1
+    pt_g = gemm_op.active
+    assert pt_g.pers_bias is not None and pt_g.mean_log_norm is not None
+    assert pt_g.adam_cycle is not None and pt_g.muon_cycle is not None and pt_g.step_var is not None
+    assert "pb=" in gemm_op.summary() and "muon=" in gemm_op.summary()
+
+    sel_g = gemm_op.select(max_pers_bias=0.20, max_log_norm=0.20, max_adam_cycle=0.35, max_muon_cycle=0.35)
+    x = torch.randn(512, 512, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    w = torch.randn(512, 512, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    fn_g = torch.compile(lambda a, b: (sel_g(a, b).float() ** 2).mean(), fullgraph=True)
+    loss_g = fn_g(x, w)
+    loss_g.backward()
+    assert torch.isfinite(loss_g).item() and torch.isfinite(x.grad).all() and torch.isfinite(w.grad).all()
+
+    gp = sel_g.save(tmp_path / "unbiased_gemm.cbean")
+    assert gp.read_text().startswith("cbean 1\n")
+    rg = cubeans.load_cbean(gp)
+    assert rg.kind == "unbiased_gemm" and rg.active.pers_bias is not None
+
+    # 2. Universal Unbiased SDPA via evolve_op
+    Q = torch.randn(1, 4, 512, 128, device="cuda", dtype=torch.bfloat16)
+    K = torch.randn(1, 4, 512, 128, device="cuda", dtype=torch.bfloat16)
+    V = torch.randn(1, 4, 512, 128, device="cuda", dtype=torch.bfloat16)
+    sdpa_op = cubeans.evolve_op(
+        lambda q, k, v: F.scaled_dot_product_attention(q, k, v, is_causal=True),
+        (Q, K, V),
+        name="test_usdpa_api",
+        trainable=True,
+        target=spec,
+        budget=2,
+        verbose=False,
+    )
+    assert sdpa_op.kind == "unbiased_sdpa"
+    assert len(sdpa_op.pareto) >= 1
+    pt_s = sdpa_op.active
+    assert pt_s.pers_bias is not None and pt_s.fwd_err is not None and pt_s.adam_cycle is not None
+
+    sel_s = sdpa_op.select(max_pers_bias=0.08, max_fwd_err=0.08, max_log_norm=0.15)
+    q_ = Q.detach().clone().requires_grad_(True)
+    k_ = K.detach().clone().requires_grad_(True)
+    v_ = V.detach().clone().requires_grad_(True)
+    fn_s = torch.compile(lambda a, b, c: (sel_s(a, b, c).float() ** 2).mean(), fullgraph=True)
+    loss_s = fn_s(q_, k_, v_)
+    loss_s.backward()
+    assert torch.isfinite(loss_s).item() and torch.isfinite(q_.grad).all() and torch.isfinite(k_.grad).all() and torch.isfinite(v_.grad).all()
+
+    sp = sel_s.save(tmp_path / "unbiased_sdpa.cbean")
+    assert sp.read_text().startswith("cbean 1\n")
+    rs = cubeans.load_cbean(sp)
+    assert rs.kind == "unbiased_sdpa" and rs.active.pers_bias is not None
