@@ -33,13 +33,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout CuBeans (with pinned Bean submodule)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Optionally override external/Bean with upstream ref
         if: ${{ github.event.inputs.bean_ref != '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: Chokyotager/Bean
           ref: ${{ github.event.inputs.bean_ref }}

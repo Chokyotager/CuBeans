@@ -26,10 +26,10 @@ jobs:
         python-version: ["3.10", "3.11", "3.12"]
     steps:
       - name: Checkout CuBeans
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -67,12 +67,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout CuBeans (with Bean submodule)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -85,7 +85,7 @@ jobs:
           python -m pip install --no-deps -e .
 
       - name: Syntax check all Python sources
-        run: python -m compileall -q cubeans tests
+        run: python -m compileall -q cubean cubeans tests
 
       - name: Run CPU CI suite (176 specs + 8 MegaGraphs across sm_80/sm_89/sm_90 + CPU ops/optim)
         env:

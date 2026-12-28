@@ -23,13 +23,12 @@ __version__ = "0.1.0a1"
 from cubeans import library, runtime
 from cubeans.library import KernelSpecInfo, list_kernels, resolve_spec
 from cubeans.runtime import (
-    CUDAGraphModule,
-    capture_cuda_graph,
     get_default_cache,
     get_hardware_summary as hardware_info,
 )
 
 try:
+    from cubeans.runtime.cuda_graph import CUDAGraphModule, capture_cuda_graph
     from cubeans import bench, evolve as _evolve_mod, integrations, mega, nn, ops, optim
     from cubeans.bench import BenchmarkReport, benchmark
     from cubeans.evolve import (

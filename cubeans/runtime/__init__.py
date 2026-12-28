@@ -1,7 +1,6 @@
 """CuBeans host JIT runtime, persistent cache, hardware probing, and 4-tier fallback dispatch."""
 
 from cubeans.runtime.cache import DiskCache, get_cache_dir, get_default_cache
-from cubeans.runtime.cuda_graph import CUDAGraphModule, capture_cuda_graph
 from cubeans.runtime.dispatch import (
     DispatchDecision,
     DispatchTier,
@@ -16,14 +15,20 @@ from cubeans.runtime.jit import (
     get_bean_version,
 )
 
+try:
+    from cubeans.runtime.cuda_graph import CUDAGraphModule, capture_cuda_graph
+    _HAS_CUDA_GRAPH = True
+except ModuleNotFoundError as _e:
+    if _e.name != "torch":
+        raise
+    _HAS_CUDA_GRAPH = False
+
 __all__ = [
     "BeanJITKernel",
-    "CUDAGraphModule",
     "DiskCache",
     "DispatchDecision",
     "DispatchTier",
     "HardwareSummary",
-    "capture_cuda_graph",
     "compile_kernel",
     "ensure_bean_on_path",
     "get_bean_version",
@@ -32,3 +37,5 @@ __all__ = [
     "get_hardware_summary",
     "select_schedule",
 ]
+if _HAS_CUDA_GRAPH:
+    __all__.extend(["CUDAGraphModule", "capture_cuda_graph"])
