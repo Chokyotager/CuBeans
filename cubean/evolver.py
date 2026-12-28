@@ -1027,7 +1027,7 @@ def evolve_bean_kernel(
                     # Exact Parallel Tempering replica exchange (2 even/odd sweeps on TRUE GPU energies)
                     for sw in range(2):
                         for ri in range((emc_round + sw) % 2, n_rep - 1, 2):
-                            la = (emc_betas[ri] - emc_betas[ri + 1]) * (rep_e[ri + 1] - rep_e[ri])
+                            la = (emc_betas[ri] - emc_betas[ri + 1]) * (rep_e[ri] - rep_e[ri + 1])
                             if la >= 0.0 or math.log(max(rng.random(), 1e-12)) < la:
                                 rep_q[ri], rep_q[ri + 1] = rep_q[ri + 1], rep_q[ri]
                                 rep_e[ri], rep_e[ri + 1] = rep_e[ri + 1], rep_e[ri]
