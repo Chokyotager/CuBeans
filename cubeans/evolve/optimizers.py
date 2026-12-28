@@ -1093,7 +1093,7 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
         self._pt_round += 1
         for sw in range(2):
             for idx in range((self._pt_round + sw) % 2, self.n_replicas - 1, 2):
-                la = (self._betas[idx] - self._betas[idx + 1]) * (self._rep_e[idx + 1] - self._rep_e[idx])
+                la = (self._betas[idx] - self._betas[idx + 1]) * (self._rep_e[idx] - self._rep_e[idx + 1])
                 swapped = (la >= 0.0) or (math.log(max(self._rng.random(), 1e-12)) < la)
                 self._swap_ema[idx] = 0.85 * self._swap_ema[idx] + 0.15 * (1.0 if swapped else 0.0)
                 if swapped:
