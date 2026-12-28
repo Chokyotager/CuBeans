@@ -219,3 +219,19 @@ def test_integrations_fx_and_cli_on_cpu():
         check=True,
     )
     assert "norm/rmsnorm_fwd" in res.stdout
+
+
+@pytest.mark.parametrize("draw, expected_swaps", [(0.25, 1), (0.75, 0)])
+def test_pt_emc_replica_exchange_probability(monkeypatch, draw, expected_swaps):
+    space = cubeans.EvolutionSpace(seeds=[1.0], fingerprint_fn=str, mutate_fn=lambda x, rng: 2.0)
+    opt = cubeans.PTEMCSurrogateOptimizer(n_replicas=2, t_min=0.5, t_max=1.0).bind(space)
+
+    # Seed both replicas, then improve only the cold one with the first batch slot.
+    seed, _ = opt.ask()
+    opt.tell(seed, cubeans.CandidateOutcome(str(seed), fitness=seed, error=0.0, trainable=True))
+    candidate, _ = opt.ask_batch(1)[0]
+    monkeypatch.setattr(opt._rng, "random", lambda: draw)
+    opt.tell(candidate, cubeans.CandidateOutcome(str(candidate), fitness=candidate, error=0.0, trainable=True))
+
+    # With inverse temperatures 2 and 1, the joint weight goes from 2**2 * 1 to 1**2 * 2.
+    assert opt.stats()["pt_swaps"] == expected_swaps
