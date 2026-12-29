@@ -943,6 +943,7 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
         self._betas: List[float] = [1.0 / t for t in self._temps]
         self._rep_cands: List[Any] = [space.seeds[r % len(space.seeds)] for r in range(self.n_replicas)]
         self._rep_e: List[float] = [8.0] * self.n_replicas
+        self._failed_seeds: set[str] = set()
         self._fp_to_replica: Dict[str, int] = {}
         self._swap_ema: List[float] = [0.30] * max(1, self.n_replicas - 1)
         self._pt_round: int = 0
@@ -1063,6 +1064,18 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
         cand_e = self._energy(outcome)
         ri = self._fp_to_replica.pop(outcome.fingerprint, None)
 
+        # Seeds can already occupy several replicas before their evaluation returns.
+        # Keep searching if none passed yet, then retire all copies of a failed seed.
+        if ri is None and outcome.failed and self._last_op_by_fp.get(outcome.fingerprint, "seed") == "seed":
+            self._failed_seeds.add(outcome.fingerprint)
+        if self._failed_seeds and self._archive:
+            replacement, record = min(self._archive.values(), key=lambda row: self._energy(row[1]))
+            for idx, current in enumerate(self._rep_cands):
+                if space.fingerprint_fn(current) in self._failed_seeds:
+                    self._rep_cands[idx] = replacement
+                    self._rep_e[idx] = self._energy(record)
+            self._failed_seeds.clear()
+
         # Update 2D feasible Pareto hypervolume tracker (prune to exact frontier -> O(1) even after 5,000+ evals!)
         if not outcome.failed and outcome.feasible:
             self._pareto_pts_2d.append((-math.log(max(float(outcome.fitness), 1e-3)), float(outcome.error)))
@@ -1093,7 +1106,7 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
 
         # 1. Exact single-replica Metropolis-Hastings acceptance on true GPU energy
         de = cand_e - self._rep_e[ri]
-        if de <= 0.0 or (not outcome.failed and math.log(max(self._rng.random(), 1e-12)) < -self._betas[ri] * de):
+        if not outcome.failed and (de <= 0.0 or math.log(max(self._rng.random(), 1e-12)) < -self._betas[ri] * de):
             self._rep_cands[ri] = candidate
             self._rep_e[ri] = cand_e
             self._mh_accepts += 1

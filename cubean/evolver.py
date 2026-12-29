@@ -22,7 +22,7 @@ import queue
 import random
 import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from cubean import CHECKPOINTS_DIR, REPO_ROOT
 from cubean.bean_engine import (
@@ -796,6 +796,22 @@ def evolve_bean_kernel(
                             rep_q[ri][d] = rng.randrange(dims_vec[d])
                     rep_e[ri] = 6.0
 
+                # Starts are installed before validation. Replace rejected copies as
+                # soon as there is a measured alternative, regardless of batch order.
+                failed_starts: set[Tuple[int, ...]] = set()
+
+                def _retire_failed_starts(evals: Iterable[Optional[ScheduleEval]]) -> None:
+                    for ev in evals:
+                        if ev is not None and not ev.passed and ev.q_vec in rep_q:
+                            failed_starts.add(tuple(ev.q_vec))
+                    if failed_starts and best_ev.passed:
+                        for idx, q in enumerate(rep_q):
+                            if tuple(q) in failed_starts:
+                                rep_q[idx] = list(best_ev.q_vec)
+                                rep_e[idx] = math.log(max(best_ev.cand_ms, 1e-6))
+                        failed_starts.clear()
+
+                _retire_failed_starts((seed_ev, hp_seed_ev))
                 batch_meta_map: Dict[Tuple[int, ...], Tuple[str, int, int, int]] = {}
                 next_pair_id = 0
 
@@ -1011,7 +1027,7 @@ def evolve_bean_kernel(
                         if len(items) == 2 and items[0][0] != items[1][0]:
                             (r1, ev1, e1), (r2, ev2, e2) = items[0], items[1]
                             la = -emc_betas[r1] * (e1 - rep_e[r1]) - emc_betas[r2] * (e2 - rep_e[r2])
-                            if la >= 0.0 or (ev1.passed and ev2.passed and math.log(max(rng.random(), 1e-12)) < la):
+                            if ev1.passed and ev2.passed and (la >= 0.0 or math.log(max(rng.random(), 1e-12)) < la):
                                 rep_q[r1], rep_e[r1] = list(ev1.q_vec), e1
                                 rep_q[r2], rep_e[r2] = list(ev2.q_vec), e2
                         else:
@@ -1020,9 +1036,11 @@ def evolve_bean_kernel(
                     # Exact single-replica MH updates (snooker, Gibbs mutation, elite crossover)
                     for ri, ev, cand_e in singles:
                         de = cand_e - rep_e[ri]
-                        if de <= 0.0 or (ev.passed and math.log(max(rng.random(), 1e-12)) < -emc_betas[ri] * de):
+                        if ev.passed and (de <= 0.0 or math.log(max(rng.random(), 1e-12)) < -emc_betas[ri] * de):
                             rep_q[ri] = list(ev.q_vec)
                             rep_e[ri] = cand_e
+
+                    _retire_failed_starts(ev for ev, _, _, _ in batch_res)
 
                     # Exact Parallel Tempering replica exchange (2 even/odd sweeps on TRUE GPU energies)
                     for sw in range(2):
