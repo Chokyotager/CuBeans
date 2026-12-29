@@ -235,3 +235,27 @@ def test_pt_emc_replica_exchange_probability(monkeypatch, draw, expected_swaps):
 
     # With inverse temperatures 2 and 1, the joint weight goes from 2**2 * 1 to 1**2 * 2.
     assert opt.stats()["pt_swaps"] == expected_swaps
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_pareto_front_by_fidelity(reverse):
+    space = cubeans.EvolutionSpace(seeds=["a"], fingerprint_fn=str, mutate_fn=lambda x, rng: "b")
+    opt = cubeans.RandomSearchOptimizer().bind(space)
+    screen = cubeans.CandidateOutcome("a", fitness=1.04, error=0.0, fidelity="screen")
+    full_a = cubeans.CandidateOutcome("a", fitness=0.99, error=0.0)
+    full_b = cubeans.CandidateOutcome("b", fitness=1.01, error=0.0)
+    rows = [screen, full_a, full_b]
+    for outcome in reversed(rows) if reverse else rows:
+        opt.tell(outcome.fingerprint, outcome)
+
+    # The faster screen for a must not hide its full measurement or dominate b.
+    assert opt.pareto_front(fidelity="full") == [full_b]
+    assert opt.pareto_front(fidelity="screen") == [screen]
+    assert opt.pareto_front() == [screen]
+
+
+def test_pareto_front_missing_fidelity():
+    space = cubeans.EvolutionSpace(seeds=["a"], fingerprint_fn=str, mutate_fn=lambda x, rng: "b")
+    opt = cubeans.RandomSearchOptimizer().bind(space)
+    opt.tell("a", cubeans.CandidateOutcome("a", fitness=1.04, error=0.0, fidelity="screen"))
+    assert opt.pareto_front(fidelity="full") == []

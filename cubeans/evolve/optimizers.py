@@ -180,9 +180,18 @@ class EvolutionaryOptimizer(ABC):
     def _on_tell(self, candidate: Any, outcome: CandidateOutcome) -> None:
         """Subclass hook called on every `tell()`."""
 
-    def pareto_front(self) -> List[CandidateOutcome]:
-        """Return 2D non-dominated frontier (maximize `fitness`, minimize `error`)."""
-        pool = [o for o in self._outcomes if o.feasible] or list(self._outcomes)
+    def pareto_front(self, *, fidelity: Optional[str] = None) -> List[CandidateOutcome]:
+        """Return the non-dominated frontier, maximizing fitness and minimizing error.
+
+        Pass `fidelity="full"` to exclude screening scores before comparing
+        candidates or repeated measurements. By default all levels compete.
+        Within the selected level, fall back to infeasible results only when
+        none are feasible. An unobserved level returns an empty list.
+        """
+        outcomes = self._outcomes
+        if fidelity is not None:
+            outcomes = [o for o in outcomes if o.fidelity == fidelity]
+        pool = [o for o in outcomes if o.feasible] or outcomes
         by_fp: Dict[str, CandidateOutcome] = {}
         for o in pool:
             prev = by_fp.get(o.fingerprint)
