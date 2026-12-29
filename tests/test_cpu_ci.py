@@ -13,6 +13,7 @@ Verifies:
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import subprocess
@@ -235,6 +236,52 @@ def test_pt_emc_replica_exchange_probability(monkeypatch, draw, expected_swaps):
 
     # With inverse temperatures 2 and 1, the joint weight goes from 2**2 * 1 to 1**2 * 2.
     assert opt.stats()["pt_swaps"] == expected_swaps
+
+
+def test_pt_emc_failed_proposal_cannot_fill_empty_replica():
+    parents = set()
+    ids = itertools.count(1)
+
+    def mutate(parent, rng):
+        parents.add(parent)
+        return next(ids)
+
+    space = cubeans.EvolutionSpace(seeds=[0], fingerprint_fn=str, mutate_fn=mutate)
+    opt = cubeans.PTEMCSurrogateOptimizer(n_replicas=3).bind(space)
+    seed, _ = opt.ask()
+    opt.tell(seed, cubeans.CandidateOutcome(str(seed), fitness=1.0, error=0.0))
+
+    # The seed fills two slots. The hot slot still has the same energy as a failure.
+    (cold, _), (hot, _) = opt.ask_batch(2)
+    opt.tell(hot, cubeans.CandidateOutcome(str(hot), fitness=0.0, error=99.0, feasible=False, failed=True))
+    assert opt.stats()["n_failed"] == 1
+    assert opt.stats()["mh_accepts"] == 0
+    opt.tell(cold, cubeans.CandidateOutcome(str(cold), fitness=1.0, error=0.0))
+
+    parents.clear()
+    assert len(opt.ask_batch(3)) == 3
+    assert hot not in parents
+
+
+@pytest.mark.parametrize("failed_first", [False, True])
+def test_pt_emc_retires_failed_seed_when_a_replacement_is_available(failed_first):
+    parents = []
+
+    def mutate(parent, rng):
+        parents.append(parent)
+        return str(len(parents))
+
+    space = cubeans.EvolutionSpace(seeds=["good", "bad"], fingerprint_fn=str, mutate_fn=mutate)
+    opt = cubeans.PTEMCSurrogateOptimizer(n_replicas=6).bind(space)
+    batch = opt.ask_batch(2)
+    for seed, _ in reversed(batch) if failed_first else batch:
+        bad = seed == "bad"
+        opt.tell(seed, cubeans.CandidateOutcome(seed, fitness=1.0, error=0.0, feasible=not bad, failed=bad))
+
+    assert opt.stats()["n_failed"] == 1
+    assert len(opt.ask_batch(6)) == 6
+    assert "good" in parents
+    assert "bad" not in parents
 
 
 @pytest.mark.parametrize("reverse", [False, True])
