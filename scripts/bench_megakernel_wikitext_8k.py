@@ -11,6 +11,7 @@ from __future__ import annotations
 import gc
 import json
 import math
+from pathlib import Path
 import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,7 +36,7 @@ from gemm.sparse_evo.stage1_pareto import PORTFOLIOS_DIR
 ensure_bean_on_path()
 from bean_cbean import parse_cbean_text
 
-sys.path.insert(0, "/data/c/CuBeans/scripts")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_evolved_usdpa_wikitext_8k import (
     LlamaModelFull,
     _USDPA_PHASE,

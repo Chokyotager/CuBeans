@@ -23,8 +23,11 @@ import random
 import sys
 from typing import Optional
 
+import pytest
 import torch
 import torch.nn.functional as F
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:

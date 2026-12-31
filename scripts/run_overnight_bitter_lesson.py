@@ -12,7 +12,7 @@ Phase 3 (~3.75h):
 Phase 4 (~5.0h):
   Joint Trainable Lossy SDPA `.cbean` (100% free rein across BF16/FP16/FP8, RMSE <= 0.45, cos >= 0.92 vs FlashAttention-2)
 
-Checkpoints continuously to `/data/c/CuBeans/gemm/portfolios/` and supports seamless resume.
+Checkpoints continuously to `gemm/portfolios/` and supports seamless resume.
 """
 
 from __future__ import annotations

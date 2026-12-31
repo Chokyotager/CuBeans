@@ -792,7 +792,7 @@ def run_qwen15b_bf16_evolution(
     model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.bfloat16, local_files_only=True).cuda().eval()
 
     # Use genuinely diverse, non-repeating real text + code from the workspace so A_cal and A_val are full-rank!
-    repo_root = Path("/data/c/CuBeans")
+    repo_root = Path(__file__).resolve().parents[1]
     cal_chunks: List[str] = []
     val_chunks: List[str] = []
     src_files = sorted(list((repo_root / "gemm").glob("*.py")) + list((repo_root / "cubeans").rglob("*.py")) + list(repo_root.glob("*.md")))

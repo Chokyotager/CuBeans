@@ -1,7 +1,7 @@
 NVCC := $(shell if [ -x /usr/local/cuda/bin/nvcc ]; then echo /usr/local/cuda/bin/nvcc; else command -v nvcc; fi)
 ARCH ?= native
 LDFLAGS := -lnvrtc -lcuda
-PY_TORCH ?= $(shell if [ -x /home/hilbert/miniconda3/envs/distogram/bin/python3 ]; then echo /home/hilbert/miniconda3/envs/distogram/bin/python3; else echo python3; fi)
+PY_TORCH ?= python3
 
 BIN_DIR := build
 TARGETS := $(BIN_DIR)/libcubean_evo_worker.so

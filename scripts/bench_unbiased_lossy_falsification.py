@@ -34,7 +34,7 @@ from bean_cbean import parse_cbean_text
 from gemm.sparse_evo.stage1_pareto import PORTFOLIOS_DIR
 
 import sys
-sys.path.insert(0, "/data/c/CuBeans/scripts")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_llama_gemm_only_fa2 import _patch_scale_floor_1e12, _precompute_rope
 from bench_llama_wikitext_wallclock import eval_val_loss, load_wikitext103_bytes
 
