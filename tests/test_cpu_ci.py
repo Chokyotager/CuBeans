@@ -306,3 +306,37 @@ def test_pareto_front_missing_fidelity():
     opt = cubeans.RandomSearchOptimizer().bind(space)
     opt.tell("a", cubeans.CandidateOutcome("a", fitness=1.04, error=0.0, fidelity="screen"))
     assert opt.pareto_front(fidelity="full") == []
+
+
+@pytest.mark.parametrize("spill_bytes", [0, 32])
+def test_jit_memory_cache_respects_zero_spill(tmp_path, monkeypatch, spill_bytes):
+    from unittest.mock import Mock
+
+    from cubeans.runtime import jit
+    from cubeans.runtime.cache import DiskCache
+    from cubeans.runtime.dispatch import HardwareSummary
+
+    def fake_nvcc(args, **kwargs):
+        Path(args[args.index("-o") + 1]).touch()
+        return subprocess.CompletedProcess(args, 0, stderr=f"{spill_bytes} bytes spill stores")
+
+    monkeypatch.setattr(jit, "_MEM_CACHE", {})
+    monkeypatch.setattr(jit, "get_bean_version", lambda: "test")
+    monkeypatch.setattr(jit, "subprocess", Mock(run=fake_nvcc))
+    monkeypatch.setattr(jit.ct, "CDLL", Mock())
+    hw = HardwareSummary("cuda", "sm_89", "mock", 80, 49152, True, "nvcc")
+
+    def compile_rmsnorm(require_zero_spill):
+        return jit.compile_kernel(
+            "norm/rmsnorm_fwd", hw=hw, cache=DiskCache(tmp_path), q_vec=[0],
+            require_zero_spill=require_zero_spill,
+        )
+
+    cached = compile_rmsnorm(False)
+    assert cached.spill_bytes == spill_bytes
+    assert compile_rmsnorm(False) is cached
+    if spill_bytes:
+        with pytest.raises(RuntimeError, match="Zero-spill gate rejected"):
+            compile_rmsnorm(True)
+    else:
+        assert compile_rmsnorm(True) is cached

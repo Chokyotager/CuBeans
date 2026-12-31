@@ -425,8 +425,9 @@ def compile_kernel(
     mem_key = f"{bean_ver}:{hw.arch}:{spec_info.spec_hash}:{sched_hash}:{dtype}:{verify_strict}"
 
     with _MEM_LOCK:
-        if mem_key in _MEM_CACHE:
-            return _MEM_CACHE[mem_key]
+        cached = _MEM_CACHE.get(mem_key)
+        if cached is not None and (not require_zero_spill or cached.spill_bytes == 0):
+            return cached
 
     so_path, meta_path = cache.kernel_paths(
         bean_ver=bean_ver,
