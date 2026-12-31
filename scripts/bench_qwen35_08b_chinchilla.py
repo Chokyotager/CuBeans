@@ -18,6 +18,7 @@ import gc
 import json
 import logging
 import math
+import os
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -128,8 +129,9 @@ def replace_qwen_linears(model: nn.Module, mid: int) -> int:
 # ============================================================================
 
 def load_tokenized_wikitext(tok, seq_len: int = 1024, n_train: int = 240, n_val: int = 24, device: torch.device = torch.device("cuda:0")):
-    tr_txt = Path("/data/c/CuBeans/data/wikitext103_train.txt").read_text(encoding="utf-8")[:4_000_000]
-    va_txt = Path("/data/c/CuBeans/data/wikitext103_val.txt").read_text(encoding="utf-8")
+    data_dir = Path(os.environ.get("CUBEANS_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
+    tr_txt = (data_dir / "wikitext103_train.txt").read_text(encoding="utf-8")[:4_000_000]
+    va_txt = (data_dir / "wikitext103_val.txt").read_text(encoding="utf-8")
     tr_ids = tok.encode(tr_txt, add_special_tokens=False)
     va_ids = tok.encode(va_txt, add_special_tokens=False)
     L = seq_len + 1

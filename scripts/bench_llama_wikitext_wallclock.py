@@ -14,6 +14,7 @@ from __future__ import annotations
 import gc
 import json
 import math
+import os
 from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -30,7 +31,7 @@ from bean_cbean import parse_cbean_text
 from gemm.sparse_evo.stage1_pareto import PORTFOLIOS_DIR
 
 import sys
-sys.path.insert(0, "/data/c/CuBeans/scripts")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_llama_gemm_only_fa2 import (
     LlamaModel,
     _GEMM_REGISTRY,
@@ -59,7 +60,7 @@ def load_wikitext103_bytes(
         arr = torch.frombuffer(bytearray(raw[:need]), dtype=torch.uint8).to(torch.long).view(n_seqs, seq_len + 1)
         return arr.to(device=device)
 
-    data_dir = Path("/data/c/CuBeans/data")
+    data_dir = Path(os.environ.get("CUBEANS_DATA_DIR", Path(__file__).resolve().parent.parent / "data"))
     return _load(data_dir / "wikitext103_train.txt", n_train), _load(data_dir / "wikitext103_val.txt", n_val)
 
 

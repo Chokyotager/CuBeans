@@ -1,7 +1,8 @@
 # CuBeans Design & Architecture
 
-**Workspace**: `/data/c/CuBeans`  
-**Compiler & Formal Verifier Backend**: Unmodified upstream **[Bean](https://github.com/Chokyotager/Bean)** (`v0.3`).
+**Repository Layout**: paths below are relative to the repository root.
+
+**Compiler & Formal Verifier Backend**: Unmodified upstream **[Bean](https://github.com/Chokyotager/Bean)** (`v0.5.2`).
 
 ---
 
@@ -36,7 +37,7 @@ cubeans/
 ├── cli.py                      # `cubeans` CLI entrypoint
 ├── library/
 │   ├── __init__.py             # Spec discovery, resolution, and catalog builder
-│   └── catalog.json            # 143 specs + harvested 0-spill evolved schedules
+│   └── catalog.json            # 180 specs (179 evolved) + harvested 0-spill schedules
 ├── runtime/
 │   ├── cache.py                # Persistent disk cache (~/.cache/cubeans/<bean_ver>/<arch>/...)
 │   ├── dispatch.py             # Live HardwareSpec probe + 4-tier graceful fallback chain

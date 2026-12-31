@@ -1124,7 +1124,7 @@ def run_qwen15b_fp8_i8_evolution(
     tok = AutoTokenizer.from_pretrained(model_id, local_files_only=True)
     model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.bfloat16, local_files_only=True).cuda().eval()
 
-    repo_root = Path("/data/c/CuBeans")
+    repo_root = Path(__file__).resolve().parents[1]
     src_files = sorted(
         list((repo_root / "gemm").glob("*.py"))
         + list((repo_root / "cubeans").rglob("*.py"))

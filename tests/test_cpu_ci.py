@@ -32,6 +32,34 @@ from cubeans.runtime.jit import ensure_bean_on_path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def test_pretrain_corpus_requires_checkout(tmp_path, monkeypatch):
+    from gemm import evolve_pretrain
+
+    module = tmp_path / "site-packages/gemm/evolve_pretrain.py"
+    module.parent.mkdir(parents=True)
+    module.touch()
+    monkeypatch.setattr(evolve_pretrain, "__file__", str(module))
+    with pytest.raises(ValueError, match="CuBeans source checkout"):
+        evolve_pretrain.load_workspace_byte_corpus()
+
+
+def test_pretrain_corpus_excludes_environments_and_builds(tmp_path):
+    from gemm.evolve_pretrain import _workspace_corpus_files
+
+    expected = ["README.md", "external/Bean/src/compiler.py", "gemm/evolve_pretrain.py", "specs/foo.bean"]
+    excluded = [
+        "pyproject.toml", "other/library.py", "external/other/file.py", "gemm/build/file.c",
+        "gemm/.venv/module.py", "gemm/venv/module.py", "gemm/custom/pyvenv.cfg",
+        "gemm/custom/lib/module.py", "gemm/site-packages/dependency.py",
+    ]
+    for name in expected + excluded:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (tmp_path / "gemm/link.py").symlink_to(tmp_path / "other/library.py")
+    assert _workspace_corpus_files(tmp_path) == sorted(tmp_path / name for name in expected)
+
+
 def test_catalog_all_specs_parse_and_typecheck():
     """Every cataloged `.bean` spec must exist, parse, and typecheck cleanly with Bean."""
     ensure_bean_on_path()

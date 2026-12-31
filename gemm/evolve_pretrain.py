@@ -28,6 +28,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import json
 import math
+import os
 from pathlib import Path
 import random
 import tempfile
@@ -439,17 +440,36 @@ class ByteTransformerLM(nn.Module):
 
 
 # ============================================================================
-# 5. Real 40 MB Workspace Code/Lean/CUDA Byte Corpus (Strict File-Level Split)
+# 5. Workspace Code/Lean/CUDA Byte Corpus (Strict File-Level Split)
 # ============================================================================
 
-def load_workspace_byte_corpus(root: Path = Path("/data/c/CuBeans")) -> Tuple[torch.Tensor, torch.Tensor]:
-    files = sorted(
-        p for p in root.rglob("*")
-        if p.suffix in (".py", ".lean", ".md", ".bean", ".cu", ".h", ".c")
-        and ".git" not in p.parts
-        and "build" not in p.parts
-        and p.is_file()
-    )
+def _workspace_corpus_files(root: Path) -> List[Path]:
+    if not (root / "pyproject.toml").is_file() or not (root / "gemm/evolve_pretrain.py").is_file():
+        raise ValueError(f"Expected a CuBeans source checkout at {root}")
+
+    sources = {"cubean", "cubeans", "docs", "external", "gemm", "scripts", "specs", "tests", "tier1", "verify"}
+    files = []
+    for directory, dirs, names in os.walk(root):
+        base = Path(directory)
+        if base == root:
+            dirs[:] = [d for d in dirs if d in sources]
+            names = ["README.md", "DESIGN.md"]
+        elif base == root / "external":
+            dirs[:] = [d for d in dirs if d == "Bean"]
+            continue
+        if "pyvenv.cfg" in names:
+            dirs.clear()
+            continue
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in {"build", "venv", "site-packages", "__pycache__"}]
+        for name in names:
+            path = base / name
+            if path.suffix in (".py", ".lean", ".md", ".bean", ".cu", ".h", ".c") and not path.is_symlink() and path.is_file():
+                files.append(path)
+    return sorted(files)
+
+
+def load_workspace_byte_corpus(root: Optional[Path] = None) -> Tuple[torch.Tensor, torch.Tensor]:
+    files = _workspace_corpus_files(root if root is not None else Path(__file__).resolve().parents[1])
     train_bytes = bytearray()
     val_bytes = bytearray()
     for i, fp in enumerate(files):
@@ -703,7 +723,7 @@ def evolve_pretraining_multipliers(
     out_json: str = "gemm/portfolios/pretrain_bitter_lesson_sm_89.json",
 ) -> Dict[str, Any]:
     rng = random.Random(seed)
-    print("Compiling pure-Bean zero-sync kernels & loading 40 MB workspace byte corpus...")
+    print("Compiling pure-Bean zero-sync kernels & loading workspace byte corpus...")
     _get_pt_kernels()
     train_data, val_data = load_workspace_byte_corpus()
     print(f"Corpus: train={train_data.numel()/1e6:.2f}M bytes, val={val_data.numel()/1e6:.2f}M bytes")

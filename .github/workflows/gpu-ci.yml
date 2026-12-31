@@ -45,16 +45,21 @@ jobs:
           ref: ${{ github.event.inputs.bean_ref }}
           path: external/Bean
 
-      - name: Print GPU & toolchain info
+      - name: Check GPU and toolchain availability
         run: |
           nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
           nvcc --version | tail -n 2
-          python3 -c "import torch; print('torch:', torch.__version__, 'cuda:', torch.version.cuda, 'avail:', torch.cuda.is_available())"
+          python3 - <<'PY'
+          import torch
+          print("torch:", torch.__version__, "cuda:", torch.version.cuda)
+          if not torch.cuda.is_available():
+              raise SystemExit("GPU CI requires a CUDA device visible to PyTorch")
+          PY
 
       - name: Run CPU + GPU test suites
         run: |
           if [ -n "${{ github.event.inputs.test_filter }}" ]; then
-            pytest -v tests/test_cpu_ci.py tests/test_cubeans_package.py -k "${{ github.event.inputs.test_filter }}"
+            python3 -m pytest -v tests/test_cpu_ci.py tests/test_cubeans_package.py -k "${{ github.event.inputs.test_filter }}"
           else
-            pytest -v tests/test_cpu_ci.py tests/test_cubeans_package.py tests/test_new_primitives_v03.py tests/test_model_training.py
+            python3 -m pytest -v tests/test_cpu_ci.py tests/test_cubeans_package.py tests/test_new_primitives_v03.py tests/test_model_training.py
           fi
