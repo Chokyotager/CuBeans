@@ -5,6 +5,7 @@ Layout under `~/.cache/cubeans` (or `$CUBEANS_CACHE_DIR`):
     kernels/<bean_ver>/<arch>/<spec_hash>_<sched_hash>_<dtype>.so
     kernels/<bean_ver>/<arch>/<spec_hash>_<sched_hash>_<dtype>.meta.json
     tuned/schedules.json
+    tuned/schedules.lock
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import tempfile
 from typing import Any, Dict, Optional
 
 
@@ -24,8 +26,24 @@ def get_cache_dir() -> Path:
     return base
 
 
+def _write_json(path: Path, data: Dict[str, Any], *, sort_keys: bool = False) -> None:
+    # A unique sibling keeps replacement atomic even for writers in the same process.
+    tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False)
+    try:
+        with tmp:
+            json.dump(data, tmp, indent=2, sort_keys=sort_keys)
+            tmp.write("\n")
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def _version(st: os.stat_result) -> tuple[int, int, int, int]:
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
+
+
 class DiskCache:
-    """Thread/process-safe persistent cache for compiled kernels and host-tuned schedules."""
+    """Persistent kernel cache with atomic metadata writes and serialized schedule updates."""
 
     def __init__(self, root: Optional[Path] = None):
         self.root = (root or get_cache_dir()).expanduser()
@@ -34,7 +52,7 @@ class DiskCache:
         self.tuned_path = self.tuned_dir / "schedules.json"
         self.kernels_dir.mkdir(parents=True, exist_ok=True)
         self.tuned_dir.mkdir(parents=True, exist_ok=True)
-        self._tuned_mem: Optional[Dict[str, Any]] = None
+        self._tuned_mem: Optional[tuple[tuple[int, int, int, int], Dict[str, Any]]] = None
 
     @staticmethod
     def hash_dict(obj: Any) -> str:
@@ -58,9 +76,7 @@ class DiskCache:
         return sub / f"{stem}.so", sub / f"{stem}.meta.json"
 
     def write_meta(self, meta_path: Path, meta: Dict[str, Any]) -> None:
-        tmp = meta_path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, meta_path)
+        _write_json(meta_path, meta)
 
     def read_meta(self, meta_path: Path) -> Optional[Dict[str, Any]]:
         if not meta_path.exists():
@@ -72,24 +88,35 @@ class DiskCache:
 
     # ---- Locally autotuned schedules (~/.cache/cubeans/tuned/schedules.json) ----
 
-    def _load_tuned_all(self) -> Dict[str, Any]:
-        if self._tuned_mem is not None:
-            return self._tuned_mem
-        if not self.tuned_path.exists():
-            self._tuned_mem = {}
-            return self._tuned_mem
-        try:
-            data = json.loads(self.tuned_path.read_text(encoding="utf-8"))
-            self._tuned_mem = data if isinstance(data, dict) else {}
-        except Exception:
-            self._tuned_mem = {}
-        return self._tuned_mem
+    def _tuned_lock(self):
+        from filelock import FileLock
 
-    def _save_tuned_all(self, data: Dict[str, Any]) -> None:
-        self._tuned_mem = dict(data)
-        tmp = self.tuned_path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp, self.tuned_path)
+        # Lock a stable sibling: the JSON file itself is replaced or removed.
+        return FileLock(self.tuned_dir / "schedules.lock")
+
+    def _load_tuned_all(self, *, refresh: bool = False) -> Dict[str, Any]:
+        snapshot = self._tuned_mem
+        try:
+            if not refresh and snapshot is not None and _version(self.tuned_path.stat()) == snapshot[0]:
+                return snapshot[1]
+            with self.tuned_path.open(encoding="utf-8") as f:
+                # Tag the data with the opened file's identity, even if another
+                # writer replaces the path while this reader parses the JSON.
+                version = _version(os.fstat(f.fileno()))
+                data = json.load(f)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            if refresh:
+                raise  # Never overwrite a file we couldn't read during an update.
+            return {}
+        if not isinstance(data, dict):
+            if refresh:
+                raise ValueError(f"Invalid schedule cache at {self.tuned_path}")
+            return {}
+        if not refresh:
+            self._tuned_mem = (version, data)
+        return data
 
     @staticmethod
     def tuned_key(spec_id: str, arch: str, dtype: str, regime: str = "default") -> str:
@@ -115,9 +142,11 @@ class DiskCache:
         entry: Dict[str, Any],
         regime: str = "default",
     ) -> None:
-        data = self._load_tuned_all()
-        data[self.tuned_key(spec_id, arch, dtype, regime)] = dict(entry)
-        self._save_tuned_all(data)
+        with self._tuned_lock():
+            data = self._load_tuned_all(refresh=True)
+            data[self.tuned_key(spec_id, arch, dtype, regime)] = dict(entry)
+            _write_json(self.tuned_path, data, sort_keys=True)
+            self._tuned_mem = None
 
     def stats(self) -> Dict[str, Any]:
         so_files = list(self.kernels_dir.rglob("*.so"))
@@ -131,12 +160,13 @@ class DiskCache:
         }
 
     def clear(self, *, clear_tuned: bool = False) -> None:
-        if self.kernels_dir.exists():
-            shutil.rmtree(self.kernels_dir)
-            self.kernels_dir.mkdir(parents=True, exist_ok=True)
-        if clear_tuned and self.tuned_path.exists():
-            self.tuned_path.unlink(missing_ok=True)
-            self._tuned_mem = {}
+        with self._tuned_lock():
+            if self.kernels_dir.exists():
+                shutil.rmtree(self.kernels_dir)
+                self.kernels_dir.mkdir(parents=True, exist_ok=True)
+            if clear_tuned:
+                self.tuned_path.unlink(missing_ok=True)
+                self._tuned_mem = None
 
 
 _DEFAULT_CACHE: Optional[DiskCache] = None
