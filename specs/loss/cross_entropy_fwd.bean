@@ -15,12 +15,16 @@ bean cross_entropy_fwd(
       let hit = mask(v == target[r], s, 0.0)
       (lse_v, hit)
     }
-    let sum_s = tile_fold v in 0..V using Sum {
-      mask(use_softcap == 0, Z[r, v], softcap * tanh(Z[r, v] / softcap))
+    // Center before summing. A large common offset must not erase log(l)
+    // in either the selected token or the uniform smoothing term.
+    let sum_gap = tile_fold v in 0..V using Sum {
+      let s = mask(use_softcap == 0, Z[r, v], softcap * tanh(Z[r, v] / softcap))
+      m - s
     }
-    let lse_val = m + log(l)
-    let nll = lse_val - s_tgt
-    let smooth_loss = lse_val - sum_s / f32(V)
+    let log_l = log(l)
+    let lse_val = m + log_l
+    let nll = (m - s_tgt) + log_l
+    let smooth_loss = sum_gap / f32(V) + log_l
     let ce = (1.0 - label_smoothing) * nll + label_smoothing * smooth_loss
     let total = ce + z_loss_weight * lse_val * lse_val
     lse[r] := lse_val

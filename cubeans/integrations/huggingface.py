@@ -54,6 +54,9 @@ def _is_gemma_rmsnorm(mod: nn.Module) -> bool:
 
 
 def _wrap_rmsnorm(mod: nn.Module) -> Optional[RMSNorm]:
+    if isinstance(mod, getattr(nn, "RMSNorm", ())) and mod.eps is None:
+        # PyTorch computes its default epsilon from the input precision.
+        return None
     weight = getattr(mod, "weight", None)
     if not isinstance(weight, nn.Parameter) or weight.ndim != 1:
         return None
@@ -159,6 +162,7 @@ def apply_to_model(
                             counts["fp8_linear"] += 1
 
             if replacement is not None:
+                replacement.training = child.training
                 setattr(parent, name, replacement)
                 # Recurse into newly wrapped SwiGLUMLP/GeGLUMLP so their gate/up/down linears become FP8!
                 if fp8 and isinstance(replacement, (SwiGLUMLP, GeGLUMLP)):

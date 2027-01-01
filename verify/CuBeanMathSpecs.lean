@@ -295,6 +295,28 @@ theorem ce_unified_grad_exact (ls zw lse p hit invV two : R) :
       = (1 + two * zw * lse) * p - (1 - ls) * hit - ls * invV := by
   grind
 
+/-- The fused kernel centers the target score before adding the log of the
+    normalized sum. It also factors the inverse sum out of each probability.
+    These are algebraic identities. Floating-point accuracy is tested separately. -/
+theorem ce_centered_fused_exact (m logL target zWeight numer invL hit dLoss : R) :
+    let z := m + logL
+    let scale := 1 + 2 * zWeight * z
+    ((m - target) + logL + zWeight * z * z = (z - target) + zWeight * z * z) ∧
+    ((scale * invL * numer - hit) * dLoss = (scale * (numer * invL) - hit) * dLoss) := by
+  simp only
+  constructor <;> grind
+
+/-- Centering every score before summing preserves the uniform smoothing term
+    and the complete per-token cross entropy in exact arithmetic. -/
+theorem ce_centered_smoothing_exact (idxs : List α) (score : α → R)
+    (m logL target ls invV : R) (hV : sumList (idxs.map (fun _ => (1 : R))) * invV = 1) :
+    (1 - ls) * ((m - target) + logL) +
+      ls * (sumList (idxs.map (fun i => m - score i)) * invV + logL)
+    = (1 - ls) * (m + logL - target) +
+      ls * (m + logL - sumList (idxs.map score) * invV) := by
+  rw [sumList_map_sub (fun _ => m) score, sumList_map_const m]
+  grind
+
 /-- 7b. Exact softcap chain rule: `cap * (1 - t^2) * inv_cap = 1 - t^2` when `cap * inv_cap = 1`. -/
 theorem ce_softcap_chain_rule_exact (cap inv_cap t : R) (h_inv : cap * inv_cap = 1) :
     cap * ((1 - t * t) * inv_cap) = 1 - t * t := by
@@ -1280,6 +1302,45 @@ theorem flce_bwd_dw_exact_vjp
   congr 1; apply List.map_congr_left; intro d _
   rw [sumList_map_mul_right (dW_var d)]
 
+private theorem sumList_append (a b : List R) :
+    sumList (a ++ b) = sumList a + sumList b := by
+  induction a with
+  | nil => simp [sumList]; grind
+  | cons x xs ih => simp only [List.cons_append, sumList, ih]; grind
+
+private theorem sumList_flatten_map (chunks : List (List α)) (f : α → R) :
+    sumList (chunks.flatten.map f)
+      = sumList (chunks.map (fun chunk => sumList (chunk.map f))) := by
+  induction chunks with
+  | nil => rfl
+  | cons xs xss ih =>
+    simp only [List.flatten_cons, List.map_append, sumList_append, ih, List.map_cons, sumList]
+
+/-- The unreduced FLCE weight VJP for one vocabulary column. Applying
+    arbitrary per-token cotangents before each chunk sum is exact for any
+    partition, including empty chunks and a shorter final chunk. -/
+theorem flce_weighted_chunks_exact_vjp
+    (chunks : List (List α)) (ds : List β) (weight dZ : α → R)
+    (H : α → β → R) (dW_var : β → R) :
+    sumList (chunks.flatten.map (fun t =>
+        (weight t * dZ t) * sumList (ds.map (fun d => H t d * dW_var d))))
+      = sumList (ds.map (fun d => sumList (chunks.map (fun chunk =>
+          sumList (chunk.map (fun t => (weight t * dZ t) * H t d)))) * dW_var d)) := by
+  rw [flce_bwd_dw_exact_vjp chunks.flatten ds (fun t => weight t * dZ t) H dW_var]
+  congr 1
+  apply List.map_congr_left
+  intro d _
+  rw [sumList_flatten_map]
+
+/-- A pre-summed weight gradient does not determine the weighted one,
+    even for two integer-valued tokens and a single parameter. -/
+theorem flce_preaggregation_loses_information :
+    ¬ ∃ f : Int → Int → Int → Int, ∀ a b u v, f (a + b) u v = u * a + v * b := by
+  intro ⟨f, h⟩
+  have h₁ : f 1 1 0 = 1 := by simpa using h 1 0 1 0
+  have h₂ : f 1 1 0 = 0 := by simpa using h 0 1 1 0
+  exact (by decide : (1 : Int) ≠ 0) (h₁.symm.trans h₂)
+
 /-- 17f. Exact linear adjoint of Embedding Gather (`embedding_fwd`) and Scatter-Add (`embedding_bwd`). -/
 theorem embedding_gather_scatter_adjoint [DecidableEq β]
     (ns : List α) (vs : List β) (idx : α → β) (W : β → R) (dY_tok : α → R)
@@ -1442,7 +1503,7 @@ theorem batched_transpose_involution (X : α → β → γ) (m : α) (n : β) :
     let T := fun j i => X i j
     (fun i j => T j i) m n = X m n := rfl
 
--- Axiom audit: verify ZERO `sorryAx` and ZERO custom axioms across ALL 50 theorems!
+-- Audit the theorems for `sorryAx` and custom axioms.
 #print axioms rope_bwd_inverts_rope_fwd
 #print axioms rope_preserves_norm
 #print axioms rope_bwd_exact_adjoint
@@ -1457,6 +1518,8 @@ theorem batched_transpose_involution (X : α → β → γ) (m : α) (n : β) :
 #print axioms softmax_bwd_exact_vjp
 #print axioms logsoftmax_bwd_exact_vjp
 #print axioms ce_unified_grad_exact
+#print axioms ce_centered_fused_exact
+#print axioms ce_centered_smoothing_exact
 #print axioms ce_softcap_chain_rule_exact
 #print axioms ce_grad_row_sum
 #print axioms flash_attn_online_merge_exact
@@ -1510,6 +1573,8 @@ theorem batched_transpose_involution (X : α → β → γ) (m : α) (n : β) :
 #print axioms gated_rmsnorm_bwd_exact_vjp
 #print axioms qknorm_rope_bwd_exact_vjp
 #print axioms flce_bwd_dw_exact_vjp
+#print axioms flce_weighted_chunks_exact_vjp
+#print axioms flce_preaggregation_loses_information
 #print axioms embedding_gather_scatter_adjoint
 #print axioms lora_fused_bwd_exact_adjoint
 #print axioms scaled_lowprec_gemm_factor_exact

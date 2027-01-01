@@ -12,6 +12,7 @@ import torch
 import torch.nn.functional as F
 
 from cubeans.runtime.dispatch import get_hardware_summary, warn_once
+from cubeans.runtime.abi import _operator_dtype_map
 from cubeans.runtime.jit import BeanJITKernel, compile_kernel
 from cubeans.runtime.native import load_native_dispatcher
 
@@ -199,6 +200,8 @@ def _try_get_kernel(
 ) -> Optional[BeanJITKernel]:
     # O(1) hot-path lookup (zero disk I/O, zero hashing, zero schedule resolution!)
     vs = bool(_CONFIG["verify_strict"])
+    if dtype_map is None:
+        dtype_map = _operator_dtype_map(spec_id, dtype)
     zs = bool(_CONFIG["require_zero_spill"])
     eff_regime = "min_memory" if (_CONFIG.get("memory_mode") == "min-memory" and regime == "default") else regime
     ov_key = tuple(sorted(schedule_overrides.items())) if schedule_overrides else None
@@ -250,9 +253,26 @@ def _can_use_cuda(t: torch.Tensor) -> bool:
 # 1. RMSNorm (1-pass training via saved Rstd: rmsnorm_fwd_stats + rmsnorm_bwd_saved)
 # ============================================================================
 
+def _check_rmsnorm_inputs(
+    x: torch.Tensor, weight: torch.Tensor, residual: torch.Tensor | None = None
+) -> None:
+    # Check actual buffers inside the op so FX tracing cannot elide the checks.
+    if x.ndim == 0 or x.shape[-1] == 0 or weight.shape != (x.shape[-1],):
+        raise ValueError("Expected one RMSNorm weight per feature")
+    if x.device != weight.device:
+        raise ValueError("RMSNorm input and weight must be on the same device")
+    if residual is not None and (residual.shape != x.shape or residual.device != x.device):
+        raise ValueError("Expected a residual matching the RMSNorm input shape and device")
+
+
+def _stats_dtype(t: torch.Tensor) -> torch.dtype:
+    return torch.float64 if t.dtype == torch.float64 else torch.float32
+
+
 if _NATIVE is None:
     @torch.library.custom_op("cubeans::rmsnorm_fwd", mutates_args=())
     def _rmsnorm_fwd_op(x: torch.Tensor, weight: torch.Tensor, eps: float, weight_offset: float) -> Tuple[torch.Tensor, torch.Tensor]:
+        _check_rmsnorm_inputs(x, weight)
         orig_shape = x.shape
         D = orig_shape[-1]
         x2 = x.contiguous().reshape(-1, D)
@@ -263,18 +283,19 @@ if _NATIVE is None:
             kern = _try_get_kernel("norm/rmsnorm_fwd_stats", dtype=bdt, dims={"R": R, "D": D})
             if kern is not None:
                 y = torch.empty_like(x2)
-                rstd = torch.empty((R,), dtype=x2.dtype, device=x2.device)
+                rstd = torch.empty((R,), dtype=torch.float32, device=x2.device)
                 kern.launch({"X": x2, "W": w, "eps": float(eps), "weight_offset": float(weight_offset), "Y": y, "Rstd": rstd}, {"R": R, "D": D})
                 return y.reshape(orig_shape), rstd
-        xf = x2.float()
+        xf = x2.to(_stats_dtype(x))
         rstd_f = torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
-        y = (xf * rstd_f * (weight.float() + weight_offset)).to(x2.dtype)
-        return y.reshape(orig_shape), rstd_f.squeeze(-1).to(x2.dtype)
+        y = (xf * rstd_f * (weight.to(xf.dtype) + weight_offset)).to(x2.dtype)
+        return y.reshape(orig_shape), rstd_f.squeeze(-1)
 
     @_rmsnorm_fwd_op.register_fake
     def _(x: torch.Tensor, weight: torch.Tensor, eps: float, weight_offset: float) -> Tuple[torch.Tensor, torch.Tensor]:
+        _check_rmsnorm_inputs(x, weight)
         R = x.numel() // x.shape[-1]
-        return torch.empty_like(x, memory_format=torch.contiguous_format), x.new_empty((R,))
+        return torch.empty_like(x, memory_format=torch.contiguous_format), x.new_empty((R,), dtype=_stats_dtype(x))
 
     @torch.library.custom_op("cubeans::rmsnorm_bwd", mutates_args=())
     def _rmsnorm_bwd_op(
@@ -285,7 +306,7 @@ if _NATIVE is None:
         x2 = x.contiguous().reshape(-1, D)
         dy2 = dy.contiguous().reshape(-1, D).to(x2.dtype)
         w = weight.contiguous().to(x2.dtype)
-        rs = rstd.contiguous().reshape(-1).to(x2.dtype)
+        rs = rstd.contiguous().reshape(-1).to(_stats_dtype(x))
         R = x2.shape[0]
         if _can_use_cuda(x2) and R > 0 and D > 0:
             bdt = _torch_to_bean_dtype(x2.dtype)
@@ -298,7 +319,8 @@ if _NATIVE is None:
                     {"R": R, "D": D},
                 )
                 return dx.reshape(orig_shape), dw_f32.to(weight.dtype)
-        xf, wf, dyf, rsf = x2.float(), weight.float() + weight_offset, dy2.float(), rs.float().unsqueeze(-1)
+        xf, wf = x2.to(rs.dtype), weight.to(rs.dtype) + weight_offset
+        dyf, rsf = dy2.to(rs.dtype), rs.unsqueeze(-1)
         x_hat = xf * rsf
         dw = (dyf * x_hat).sum(dim=0)
         m = (dyf * wf * x_hat).mean(dim=-1, keepdim=True)
@@ -313,6 +335,7 @@ if _NATIVE is None:
 def _rmsnorm_setup(ctx, inputs, output):
     x, weight, _eps, weight_offset = inputs
     _y, rstd = output
+    ctx.mark_non_differentiable(rstd)
     ctx.save_for_backward(x, weight, rstd)
     ctx.weight_offset = weight_offset
 
@@ -425,6 +448,7 @@ if _NATIVE is None:
     def _res_rmsnorm_fwd_op(
         x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor, eps: float, weight_offset: float
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        _check_rmsnorm_inputs(x, weight, residual)
         orig_shape = x.shape
         D = orig_shape[-1]
         x2 = x.contiguous().reshape(-1, D)
@@ -437,24 +461,25 @@ if _NATIVE is None:
             if kern is not None:
                 y = torch.empty_like(x2)
                 h = torch.empty_like(x2)
-                rstd = torch.empty((R,), dtype=x2.dtype, device=x2.device)
+                rstd = torch.empty((R,), dtype=torch.float32, device=x2.device)
                 kern.launch(
                     {"X": x2, "Res": r2, "W": w, "eps": float(eps), "weight_offset": float(weight_offset), "Y": y, "H": h, "Rstd": rstd},
                     {"R": R, "D": D},
                 )
                 return y.reshape(orig_shape), h.reshape(orig_shape), rstd
-        hf = x2.float() + r2.float()
+        hf = x2.to(_stats_dtype(x)) + r2.to(_stats_dtype(x))
         rstd_f = torch.rsqrt(hf.pow(2).mean(dim=-1, keepdim=True) + eps)
-        y = (hf * rstd_f * (weight.float() + weight_offset)).to(x2.dtype)
-        return y.reshape(orig_shape), hf.to(x2.dtype).reshape(orig_shape), rstd_f.squeeze(-1).to(x2.dtype)
+        y = (hf * rstd_f * (weight.to(hf.dtype) + weight_offset)).to(x2.dtype)
+        return y.reshape(orig_shape), hf.to(x2.dtype).reshape(orig_shape), rstd_f.squeeze(-1)
 
     @_res_rmsnorm_fwd_op.register_fake
     def _(x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor, eps: float, weight_offset: float):
+        _check_rmsnorm_inputs(x, weight, residual)
         R = x.numel() // x.shape[-1]
         return (
             torch.empty_like(x, memory_format=torch.contiguous_format),
             torch.empty_like(x, memory_format=torch.contiguous_format),
-            x.new_empty((R,)),
+            x.new_empty((R,), dtype=_stats_dtype(x)),
         )
 
     @torch.library.custom_op("cubeans::residual_rmsnorm_bwd", mutates_args=())
@@ -467,7 +492,7 @@ if _NATIVE is None:
         dy2 = dy.contiguous().reshape(-1, D).to(h2.dtype)
         dh2 = dh_next.contiguous().reshape(-1, D).to(h2.dtype)
         w = weight.contiguous().to(h2.dtype)
-        rs = rstd.contiguous().reshape(-1).to(h2.dtype)
+        rs = rstd.contiguous().reshape(-1).to(_stats_dtype(h))
         R = h2.shape[0]
         if _can_use_cuda(h2) and R > 0 and D > 0:
             bdt = _torch_to_bean_dtype(h2.dtype)
@@ -484,13 +509,16 @@ if _NATIVE is None:
                     {"R": R, "D": D},
                 )
                 return dx.reshape(orig_shape), dres.reshape(orig_shape), dw_f32.to(weight.dtype)
-        hf, wf, dyf, dhf = h2.float(), weight.float() + weight_offset, dy2.float(), dh2.float()
-        rsf = rs.float().unsqueeze(-1)
+        hf, wf = h2.to(rs.dtype), weight.to(rs.dtype) + weight_offset
+        dyf, dhf = dy2.to(rs.dtype), dh2.to(rs.dtype)
+        rsf = rs.unsqueeze(-1)
         x_hat = hf * rsf
         dw = (dyf * x_hat).sum(dim=0)
         m = (dyf * wf * x_hat).mean(dim=-1, keepdim=True)
         dh = (dyf * wf - x_hat * m) * rsf + dhf
-        return dh.reshape(orig_shape).to(h.dtype), dh.reshape(orig_shape).to(h.dtype), dw.to(weight.dtype)
+        dx = dh.reshape(orig_shape).to(h.dtype)
+        # torch.library custom op outputs must not alias one another.
+        return dx, dx.clone(), dw.to(weight.dtype)
 
     @_res_rmsnorm_bwd_op.register_fake
     def _(h: torch.Tensor, weight: torch.Tensor, dy: torch.Tensor, dh_next: torch.Tensor, rstd: torch.Tensor, weight_offset: float):
@@ -504,6 +532,7 @@ if _NATIVE is None:
 def _res_rmsnorm_setup(ctx, inputs, output):
     _x, _res, weight, _eps, weight_offset = inputs
     _y, h, rstd = output
+    ctx.mark_non_differentiable(rstd)
     ctx.save_for_backward(h, weight, rstd)
     ctx.weight_offset = weight_offset
 
@@ -641,11 +670,9 @@ if _NATIVE is None:
                 du = torch.empty_like(u2)
                 kern.launch({"G": g2, "U": u2, "dY": dy2, "dG": dg, "dU": du}, {"R": R, "D": D})
                 return dg.reshape(orig_shape), du.reshape(orig_shape)
-        gf = g2.float().detach().requires_grad_(True)
-        uf = u2.float().detach().requires_grad_(True)
-        with torch.enable_grad():
-            y = F.gelu(gf, approximate="tanh") * uf
-            dg, du = torch.autograd.grad(y, (gf, uf), dy2.float())
+        gf, uf, dyf = g2.float(), u2.float(), dy2.float()
+        dg = torch.ops.aten.gelu_backward.default(dyf * uf, gf, approximate="tanh")
+        du = dyf * F.gelu(gf, approximate="tanh")
         return dg.reshape(orig_shape).to(gate.dtype), du.reshape(orig_shape).to(up.dtype)
 
     @_geglu_bwd_op.register_fake
@@ -814,14 +841,12 @@ def _qknorm_rope_bwd_op(
                 {"BH": BH, "T": T, "Dh": Dh},
             )
             return dq.reshape(orig_shape), dw_f32.reshape(weight.shape).to(weight.dtype)
-    xf = x.float().detach().requires_grad_(True)
-    wf = weight.float().detach().requires_grad_(True)
-    with torch.enable_grad():
-        rstd = torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
-        xn = (xf * rstd * (wf + weight_offset)).reshape(BH, T, 2, Dh)
-        cf, sf = c2.float().unsqueeze(0), s2.float().unsqueeze(0)
-        out = torch.stack((xn[:, :, 0, :] * cf - xn[:, :, 1, :] * sf, xn[:, :, 1, :] * cf + xn[:, :, 0, :] * sf), dim=2).reshape(orig_shape)
-        dq, dw = torch.autograd.grad(out, (xf, wf), dout.float())
+    # Backpropagate through the rotation and then through RMSNorm. The
+    # individual backward operators also work below the Autograd dispatch key.
+    dnorm = torch.ops.cubeans.rope_bwd(d4.reshape(orig_shape).float(), c2.float(), s2.float())
+    xf = x.float()
+    rstd = torch.rsqrt(xf.square().mean(dim=-1) + eps)
+    dq, dw = torch.ops.cubeans.rmsnorm_bwd(xf, weight.float(), dnorm, rstd, weight_offset)
     return dq.to(x.dtype), dw.to(weight.dtype)
 
 
@@ -931,6 +956,26 @@ def softmax(x: torch.Tensor, scale: float = 1.0, log_mode: bool = False) -> torc
 # 7. Cross-Entropy (forward + backward, with label smoothing / Z-loss / softcap)
 # ============================================================================
 
+def _ce_reference_grad(
+    probabilities: torch.Tensor, targets: torch.Tensor, dloss: torch.Tensor, lse: torch.Tensor | None,
+    label_smoothing: float, z_loss_weight: float, tanh_z: torch.Tensor | None,
+) -> torch.Tensor:
+    """Consume the private probability buffer to compute the logit gradient."""
+    dz = probabilities
+    vocab = dz.shape[-1]
+    if z_loss_weight:
+        assert lse is not None
+        dz *= 1.0 + 2.0 * z_loss_weight * lse[:, None]
+    if label_smoothing:
+        dz -= label_smoothing / vocab
+    indices = targets.clamp(0, vocab - 1).long()[:, None]
+    dz.scatter_add_(1, indices, dz.new_full(indices.shape, label_smoothing - 1.0))
+    if tanh_z is not None:
+        dz *= 1.0 - tanh_z.square()
+    valid = (targets >= 0) & (targets < vocab)
+    return dz.mul_(torch.where(valid, dloss, 0.)[:, None])
+
+
 if _NATIVE is None:
     @torch.library.custom_op("cubeans::cross_entropy_fwd", mutates_args=())
     def _ce_fwd_op(
@@ -947,10 +992,14 @@ if _NATIVE is None:
         R = z2.shape[0]
         if _can_use_cuda(z2) and R > 0 and V > 0:
             bdt = _torch_to_bean_dtype(z2.dtype)
-            kern = _try_get_kernel("loss/cross_entropy_fwd", dtype=bdt, dims={"R": R, "V": V})
+            kern = _try_get_kernel(
+                "loss/cross_entropy_fwd", dtype=bdt, dims={"R": R, "V": V}
+            )
             if kern is not None:
                 loss = torch.empty((R,), dtype=z2.dtype, device=z2.device)
-                lse = torch.empty((R,), dtype=z2.dtype, device=z2.device)
+                # Rounding each row's log-partition to BF16 can badly bias
+                # exp(logit - lse), even for a uniform shift of all logits.
+                lse = torch.empty((R,), dtype=torch.float32, device=z2.device)
                 kern.launch(
                     {
                         "Z": z2, "target": t1,
@@ -963,22 +1012,28 @@ if _NATIVE is None:
                     {"R": R, "V": V},
                 )
                 return loss, lse
-        zf = z2.float()
+        zf = z2 if z2.dtype == torch.float64 else z2.float()
         if use_softcap and softcap > 0.0:
             zf = softcap * torch.tanh(zf / softcap)
         lse_f = torch.logsumexp(zf, dim=-1)
         valid = (t1 >= 0) & (t1 < V)
         safe_t = t1.clamp(0, V - 1).long()
-        nll = lse_f - zf.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1)
-        smooth = lse_f - zf.mean(dim=-1)
-        loss_f = (1.0 - label_smoothing) * nll + label_smoothing * smooth + z_loss_weight * (lse_f ** 2)
+        # Even an FP32 LSE loses the normalizer for a sufficiently large
+        # common offset. Keep scores centered through the final subtraction.
+        logp = zf.log_softmax(-1)
+        loss_f = -logp.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1)
+        if label_smoothing:
+            loss_f = (1.0 - label_smoothing) * loss_f - label_smoothing * logp.mean(-1)
+        if z_loss_weight:
+            loss_f += z_loss_weight * lse_f * lse_f
         loss_f = torch.where(valid, loss_f, torch.zeros_like(loss_f))
-        return loss_f.to(z2.dtype), lse_f.to(z2.dtype)
+        return loss_f.to(z2.dtype), lse_f
 
     @_ce_fwd_op.register_fake
     def _(logits: torch.Tensor, targets: torch.Tensor, label_smoothing: float, z_loss_weight: float, softcap: float, use_softcap: bool):
         R = logits.numel() // logits.shape[-1]
-        return logits.new_empty((R,)), logits.new_empty((R,))
+        acc = torch.float64 if logits.dtype == torch.float64 else torch.float32
+        return logits.new_empty((R,)), logits.new_empty((R,), dtype=acc)
 
     @torch.library.custom_op("cubeans::cross_entropy_bwd", mutates_args=())
     def _ce_bwd_op(
@@ -994,12 +1049,15 @@ if _NATIVE is None:
         V = logits.shape[-1]
         z2 = logits.contiguous().reshape(-1, V)
         t1 = targets.contiguous().reshape(-1).to(torch.int32)
-        lse1 = lse.contiguous().reshape(-1).to(z2.dtype)
+        acc = torch.float64 if z2.dtype == torch.float64 else torch.float32
+        lse1 = lse.contiguous().reshape(-1).to(acc)
         dl1 = dloss.contiguous().reshape(-1).to(z2.dtype)
         R = z2.shape[0]
         if _can_use_cuda(z2) and R > 0 and V > 0:
             bdt = _torch_to_bean_dtype(z2.dtype)
-            kern = _try_get_kernel("loss/cross_entropy_bwd", dtype=bdt, dims={"R": R, "V": V})
+            kern = _try_get_kernel(
+                "loss/cross_entropy_bwd", dtype=bdt, dims={"R": R, "V": V}
+            )
             if kern is not None:
                 dz = torch.empty_like(z2)
                 kern.launch(
@@ -1014,16 +1072,12 @@ if _NATIVE is None:
                     {"R": R, "V": V},
                 )
                 return dz.reshape(logits.shape)
-        zf = z2.float().detach().requires_grad_(True)
-        with torch.enable_grad():
-            zc = softcap * torch.tanh(zf / softcap) if (use_softcap and softcap > 0.0) else zf
-            lse_f = torch.logsumexp(zc, dim=-1)
-            valid = (t1 >= 0) & (t1 < V)
-            safe_t = t1.clamp(0, V - 1).long()
-            nll = lse_f - zc.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1)
-            smooth = lse_f - zc.mean(dim=-1)
-            loss_f = torch.where(valid, (1.0 - label_smoothing) * nll + label_smoothing * smooth + z_loss_weight * (lse_f ** 2), torch.zeros_like(lse_f))
-            (dz,) = torch.autograd.grad(loss_f, (zf,), dl1.float())
+        # Custom operator kernels run below Autograd. Nested autograd.grad
+        # cannot build a reference graph here, even inside enable_grad().
+        zf = z2 if z2.dtype == torch.float64 else z2.float()
+        th = torch.tanh(zf / softcap) if use_softcap and softcap > 0.0 else None
+        zc = softcap * th if th is not None else zf
+        dz = _ce_reference_grad(zc.softmax(-1), t1, dl1, lse1, label_smoothing, z_loss_weight, th)
         return dz.reshape(logits.shape).to(logits.dtype)
 
     @_ce_bwd_op.register_fake
@@ -1034,6 +1088,7 @@ if _NATIVE is None:
 def _ce_setup(ctx, inputs, output):
     logits, targets, ls, z_w, cap, use_cap = inputs
     _loss, lse = output
+    ctx.mark_non_differentiable(lse)
     ctx.save_for_backward(logits, targets, lse)
     ctx.params = (ls, z_w, cap, use_cap)
 
@@ -1048,6 +1103,28 @@ def _ce_backward(ctx, grad_loss, _grad_lse):
 torch.library.register_autograd("cubeans::cross_entropy_fwd", _ce_backward, setup_context=_ce_setup)
 
 
+def _loss_targets(
+    x: torch.Tensor, targets: torch.Tensor, ignore_index: int, reduction: str, classes: int
+) -> torch.Tensor:
+    if reduction not in ("mean", "sum", "none"):
+        raise ValueError(f"Unsupported reduction {reduction!r}, expected 'mean', 'sum', or 'none'")
+    if x.ndim == 0 or x.shape[-1] == 0 or targets.numel() != x.numel() // x.shape[-1]:
+        raise ValueError("Expected one target per input row and a nonempty last dimension")
+    if not x.is_floating_point():
+        raise TypeError("Expected floating-point inputs")
+    if targets.dtype not in (torch.int32, torch.int64, torch.uint8):
+        raise TypeError("Expected integer target indices")
+    if x.device != targets.device:
+        raise ValueError("Inputs and targets must be on the same device")
+    # Check before narrowing. A large int64 index could otherwise wrap into
+    # the vocabulary and train on a different class without any warning.
+    indices = targets.long()
+    ignored = indices == ignore_index
+    valid = (indices >= 0) & (indices < classes)
+    torch._assert_async((valid | ignored).all(), "Target index out of bounds for the vocabulary")
+    return torch.where(ignored, -1, indices).to(torch.int32)
+
+
 def cross_entropy(
     logits: torch.Tensor,
     targets: torch.Tensor,
@@ -1058,11 +1135,10 @@ def cross_entropy(
     z_loss_weight: float = 0.0,
     softcap: float = 0.0,
 ) -> torch.Tensor:
-    t = targets.reshape(-1)
-    if ignore_index != -100:
-        t = torch.where(t == ignore_index, torch.full_like(t, -1), t)
-    else:
-        t = torch.where(t == -100, torch.full_like(t, -1), t)
+    if not 0.0 <= label_smoothing <= 1.0:
+        raise ValueError("label_smoothing must be between 0 and 1")
+    classes = logits.shape[-1] if logits.ndim else 0
+    t = _loss_targets(logits, targets, ignore_index, reduction, classes).reshape(-1)
     loss, _lse = torch.ops.cubeans.cross_entropy_fwd(
         logits, t, float(label_smoothing), float(z_loss_weight), float(softcap if softcap > 0 else 1.0), bool(softcap > 0)
     )
@@ -1070,8 +1146,12 @@ def cross_entropy(
         return loss.reshape(targets.shape)
     if reduction == "sum":
         return loss.sum()
-    valid = (t >= 0).sum().clamp(min=1)
-    return loss.sum() / valid
+    valid = (t >= 0).sum()
+    # Accumulate half-precision losses in FP32. For an all-ignored batch,
+    # match PyTorch's NaN mean while sending zero gradients to the logits.
+    total = loss.sum(dtype=torch.float32) if loss.dtype in (torch.float16, torch.bfloat16) else loss.sum()
+    mean = total / valid.clamp(min=1)
+    return mean.masked_fill(valid == 0, float("nan")).to(loss.dtype)
 
 
 # ============================================================================
@@ -1087,19 +1167,19 @@ def _ce_fwd_bwd_op(
     softcap: float,
     use_softcap: bool,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """1-pass fused CrossEntropy forward + immediate `dLogits` (`660+ GB/s`, 0 B spill)."""
+    """Compute cross entropy and its logit gradient in one launch."""
     orig_shape = logits.shape
     V = orig_shape[-1]
     z2 = logits.contiguous().reshape(-1, V)
     R = z2.shape[0]
-    dl1 = dloss.contiguous().reshape(-1).to(torch.float32)
+    accum_dtype = torch.float64 if z2.dtype == torch.float64 else torch.float32
+    dl1 = dloss.contiguous().reshape(-1).to(accum_dtype)
     t1 = targets.contiguous().reshape(-1).to(torch.int32)
     if _can_use_cuda(z2) and R > 0 and V > 0:
         bdt = _torch_to_bean_dtype(z2.dtype)
         k = _try_get_kernel(
             "loss/cross_entropy_fwd_bwd",
             dtype=bdt,
-            dtype_map={"Z": bdt, "dloss": "f32", "loss": "f32", "dZ": bdt},
             dims={"R": R, "V": V},
         )
         if k is not None:
@@ -1121,74 +1201,28 @@ def _ce_fwd_bwd_op(
             return loss_out.reshape(orig_shape[:-1]), dz_out.reshape(orig_shape)
 
     def _ref():
-        zf = z2.float()
-        if use_softcap:
-            th = torch.tanh(zf / softcap)
-            zc = softcap * th
-        else:
-            zc = zf
-        lse_f = torch.logsumexp(zc, dim=-1)
+        zf = z2 if z2.dtype == torch.float64 else z2.float()
+        th = torch.tanh(zf / softcap) if use_softcap else None
+        zc = softcap * th if th is not None else zf
+        logp = zc.log_softmax(-1)
         valid = (t1 >= 0) & (t1 < V)
         safe_t = t1.clamp(0, V - 1).long()
-        nll = lse_f - zc.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1)
-        loss_f = torch.where(valid, nll + z_loss_weight * (lse_f ** 2), torch.zeros_like(lse_f))
-        probs = torch.exp(zc - lse_f.unsqueeze(-1))
-        dzc = probs * (1.0 + 2.0 * z_loss_weight * lse_f.unsqueeze(-1))
-        dzc.scatter_add_(-1, safe_t.unsqueeze(-1), -torch.ones((R, 1), dtype=torch.float32, device=zf.device))
-        eff_dl = torch.where(valid, dl1, torch.zeros_like(dl1)).unsqueeze(-1)
-        dzc = dzc * eff_dl
-        dz = dzc * (1.0 - th * th) if use_softcap else dzc
+        loss_f = -logp.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1)
+        lse_f = None
+        if z_loss_weight:
+            lse_f = torch.logsumexp(zc, dim=-1)
+            loss_f += z_loss_weight * lse_f * lse_f
+        loss_f.masked_fill_(~valid, 0.0)
+        dz = _ce_reference_grad(logp.exp_(), t1, dl1, lse_f, 0., z_loss_weight, th)
         return loss_f.reshape(orig_shape[:-1]), dz.reshape(orig_shape).to(logits.dtype)
 
     return run_fallback("cross_entropy_fwd_bwd", _ref)
 
 
-def _launch_ce_fwd_bwd_inplace(
-    logits_c: torch.Tensor,
-    dlc: torch.Tensor,
-    tc: torch.Tensor,
-    loss_out: torch.Tensor,
-    *,
-    z_loss_weight: float,
-    softcap: float,
-    use_softcap: bool,
-) -> torch.Tensor:
-    """Zero-allocation in-place 1-pass CE fwd+bwd overwriting `logits_c` with `dZ` in place!"""
-    R, V = logits_c.shape
-    if _can_use_cuda(logits_c) and R > 0 and V > 0:
-        bdt = _torch_to_bean_dtype(logits_c.dtype)
-        k = _try_get_kernel(
-            "loss/cross_entropy_fwd_bwd",
-            dtype=bdt,
-            dtype_map={"Z": bdt, "dloss": "f32", "loss": "f32", "dZ": bdt},
-            dims={"R": R, "V": V},
-        )
-        if k is not None:
-            k.launch(
-                {
-                    "Z": logits_c,
-                    "dloss": dlc,
-                    "target": tc,
-                    "z_loss_weight": float(z_loss_weight),
-                    "softcap": float(softcap if use_softcap else 1.0),
-                    "use_softcap": 1 if use_softcap else 0,
-                    "loss": loss_out,
-                    "dZ": logits_c,  # race-free elementwise overwrite after OnlineLSE reduction!
-                },
-                {"R": R, "V": V},
-            )
-            return logits_c
-    loss_c, dz_c = torch.ops.cubeans.cross_entropy_fwd_bwd(
-        logits_c, dlc, tc, float(z_loss_weight), float(softcap), bool(use_softcap)
-    )
-    loss_out.copy_(loss_c)
-    return dz_c
-
-
 @_ce_fwd_bwd_op.register_fake
 def _(logits: torch.Tensor, dloss: torch.Tensor, targets: torch.Tensor, z_loss_weight: float, softcap: float, use_softcap: bool):
     return (
-        torch.empty(logits.shape[:-1], dtype=torch.float32, device=logits.device),
+        logits.new_empty(logits.shape[:-1], dtype=torch.float64 if logits.dtype == torch.float64 else torch.float32),
         torch.empty_like(logits),
     )
 
@@ -1204,8 +1238,26 @@ def _chunked_flce_fwd_op(
     reduction: str,
     chunk_size: int,
     compute_grads: bool,
+    fp32_loss: bool = False,
+    need_hidden: bool = True,
+    need_weight: bool = True,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """L2-hot chunked Fused Linear Cross-Entropy (`torch.compile` + Inductor compatible!)."""
+    # Scalar reductions can precompute both gradients during the forward pass.
+    # For a vector loss we do not know the per-row weights until backward.
+    return _flce_chunks(
+        hidden, weight, targets, z_loss_weight, softcap, use_softcap,
+        reduction, chunk_size, compute_grads and reduction != "none", fp32_loss,
+        need_hidden=need_hidden, need_weight=need_weight,
+    )
+
+
+def _flce_chunks(
+    hidden: torch.Tensor, weight: torch.Tensor, targets: torch.Tensor,
+    z_loss_weight: float, softcap: float, use_softcap: bool, reduction: str,
+    chunk_size: int, compute_grads: bool, fp32_loss: bool,
+    grad_loss: torch.Tensor | None = None,
+    *, need_hidden: bool = True, need_weight: bool = True,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     orig_h_shape = hidden.shape
     D = orig_h_shape[-1]
     V = weight.shape[0]
@@ -1215,30 +1267,38 @@ def _chunked_flce_fwd_op(
     t1 = targets.contiguous().reshape(-1).to(torch.int32)
     BT = h2.shape[0]
 
-    if reduction == "mean":
-        valid_t = (t1 >= 0).sum().clamp(min=1)
-        inv_valid_f32 = 1.0 / valid_t.float()
-    else:
-        valid_t = None
-        inv_valid_f32 = None
+    loss_dtype = torch.float32 if fp32_loss else h2.dtype
+    accum_dtype = torch.float64 if loss_dtype == torch.float64 else torch.float32
+    valid_t = (t1 >= 0).sum() if reduction == "mean" else None
+    # A frozen vocabulary projection can easily exceed the logits workspace.
+    # Avoid allocating its gradient or issuing any of the associated GEMMs.
+    need_hidden = compute_grads and need_hidden
+    need_weight = compute_grads and need_weight
+    dh = torch.empty_like(h2) if need_hidden else h2.new_empty((0,))
+    # Avoid rounding the running sum after every CPU chunk. A BF16 sum
+    # can stop changing entirely when the number of chunks is large.
+    wide_dw = need_weight and h2.device.type == "cpu" and BT > chunk_size and h2.dtype in (torch.float16, torch.bfloat16)
+    dw_dtype = torch.float32 if wide_dw else h2.dtype
+    dw_acc = torch.empty_like(w2, dtype=dw_dtype) if need_weight else weight.new_empty((0,))
+    if need_weight and BT == 0:
+        dw_acc.zero_()
+    total_loss = h2.new_zeros((), dtype=accum_dtype)
+    per_tok_losses = h2.new_empty((BT,), dtype=loss_dtype) if reduction == "none" else None
 
-    dh = torch.empty_like(h2) if compute_grads else h2.new_empty((0,))
-    dw_acc = torch.empty((V, D), dtype=h2.dtype, device=h2.device) if compute_grads else w2.new_empty((0,))
-    total_loss = torch.zeros((), dtype=torch.float32, device=h2.device)
-    per_tok_losses = torch.empty((BT,), dtype=h2.dtype, device=h2.device) if reduction == "none" else None
-
-    # Keep chunks >= 256 so min-memory mode can cut peak logit buffer while still saturating Tensor Cores
-    c_sz = min(BT, max(256, int(chunk_size)))
-    logits_buf = torch.empty((c_sz, V), dtype=h2.dtype, device=h2.device)
-    loss_buf = torch.empty((c_sz,), dtype=torch.float32, device=h2.device)
-
+    # The CUDA launcher declares Z and dZ as non-aliasing. In min-memory
+    # mode split the row budget between both workspaces (at least one each).
+    row_limit = int(chunk_size)
+    if compute_grads and _CONFIG["memory_mode"] == "min-memory" and _can_use_cuda(h2):
+        row_limit //= 2
+    c_sz = max(1, min(BT, row_limit))
+    logits_buf = h2.new_empty((c_sz, V))
     if compute_grads:
-        if inv_valid_f32 is not None:
-            dloss_chunk = inv_valid_f32.expand(c_sz).contiguous()
+        if grad_loss is not None:
+            dloss = grad_loss.reshape(-1).to(accum_dtype).contiguous()
+        elif valid_t is not None:
+            dloss = valid_t.clamp(min=1).to(accum_dtype).reciprocal().expand(c_sz).contiguous()
         else:
-            dloss_chunk = torch.ones((c_sz,), dtype=torch.float32, device=h2.device)
-    else:
-        dloss_chunk = None
+            dloss = h2.new_ones((c_sz,), dtype=accum_dtype)
 
     for s in range(0, BT, c_sz):
         e = min(s + c_sz, BT)
@@ -1249,41 +1309,44 @@ def _chunked_flce_fwd_op(
         torch.mm(hc, w2_t, out=logits_c)
 
         if compute_grads:
-            dlc = dloss_chunk[:cur_n]
-            loss_c = loss_buf[:cur_n]
-            dz_c = _launch_ce_fwd_bwd_inplace(
-                logits_c, dlc, tc, loss_c,
-                z_loss_weight=float(z_loss_weight),
-                softcap=float(softcap),
-                use_softcap=bool(use_softcap),
+            dlc = dloss[s:e] if grad_loss is not None else dloss[:cur_n]
+            # One thread can still be reading the target logit while a
+            # different warp writes its gradient. Never reuse Z as dZ.
+            loss_c, dz_c = torch.ops.cubeans.cross_entropy_fwd_bwd(
+                logits_c, dlc, tc, float(z_loss_weight), float(softcap), bool(use_softcap)
             )
-            if per_tok_losses is not None:
-                per_tok_losses[s:e] = loss_c.to(h2.dtype)
-            else:
+            if grad_loss is None:
                 total_loss.add_(loss_c.sum())
-            torch.mm(dz_c, w2, out=dh[s:e])
-            if s == 0:
-                torch.mm(dz_c.t(), hc, out=dw_acc)
-            else:
-                dw_acc.addmm_(dz_c.t(), hc)
+            if need_hidden:
+                torch.mm(dz_c, w2, out=dh[s:e])
+            if need_weight:
+                dz_t, h = (dz_c.float().t(), hc.float()) if wide_dw else (dz_c.t(), hc)
+                if s == 0:
+                    torch.mm(dz_t, h, out=dw_acc)
+                else:
+                    dw_acc.addmm_(dz_t, h)
+                del dz_t, h
+            del dz_c
         else:
             loss_c, _lse_c = torch.ops.cubeans.cross_entropy_fwd(
-                logits_c, tc, 0.0, float(z_loss_weight), float(softcap), bool(use_softcap)
+                logits_c.float() if fp32_loss else logits_c, tc, 0.0, float(z_loss_weight), float(softcap), bool(use_softcap)
             )
             if per_tok_losses is not None:
-                per_tok_losses[s:e] = loss_c.to(h2.dtype)
+                per_tok_losses[s:e] = loss_c
             else:
-                total_loss.add_(loss_c.float().sum())
+                total_loss.add_(loss_c.sum(dtype=accum_dtype))
 
     if per_tok_losses is not None:
         out_loss = per_tok_losses.reshape(targets.shape)
-    elif reduction == "sum":
-        out_loss = total_loss.to(h2.dtype)
+    elif valid_t is not None:
+        out_loss = (total_loss / valid_t).to(loss_dtype)
     else:
-        out_loss = (total_loss / valid_t.float()).to(h2.dtype)
+        out_loss = total_loss.to(loss_dtype)
 
-    out_dh = dh.reshape(orig_h_shape) if compute_grads else dh
-    out_dw = dw_acc.to(weight.dtype) if compute_grads else dw_acc
+    out_dh = dh.reshape(orig_h_shape) if need_hidden else dh
+    # Match the gradient of weight.to(hidden.dtype) before returning to
+    # the original parameter dtype, including under autocast.
+    out_dw = dw_acc.to(h2.dtype).to(weight.dtype) if need_weight else dw_acc
     return out_loss, out_dh, out_dw
 
 
@@ -1298,31 +1361,69 @@ def _(
     reduction: str,
     chunk_size: int,
     compute_grads: bool,
+    fp32_loss: bool = False,
+    need_hidden: bool = True,
+    need_weight: bool = True,
 ):
-    out_loss = hidden.new_empty(targets.shape) if reduction == "none" else hidden.new_empty(())
-    out_dh = torch.empty_like(hidden, memory_format=torch.contiguous_format) if compute_grads else hidden.new_empty((0,))
-    out_dw = torch.empty_like(weight, memory_format=torch.contiguous_format) if compute_grads else weight.new_empty((0,))
+    compute_grads = compute_grads and reduction != "none"
+    out_loss = hidden.new_empty(targets.shape if reduction == "none" else (), dtype=torch.float32 if fp32_loss else hidden.dtype)
+    out_dh = torch.empty_like(hidden, memory_format=torch.contiguous_format) if compute_grads and need_hidden else hidden.new_empty((0,))
+    out_dw = torch.empty_like(weight, memory_format=torch.contiguous_format) if compute_grads and need_weight else weight.new_empty((0,))
     return out_loss, out_dh, out_dw
 
 
+@torch.library.custom_op("cubeans::chunked_flce_bwd", mutates_args=())
+def _chunked_flce_bwd_op(
+    hidden: torch.Tensor, weight: torch.Tensor, targets: torch.Tensor, grad_loss: torch.Tensor,
+    z_loss_weight: float, softcap: float, use_softcap: bool, chunk_size: int,
+    need_hidden: bool = True, need_weight: bool = True,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    # Recompute one chunk at a time. dW = sum_i grad_loss[i] * dZ[i]^T H[i]
+    # cannot be recovered by scaling a single pre-aggregated matrix.
+    _, dh, dw = _flce_chunks(
+        hidden, weight, targets, z_loss_weight, softcap, use_softcap,
+        "sum", chunk_size, True, False, grad_loss, need_hidden=need_hidden, need_weight=need_weight,
+    )
+    return dh, dw
+
+
+@_chunked_flce_bwd_op.register_fake
+def _(hidden, weight, targets, grad_loss, z_loss_weight, softcap, use_softcap, chunk_size, need_hidden=True, need_weight=True):
+    return (torch.empty_like(hidden, memory_format=torch.contiguous_format) if need_hidden else hidden.new_empty((0,)),
+            torch.empty_like(weight, memory_format=torch.contiguous_format) if need_weight else weight.new_empty((0,)))
+
+
 def _chunked_flce_setup(ctx, inputs, output):
-    hidden, weight = inputs[0], inputs[1]
+    hidden, weight, targets, z_w, cap, use_cap, reduction, chunk_size = inputs[:8]
     _loss, dh, dw = output
-    ctx.save_for_backward(dh, dw)
-    ctx.need_h = hidden.requires_grad
-    ctx.need_w = weight.requires_grad
+    ctx.mark_non_differentiable(dh, dw)
+    ctx.set_materialize_grads(False)
+    ctx.per_token = reduction == "none"
+    if ctx.per_token:
+        ctx.save_for_backward(hidden, weight, targets)
+        ctx.params = (z_w, cap, use_cap, chunk_size)
+    else:
+        ctx.save_for_backward(dh, dw)
 
 
 def _chunked_flce_backward(ctx, grad_loss, _grad_dh, _grad_dw):
-    dh, dw = ctx.saved_tensors
-    # Avoid allocating a second 1 GB [V, D] copy of `dw` (or scaling by 1.0) in the standard loss.backward() path!
-    if grad_loss.ndim == 0 and not torch.compiler.is_compiling() and grad_loss.item() == 1.0:
-        g_dh = dh if (ctx.need_h and dh.numel() > 0) else None
-        g_dw = dw if (ctx.need_w and dw.numel() > 0) else None
-        return g_dh, g_dw, None, None, None, None, None, None, None
-    g_dh = (dh * grad_loss.to(dh.dtype)) if (ctx.need_h and dh.numel() > 0) else None
-    g_dw = (dw * grad_loss.to(dw.dtype)) if (ctx.need_w and dw.numel() > 0) else None
-    return g_dh, g_dw, None, None, None, None, None, None, None
+    if grad_loss is None:
+        return (None,) * len(ctx.needs_input_grad)
+    need_h, need_w = ctx.needs_input_grad[:2]
+    if ctx.per_token:
+        h, w, t = ctx.saved_tensors
+        dh, dw = torch.ops.cubeans.chunked_flce_bwd(h, w, t, grad_loss, *ctx.params, need_h, need_w)
+    else:
+        dh, dw = ctx.saved_tensors
+        # AOTAutograd can trace with tensor subclasses outside Dynamo. Only
+        # inspect a plain eager scalar for the no-copy unit gradient shortcut.
+        if (torch.compiler.is_compiling() or type(grad_loss) is not torch.Tensor or grad_loss.is_meta
+                or (grad_loss.is_cuda and torch.cuda.is_current_stream_capturing()) or grad_loss.item() != 1.0):
+            if need_h:
+                dh = dh * grad_loss
+            if need_w:
+                dw = dw * grad_loss
+    return (dh if need_h else None, dw if need_w else None) + (None,) * (len(ctx.needs_input_grad) - 2)
 
 
 _chunked_flce_fwd_op.register_autograd(_chunked_flce_backward, setup_context=_chunked_flce_setup)
@@ -1338,9 +1439,23 @@ def fused_linear_cross_entropy(
     z_loss_weight: float = 0.0,
     softcap: float = 0.0,
     chunk_size: int = 1024,
+    fp32_loss: bool = False,
 ) -> torch.Tensor:
-    t = targets.reshape(-1)
-    t = torch.where(t == ignore_index, torch.full_like(t, -1), t)
+    """Linear projection and token loss with at most `chunk_size` rows of logits.
+
+    With reduction="none", the result has the shape of `targets`. Backward
+    recomputes each chunk to apply the caller's per-token gradient. Use
+    `fp32_loss=True` to match a float cast between linear and cross entropy.
+    """
+    if hidden.ndim == 0 or weight.ndim != 2 or weight.size(0) == 0 or weight.size(1) != hidden.size(-1):
+        raise ValueError("Expected a [vocab_size, hidden_size] weight matrix")
+    if not weight.is_floating_point():
+        raise TypeError("Expected a floating-point weight matrix")
+    t = _loss_targets(hidden, targets, ignore_index, reduction, weight.size(0))
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be positive")
+    if weight.device != hidden.device:
+        raise ValueError("Hidden states and weight must be on the same device")
     need_grads = torch.is_grad_enabled() and (hidden.requires_grad or weight.requires_grad)
     loss, _dh, _dw = torch.ops.cubeans.chunked_flce_fwd(
         hidden,
@@ -1352,6 +1467,9 @@ def fused_linear_cross_entropy(
         reduction,
         int(chunk_size),
         bool(need_grads),
+        bool(fp32_loss),
+        hidden.requires_grad,
+        weight.requires_grad,
     )
     return loss
 

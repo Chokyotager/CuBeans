@@ -17,18 +17,21 @@ bean cross_entropy_fwd_bwd(
       let s = mask(use_softcap == 0, Z[r, v], softcap * tanh(Z[r, v] / softcap))
       lift_lse(s)
     }
-    let lse_val = m + log(l)
+    // Keep the normalizer separate from the maximum until the logits
+    // have been centered, even when m + log(l) would round back to m.
+    let log_l = log(l)
+    let lse_val = m + log_l
     let z_tgt = Z[r, clamp_idx(tgt, V)]
     let s_tgt = mask(use_softcap == 0, z_tgt, softcap * tanh(z_tgt / softcap))
-    let total = (lse_val - s_tgt) + z_loss_weight * lse_val * lse_val
+    let total = ((m - s_tgt) + log_l) + z_loss_weight * lse_val * lse_val
     loss[r] := mask(valid, total, 0.0)
     let dl_r = mask(valid, dloss[r], 0.0)
-    let p_scale = 1.0 + 2.0 * z_loss_weight * lse_val
+    let p_scale = (1.0 + 2.0 * z_loss_weight * lse_val) / l
     par v in 0..V {
       let z_val = Z[r, v]
       let t = mask(use_softcap == 0, 0.0, tanh(z_val / softcap))
       let s = mask(use_softcap == 0, z_val, softcap * t)
-      let p = exp(s - lse_val)
+      let p = exp(s - m)
       let hit = mask(v == tgt, 1.0, 0.0)
       let d_s = (p_scale * p - hit) * dl_r
       let ds_dz = mask(use_softcap == 0, 1.0, 1.0 - t * t)
