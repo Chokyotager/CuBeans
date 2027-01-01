@@ -111,7 +111,11 @@ def _make_dummy_tensors(prog: Any, dims: Dict[str, int], dtype: str, scalars: Op
 
 
 def _sample_candidate_vectors(schema: Any, max_candidates: int, seed: int = 42) -> List[List[int]]:
+    if max_candidates <= 0:
+        return []
     default_q = list(schema.default_vector())
+    if max_candidates == 1:
+        return [default_q]
     limits = [int(k.limit) for k in schema.knobs]
     total = 1
     for lim in limits:

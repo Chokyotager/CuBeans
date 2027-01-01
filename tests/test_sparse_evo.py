@@ -166,7 +166,10 @@ def test_two_stage_pipeline_smoke(tmp_path: Path):
 
 
 def test_free_rein_pure_gbean_v2_evolution(tmp_path: Path):
-    assert len(ALL_UNIVERSAL_OPS) == 120
+    from bean_gbean_v2 import UNIVERSAL_ISA_V2
+
+    assert ALL_UNIVERSAL_OPS == tuple(UNIVERSAL_ISA_V2)
+    assert {"contract", "contract_view", "contract_sp24"}.issubset(ALL_UNIVERSAL_OPS)
     assert "f4e2m1x2" in ALL_BEAN_DTYPES and "i8" in ALL_BEAN_DTYPES and "bf16" in ALL_BEAN_DTYPES
 
     # Minimal 42-byte native `.gbean v2` genome (zero v3, zero recipes!)
@@ -194,7 +197,10 @@ def test_free_rein_pure_gbean_v2_evolution(tmp_path: Path):
 
     # Verify byte-level + schedule + full-ISA + consts/iconsts mutation + crossover!
     gf_full = make_minimal_gbean_v2(seed_tc_mma=True, full_isa=True)
-    assert gf_full.isa_dict is not None and len(gf_full.isa_dict.entries) == 120
+    assert gf_full.isa_dict is not None
+    entries = gf_full.isa_dict.entries
+    assert len(entries) == len(ALL_UNIVERSAL_OPS)
+    assert {entry.op_name for entry in entries.values()} == set(ALL_UNIVERSAL_OPS)
     # Verify anchor preservation during multi-scale const & iconst mutation
     from gemm.sparse_evo.free_rein import _mutate_float_consts, _mutate_int_consts
     rng = random.Random(123)

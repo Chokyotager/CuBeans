@@ -1954,7 +1954,9 @@ def test_shortlist_lm_head_evolve_policy():
         block_modes=(),
         lm_head_modes=("full", "shortlist_32k", "shortlist_16k", "last_token"),
         allow_lossy=True,
-        max_error=10.0,
+        # The expected winner must reproduce full-vocabulary last-token logits.
+        # A budget of 10 allows a faster truncated vocabulary to win instead.
+        max_error=0.0,
         max_candidates=8,
         warmup=2,
         iters=5,
@@ -1963,7 +1965,8 @@ def test_shortlist_lm_head_evolve_policy():
     assert isinstance(m.lm_head, ShortlistLMHead)
     assert m.lm_head._vocab_idx is not None and int(m.lm_head._vocab_idx.numel()) == 40000
     assert res.evaluated >= 4
-    assert res.best_policy.get("lm_head") == "last_token"
+    assert res.best_error == 0.0
+    assert res.best_policy.get("lm_head") == m.lm_head.mode == "last_token"
     assert res.speedup_vs_bf16 > 1.5
 
 

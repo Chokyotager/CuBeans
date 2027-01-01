@@ -21,13 +21,20 @@ All spelling consistently uses US English (`optimizer` / `optimizers`).
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+import itertools
 import math
 import random
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
+
+from cubeans.evolve._acquisition import (
+    feasibility_probabilities,
+    hypervolume_gains,
+    tree_predictions,
+)
 
 try:
     from sklearn.ensemble import ExtraTreesClassifier, ExtraTreesRegressor
@@ -161,7 +168,7 @@ class EvolutionaryOptimizer(ABC):
     def ask_batch(self, batch_size: int = 4) -> List[Tuple[Any, str]]:
         """Propose up to `batch_size` distinct unseen `(candidate, tag)` pairs for parallel evaluation."""
         out: List[Tuple[Any, str]] = []
-        for _ in range(max(1, int(batch_size))):
+        for _ in range(int(batch_size)):
             prop = self.ask()
             if prop is None:
                 break
@@ -170,6 +177,10 @@ class EvolutionaryOptimizer(ABC):
 
     def tell(self, candidate: Any, outcome: CandidateOutcome) -> None:
         """Record evaluation outcome (including failures) to update internal state."""
+        # A bad measurement must not enter the archive, surrogate targets, or
+        # PT energy ladder. Preserve the caller's record for diagnostics.
+        if not outcome.failed and not (math.isfinite(outcome.fitness) and math.isfinite(outcome.error)):
+            outcome = replace(outcome, failed=True, feasible=False, trainable=False)
         self._seen.add(outcome.fingerprint)
         if outcome.failed:
             self._n_failed += 1
@@ -197,24 +208,20 @@ class EvolutionaryOptimizer(ABC):
             prev = by_fp.get(o.fingerprint)
             if prev is None or o.fitness > prev.fitness:
                 by_fp[o.fingerprint] = o
-        uniq = list(by_fp.values())
+        # Sweep from smallest error to largest. Within an error level, faster
+        # points come first. Only a trainable point can dominate a trainable
+        # one, hence the two best-so-far records. Exact ties survive.
         front: List[CandidateOutcome] = []
-        for a in uniq:
-            dominated = False
-            for b in uniq:
-                if b.fingerprint == a.fingerprint:
-                    continue
-                if (
-                    b.fitness >= a.fitness
-                    and b.error <= a.error
-                    and (b.fitness > a.fitness or b.error < a.error)
-                    and (b.trainable or not a.trainable)
-                ):
-                    dominated = True
-                    break
-            if not dominated:
-                front.append(a)
-        front.sort(key=lambda o: (o.error, -o.fitness))
+        best = best_trainable = None
+        for row in sorted(by_fp.values(), key=lambda o: (o.error, -o.fitness)):
+            leader = best_trainable if row.trainable else best
+            if (leader is None or row.fitness > leader.fitness
+                    or (row.fitness == leader.fitness and row.error == leader.error)):
+                front.append(row)
+            if best is None or row.fitness > best.fitness:
+                best = row
+            if row.trainable and (best_trainable is None or row.fitness > best_trainable.fitness):
+                best_trainable = row
         return front
 
     def stats(self) -> Dict[str, Any]:
@@ -325,7 +332,8 @@ class MAPElitesOptimizer(EvolutionaryOptimizer):
 
     def _on_tell(self, candidate: Any, outcome: CandidateOutcome) -> None:
         op_tag = self._last_op_by_fp.get(outcome.fingerprint, "mut")
-        op_bucket = "xover" if op_tag.startswith("xover") else ("sched" if op_tag.startswith("sched") else "mut")
+        op = op_tag.removeprefix("pt_").removeprefix("inner_").split("_", 1)[0]
+        op_bucket = op if op in ("sched", "xover") else "mut"
 
         if outcome.failed:
             reward = 0.0
@@ -371,14 +379,14 @@ class MAPElitesOptimizer(EvolutionaryOptimizer):
             return "mut"
         if not self.adaptive_operators:
             u = self._rng.random()
-            if "xover" in ops and u < self.crossover_prob:
+            crossover = self.crossover_prob if "xover" in ops else 0.0
+            if u < crossover:
                 return "xover"
-            if "sched" in ops and u < self.crossover_prob + self.schedule_prob:
+            if "sched" in ops and u < crossover + self.schedule_prob:
                 return "sched"
             return "mut"
 
         total = sum(self._op_pulls.get(k, 1) for k in ops)
-        # Softmax over UCB1 scores so all operators keep non-zero exploration mass
         ucbs = {}
         for k in ops:
             n_k = max(1, self._op_pulls.get(k, 1))
@@ -572,21 +580,14 @@ class SurrogateMAPElitesOptimizer(MAPElitesOptimizer):
         if not feats:
             return 0
         X = np.asarray(feats, dtype=np.float32)
-        fit_preds = np.stack([est.predict(X) for est in self._reg_fit.estimators_], axis=0)
+        fit_preds = tree_predictions(self._reg_fit, X)
         fit_mu = fit_preds.mean(axis=0)
         fit_sd = fit_preds.std(axis=0)
 
-        err_preds = np.stack([est.predict(X) for est in self._reg_err.estimators_], axis=0)
+        err_preds = tree_predictions(self._reg_err, X)
         err_mu = err_preds.mean(axis=0)
 
-        if self._clf is not None:
-            classes = list(self._clf.classes_)
-            if 1 in classes:
-                p_ok = self._clf.predict_proba(X)[:, classes.index(1)]
-            else:
-                p_ok = np.full(len(X), 0.5, dtype=np.float32)
-        else:
-            p_ok = np.ones(len(X), dtype=np.float32)
+        p_ok = feasibility_probabilities(self._clf, X)
 
         # Feasibility-weighted UCB favoring high predicted speedup + exploration, penalizing high predicted error
         acq = (0.15 + 0.85 * p_ok) * (fit_mu + self.beta * fit_sd) / (1.0 + np.maximum(0.0, err_mu - 0.15))
@@ -973,7 +974,8 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
     def _current_hv_front(self) -> Tuple[List[Tuple[float, float]], float, float, float]:
         if not self._pareto_pts_2d:
             return [], 1.0, 1.0, 0.0
-        front = _pareto_front_min_2d(self._pareto_pts_2d)
+        # The tracker is already pruned and ordered when tell() updates it.
+        front = self._pareto_pts_2d
         ref_x = max(1.0, max(p[0] for p in front) + 0.5)
         ref_y = max(0.6, max(p[1] for p in front) + 0.25)
         return front, ref_x, ref_y, _hypervolume_min_2d(front, ref_x, ref_y)
@@ -1000,30 +1002,22 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
         if not feats:
             return None, None
         X = np.asarray(feats, dtype=np.float32)
-        fit_preds = np.stack([est.predict(X) for est in self._reg_fit.estimators_], axis=0)
+        fit_preds = tree_predictions(self._reg_fit, X)
         fit_mu = fit_preds.mean(axis=0)
         fit_sd = fit_preds.std(axis=0)
-        err_preds = np.stack([est.predict(X) for est in self._reg_err.estimators_], axis=0)
+        err_preds = tree_predictions(self._reg_err, X)
         err_mu = err_preds.mean(axis=0)
         err_sd = err_preds.std(axis=0)
-        if self._clf is not None:
-            classes = list(self._clf.classes_)
-            p_ok = self._clf.predict_proba(X)[:, classes.index(1)] if 1 in classes else np.full(len(X), 0.5)
-        else:
-            p_ok = np.ones(len(X), dtype=np.float32)
+        p_ok = feasibility_probabilities(self._clf, X)
 
         lcb_neg_log_fit = -np.log(np.maximum(fit_mu + 0.65 * self.beta * fit_sd, 1e-3))
         lcb_err = np.maximum(0.0, err_mu - 0.35 * self.beta * err_sd)
         e_valid = lcb_neg_log_fit + 2.5 * (1.0 - p_ok) + np.maximum(0.0, err_mu - 0.15)
 
         if include_ehvi and self.ehvi_weight > 0.0 and len(self._pareto_pts_2d) >= 2:
-            front, ref_x, ref_y, base_hv = self._current_hv_front()
-            hv_bonus = np.zeros(len(X), dtype=np.float64)
-            for i in range(len(X)):
-                pt = (float(lcb_neg_log_fit[i]), float(lcb_err[i]))
-                if pt[0] < ref_x and pt[1] < ref_y:
-                    new_hv = _hypervolume_min_2d(_pareto_front_min_2d(front + [pt]), ref_x, ref_y)
-                    hv_bonus[i] = max(0.0, new_hv - base_hv) * float(0.15 + 0.85 * p_ok[i])
+            front, ref_x, ref_y, _ = self._current_hv_front()
+            hv_bonus = hypervolume_gains(front, ref_x, ref_y, lcb_neg_log_fit, lcb_err)
+            hv_bonus *= 0.15 + 0.85 * p_ok
             # Lower energy = higher expected hypervolume improvement!
             e_valid = e_valid - self.ehvi_weight * hv_bonus
 
@@ -1076,7 +1070,7 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
                     self._rep_e[idx] = self._energy(record)
             self._failed_seeds.clear()
 
-        # Update 2D feasible Pareto hypervolume tracker (prune to exact frontier -> O(1) even after 5,000+ evals!)
+        # Keep only the feasible frontier for subsequent hypervolume queries.
         if not outcome.failed and outcome.feasible:
             self._pareto_pts_2d.append((-math.log(max(float(outcome.fitness), 1e-3)), float(outcome.error)))
             self._pareto_pts_2d = _pareto_front_min_2d(self._pareto_pts_2d)
@@ -1131,13 +1125,17 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
         base = self._rep_cands[ri]
         temp = self._temps[ri]
         u = self._rng.random()
+        # Missing operators donate their probability to ordinary mutation,
+        # never to a later crossover or schedule branch (even if disabled).
+        cma = self.cma_prob if self._cma is not None else 0.0
+        crossover = self.crossover_prob if space.crossover_fn is not None else 0.0
         try:
             # 1. CMA-ME correlated continuous move on elite / cold-mid replicas
             if (
                 self._cma is not None
                 and space.continuous_get_fn is not None
                 and space.continuous_set_fn is not None
-                and u < self.cma_prob
+                and u < cma
             ):
                 src = self._rng.choice(list(self._archive.values()))[0] if (self._archive and ri == 0) else base
                 vec = space.continuous_get_fn(src)
@@ -1146,7 +1144,7 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
                 return cand, f"pt_cma_r{ri}"
 
             # 2. Cross-temperature EMC crossover (adjacent replica or MAP-Elites elite)
-            if space.crossover_fn is not None and u < self.cma_prob + self.crossover_prob:
+            if space.crossover_fn is not None and u < cma + crossover:
                 if self._archive and self._rng.random() < 0.45:
                     partner = self._rng.choice(list(self._archive.values()))[0]
                 else:
@@ -1161,7 +1159,7 @@ class PTEMCSurrogateOptimizer(BilevelSurrogateOptimizer):
             if (
                 space.schedule_mutate_fn is not None
                 and ri < max(2, self.n_replicas // 3)
-                and u < self.cma_prob + self.crossover_prob + self.schedule_prob
+                and u < cma + crossover + self.schedule_prob
             ):
                 return space.schedule_mutate_fn(base, self._rng), f"pt_sched_r{ri}"
 
@@ -1371,7 +1369,7 @@ class SchemaOptimizerAdapter:
             self.legality_pruned += 1
         return ok
 
-    def _ensure_bound(self, warm_starts: Optional[Sequence[Sequence[int]]] = None) -> EvolutionaryOptimizer:
+    def _ensure_bound(self, warm_starts: Sequence[Sequence[int]] | None = None) -> EvolutionaryOptimizer | None:
         if self._opt is not None:
             return self._opt
         n_dims = len(self.limits)
@@ -1385,7 +1383,19 @@ class SchemaOptimizerAdapter:
                     if self._is_legal(c) and c not in seeds:
                         seeds.append(c)
         if not seeds:
-            seeds.append(list(self.default_q))
+            # Some problems rule out the default. Search small domains exactly
+            # and bound the cost of finding a legal seed in large domains.
+            if math.prod(self.limits) <= 1024:
+                candidates = itertools.product(*(range(lim) for lim in self.limits))
+            else:
+                candidates = (tuple(self.rng.randrange(lim) for lim in self.limits) for _ in range(1024))
+            for raw in candidates:
+                c = self._canon(raw)
+                if self._is_legal(c):
+                    seeds.append(c)
+                    break
+            if not seeds:
+                return None
 
         def _mut(q: List[int], r: random.Random) -> List[int]:
             for _ in range(24):
@@ -1428,7 +1438,12 @@ class SchemaOptimizerAdapter:
     def initial_batch(
         self, batch_size: int, warm_starts: Optional[Sequence[Sequence[int]]] = None
     ) -> List[List[int]]:
+        batch_size = min(batch_size, math.prod(self.limits) - len(self.seen))
+        if batch_size <= 0:
+            return []
         opt = self._ensure_bound(warm_starts=warm_starts)
+        if opt is None:
+            return []
         # Sync any already-seen seeds before asking
         for t in self.seen:
             opt._seen.add(",".join(str(x) for x in t))
@@ -1439,14 +1454,7 @@ class SchemaOptimizerAdapter:
         return out
 
     def ask(self, batch_size: int = 4) -> List[List[int]]:
-        opt = self._ensure_bound()
-        for t in self.seen:
-            opt._seen.add(",".join(str(x) for x in t))
-        props = opt.ask_batch(batch_size)
-        out = [list(c) for c, _ in props]
-        for q in out:
-            self.seen.add(tuple(q))
-        return out
+        return self.initial_batch(batch_size)
 
     def tell(
         self,
@@ -1456,12 +1464,17 @@ class SchemaOptimizerAdapter:
         latency_ms: Optional[float] = None,
         mem_score: Optional[int] = None,
     ) -> None:
-        opt = self._ensure_bound()
+        opt = self._ensure_bound(warm_starts=[q])
+        if opt is None:
+            raise ValueError("Cannot record an outcome without a legal schedule")
         qc = self._canon(q)
         self.seen.add(tuple(qc))
         self.all_q.append(qc)
         fp = ",".join(str(x) for x in qc)
-        if not feasible or latency_ms is None or latency_ms <= 0.0:
+        if (
+            not feasible or latency_ms is None or not math.isfinite(latency_ms) or latency_ms <= 0.0
+            or (mem_score is not None and not math.isfinite(mem_score))
+        ):
             opt.tell(qc, CandidateOutcome(fingerprint=fp, fitness=0.0, error=99.0, feasible=False, failed=True))
             return
         # Map latency/memory objective onto (maximize fitness, minimize error)
