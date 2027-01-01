@@ -67,7 +67,6 @@ def load_native_dispatcher(*, force_rebuild: bool = False) -> Optional[Any]:
         return None
 
     import torch
-    import torch.utils.cpp_extension as ce
 
     if not torch.cuda.is_available():
         return None
@@ -89,11 +88,17 @@ def load_native_dispatcher(*, force_rebuild: bool = False) -> Optional[Any]:
     so_path = ext_dir / f"_cubeans_C_{key}{ext_suffix}"
 
     if not so_path.exists() or force_rebuild:
-        inc_paths = list(ce.include_paths("cuda"))
+        # CPU-only installations and cache hits need no C++ build tooling.
+        try:
+            import torch.utils.cpp_extension as ce
+            inc_paths = list(ce.include_paths("cuda"))
+            lib_paths = list(ce.library_paths("cuda"))
+        except (ImportError, OSError, RuntimeError) as exc:
+            warnings.warn(f"[cubeans] C++ dispatcher dependencies unavailable ({exc}), using Python custom_op.", RuntimeWarning)
+            return None
         py_inc = sysconfig.get_path("include")
         if py_inc and py_inc not in inc_paths:
             inc_paths.append(py_inc)
-        lib_paths = list(ce.library_paths("cuda"))
 
         tmp_so = so_path.with_suffix(f".{os.getpid()}.tmp.so")
         cmd = [

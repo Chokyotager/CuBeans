@@ -26,7 +26,7 @@ Pure-Bean megakernel primitives:
        SwiGLU activation!), followed by exact pure-Bean `bean_swiglu_bwd`.
 """
 
-from __future__ import annotations
+# Keep annotations evaluated for torch.library.infer_schema on PyTorch 2.5.
 
 from dataclasses import replace
 import json
