@@ -35,7 +35,8 @@ CuBeans stacks with `torch.compile()` (PyTorch Inductor) **by default** (`use_to
 ```bash
 # Early alpha from PyPI (bundles all .bean/.gbean specs + evolved catalog)
 pip install cubeans
-pip install "cubeans[torch]"     # with PyTorch runtime
+pip install "cubeans[torch]"     # PyTorch 2.4 or newer
+pip install "cubeans[torch,evolve]"  # Also install the search models
 
 # Or editable install from source (uses external/Bean)
 pip install --no-build-isolation --no-deps -e .

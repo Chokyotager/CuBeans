@@ -2,10 +2,11 @@
 shape inference, autograd backward kernels, active CUDA stream propagation, and 4-tier fallbacks.
 """
 
-from __future__ import annotations
+# Keep annotations evaluated for torch.library.infer_schema on PyTorch 2.5.
 
 import atexit
 import math
+from collections.abc import Sequence
 from typing import Any, Dict, Optional, Tuple
 
 import torch
@@ -1969,7 +1970,12 @@ def _get_bean_fp8_tc_gemm(
         return None
 
 
-@torch.library.custom_op("cubeans::fp8_tc_gemm_fwd", mutates_args=())
+# PyTorch 2.4 cannot infer schemas containing a default string argument.
+@torch.library.custom_op(
+    "cubeans::fp8_tc_gemm_fwd",
+    mutates_args=(),
+    schema='(Tensor a_fp8, Tensor b_fp8, Tensor scale_a, Tensor scale_b, str scale_granularity="row") -> Tensor',
+)
 def _fp8_tc_gemm_fwd_op(
     a_fp8: torch.Tensor,
     b_fp8: torch.Tensor,

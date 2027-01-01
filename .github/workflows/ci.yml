@@ -87,7 +87,7 @@ jobs:
       - name: Syntax check all Python sources
         run: python -m compileall -q cubean cubeans tests
 
-      - name: Run CPU CI suite (176 specs + 8 MegaGraphs across sm_80/sm_89/sm_90 + CPU ops/optim)
+      - name: Run CPU compiler, operator, dispatch and optimizer tests
         env:
           CUDA_VISIBLE_DEVICES: ""
-        run: pytest -v tests/test_cpu_ci.py tests/test_disk_cache.py
+        run: python -m pytest -v tests/test_cpu_*.py tests/test_disk_cache.py

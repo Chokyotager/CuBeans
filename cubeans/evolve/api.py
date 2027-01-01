@@ -17,7 +17,7 @@ Every evolved operator returns an `EvolvedOp`:
     via `op.save("my_op.cbean")` and `cubeans.load_cbean("my_op.cbean")`.
 """
 
-from __future__ import annotations
+# Keep annotations evaluated for torch.library.infer_schema on PyTorch 2.5.
 
 from dataclasses import asdict, dataclass, field
 import hashlib
