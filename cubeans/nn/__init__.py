@@ -266,7 +266,7 @@ class CrossEntropyLoss(nn.Module):
 
 
 class FusedLinearCrossEntropyLoss(nn.Module):
-    """Fused LM-head Linear + Cross-Entropy (zero `[BT, V]` logit tensor materialisation)."""
+    """Compute projection and token loss with at most `chunk_size` rows of logits."""
 
     def __init__(
         self,
@@ -274,12 +274,17 @@ class FusedLinearCrossEntropyLoss(nn.Module):
         reduction: str = "mean",
         z_loss_weight: float = 0.0,
         softcap: float = 0.0,
+        *,
+        chunk_size: int = 1024,
+        fp32_loss: bool = False,
     ):
         super().__init__()
         self.ignore_index = int(ignore_index)
         self.reduction = reduction
         self.z_loss_weight = float(z_loss_weight)
         self.softcap = float(softcap)
+        self.chunk_size = int(chunk_size)
+        self.fp32_loss = bool(fp32_loss)
 
     def forward(self, lm_head_weight: torch.Tensor, hidden_states: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         return ops.fused_linear_cross_entropy(
@@ -290,6 +295,8 @@ class FusedLinearCrossEntropyLoss(nn.Module):
             reduction=self.reduction,
             z_loss_weight=self.z_loss_weight,
             softcap=self.softcap,
+            chunk_size=self.chunk_size,
+            fp32_loss=self.fp32_loss,
         )
 
 

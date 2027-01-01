@@ -84,6 +84,31 @@ report = cubeans.benchmark(op="rmsnorm", baselines=["torch_eager", "torch_compil
 print(report.summary())
 ```
 
+### Weighted token losses
+
+```python
+criterion = cubeans.nn.FusedLinearCrossEntropyLoss(
+    reduction="none", chunk_size=256, fp32_loss=True
+)
+losses = criterion(lm_head.weight, hidden, target_ids)
+(losses * token_weights).sum().backward()
+```
+
+The output follows the shape of `target_ids`. Each projection materializes at most
+`chunk_size` rows of logits. With `reduction="none"`, backward recomputes one chunk
+at a time to apply the actual token weights. Scalar reductions can precompute gradients.
+Frozen inputs skip their gradient buffers and matrix multiplications. Multi-chunk CPU
+training accumulates half-precision weight gradients in an FP32 buffer before casting back.
+
+CUDA training uses separate buffers for logits and their gradients. In `min-memory`
+mode they split the row budget, with at least one row per buffer. The default mode
+allows each buffer to hold up to `chunk_size` rows.
+
+### Numerical behavior
+
+RMSNorm saves the inverse RMS and cross entropy saves the log-normalizer in FP32
+for FP16 and BF16 activations. The public output types are unchanged.
+
 ### CLI
 
 ```bash
@@ -128,11 +153,11 @@ cubeans/
 
 ## Verification & Testing
 
-- **Mathematical Specification Proofs ([verify/CuBeanMathSpecs.lean](verify/CuBeanMathSpecs.lean))**: **75 Lean 4 Core theorems** (`0 sorryAx`, `0 warnings`, standard axioms `{propext, Classical.choice, Quot.sound}`).
+- **Mathematical Specification Proofs ([verify/CuBeanMathSpecs.lean](verify/CuBeanMathSpecs.lean))**: **Lean 4 Core theorems** (`0 sorryAx`, `0 warnings`, standard axioms `{propext, Classical.choice, Quot.sound}`).
 - **Compiler Correctness**: Upstream Bean Lean 4 `strict_v1` translation validation (`verify_strict=True`), enforced `0 B` register spill gate, GPU-side 16 KB canary + poison-NaN + FP64 oracle auditing, and `torch.autograd.grad` numerical parity tests.
 
 ```bash
-make math_lean                                    # 75/75 Lean 4 mathematical-spec proofs (0 sorryAx)
+make math_lean                                    # Lean 4 mathematical-spec proofs (0 sorryAx)
 pytest -v tests/test_cubeans_package.py           # Full cubeans package GPU verification
 pytest -v tests/test_model_training.py            # End-to-end Mini-Llama training + benchmark parity
 ```

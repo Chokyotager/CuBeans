@@ -406,8 +406,35 @@ using FnAdamW = int (*)(void*, void*, void*, void*, float, float, float, float, 
 // 1. RMSNorm (Fwd + Bwd)
 // ============================================================================
 
+static inline void check_rmsnorm_inputs(
+    const at::Tensor& x, const at::Tensor& weight, const at::Tensor* residual = nullptr) {
+  TORCH_CHECK_VALUE(x.dim() > 0 && x.size(-1) > 0 && weight.dim() == 1 && weight.size(0) == x.size(-1),
+                    "Expected one RMSNorm weight per feature");
+  TORCH_CHECK_VALUE(x.device() == weight.device(), "RMSNorm input and weight must be on the same device");
+  TORCH_CHECK_VALUE(!residual || (residual->sizes() == x.sizes() && residual->device() == x.device()),
+                    "Expected a residual matching the RMSNorm input shape and device");
+}
+
+static inline at::ScalarType stats_dtype(const at::Tensor& input) {
+  return input.scalar_type() == at::kDouble ? at::kDouble : at::kFloat;
+}
+
+static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_reference(
+    const at::Tensor& x, const at::Tensor& weight, double eps, double weight_offset) {
+  check_rmsnorm_inputs(x, weight);
+  auto acc = stats_dtype(x);
+  auto orig_sizes = x.sizes();
+  int64_t D = orig_sizes.back();
+  auto x2 = x.contiguous().view({-1, D});
+  auto xf = x2.to(acc);
+  auto rstd_f = at::rsqrt(xf.pow(2).mean(-1, true) + eps);
+  auto y = (xf * rstd_f * (weight.to(acc) + weight_offset)).to(x2.scalar_type());
+  return {y.view(orig_sizes), rstd_f.squeeze(-1)};
+}
+
 static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_cuda(
     const at::Tensor& x, const at::Tensor& weight, double eps, double weight_offset) {
+  check_rmsnorm_inputs(x, weight);
   c10::cuda::CUDAGuard guard(x.device());
   auto orig_sizes = x.sizes();
   int64_t D = orig_sizes.back();
@@ -418,7 +445,7 @@ static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_cuda(
   if (R > 0 && D > 0) {
     if (const auto* s = get_slot(OP_RMSNORM_FWD, dt, {R, D})) {
       auto y = at::empty_like(x2);
-      auto rstd = at::empty({R}, x2.options());
+      auto rstd = at::empty({R}, x2.options().dtype(at::kFloat));
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
       void* stream = c10::cuda::getCurrentCUDAStream(x.get_device()).stream();
       int rc = reinterpret_cast<FnRmsFwd>(s->fn)(
@@ -429,27 +456,30 @@ static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_cuda(
       return {y.view(orig_sizes), rstd};
     }
   }
-  auto xf = x2.to(at::kFloat);
-  auto rstd_f = at::rsqrt(xf.pow(2).mean(-1, true) + eps);
-  auto y = (xf * rstd_f * (weight.to(at::kFloat) + weight_offset)).to(x2.scalar_type());
-  return {y.view(orig_sizes), rstd_f.squeeze(-1).to(x2.scalar_type())};
+  return rmsnorm_fwd_reference(x, weight, eps, weight_offset);
 }
 
 static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_meta(
     const at::Tensor& x, const at::Tensor& /*weight*/, double /*eps*/, double /*weight_offset*/) {
   c10::SymInt R = x.sym_numel() / x.sym_size(-1);
-  return {at::empty_like(x, at::MemoryFormat::Contiguous), x.new_empty_symint({R})};
+  return {at::empty_like(x, at::MemoryFormat::Contiguous), x.new_empty_symint({R}, x.options().dtype(stats_dtype(x)))};
 }
 
-static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_cpu(
-    const at::Tensor& x, const at::Tensor& weight, double eps, double weight_offset) {
+static std::tuple<at::Tensor, at::Tensor> rmsnorm_bwd_reference(
+    const at::Tensor& x, const at::Tensor& weight, const at::Tensor& dy,
+    const at::Tensor& rstd, double weight_offset) {
+  auto acc = stats_dtype(x);
   auto orig_sizes = x.sizes();
   int64_t D = orig_sizes.back();
-  auto x2 = x.contiguous().view({-1, D});
-  auto xf = x2.to(at::kFloat);
-  auto rstd_f = at::rsqrt(xf.pow(2).mean(-1, true) + eps);
-  auto y = (xf * rstd_f * (weight.to(at::kFloat) + weight_offset)).to(x2.scalar_type());
-  return {y.view(orig_sizes), rstd_f.squeeze(-1).to(x2.scalar_type())};
+  auto xf = x.contiguous().view({-1, D}).to(acc);
+  auto dyf = dy.contiguous().view({-1, D}).to(acc);
+  auto wf = weight.to(acc) + weight_offset;
+  auto rsf = rstd.contiguous().view({-1}).to(acc).unsqueeze(-1);
+  auto x_hat = xf * rsf;
+  auto dw = (dyf * x_hat).sum(0);
+  auto m = (dyf * wf * x_hat).mean(-1, true);
+  auto dx = (dyf * wf - x_hat * m) * rsf;
+  return {dx.view(orig_sizes).to(x.scalar_type()), dw.to(weight.scalar_type())};
 }
 
 static std::tuple<at::Tensor, at::Tensor> rmsnorm_bwd_cuda(
@@ -462,7 +492,7 @@ static std::tuple<at::Tensor, at::Tensor> rmsnorm_bwd_cuda(
   auto st = x2.scalar_type();
   auto dy2 = ensure_contig_dtype(dy, st).view({-1, D});
   auto w = ensure_contig_dtype(weight, st);
-  auto rs = ensure_contig_dtype(rstd, st).view({-1});
+  auto rs = ensure_contig_dtype(rstd, stats_dtype(x)).view({-1});
   int64_t R = x2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
@@ -480,34 +510,12 @@ static std::tuple<at::Tensor, at::Tensor> rmsnorm_bwd_cuda(
       return {dx.view(orig_sizes), dw};
     }
   }
-  auto xf = x2.to(at::kFloat), wf = weight.to(at::kFloat) + weight_offset, dyf = dy2.to(at::kFloat);
-  auto rsf = rs.to(at::kFloat).unsqueeze(-1);
-  auto x_hat = xf * rsf;
-  auto dw = (dyf * x_hat).sum(0);
-  auto m = (dyf * wf * x_hat).mean(-1, true);
-  auto dx = (dyf * wf - x_hat * m) * rsf;
-  return {dx.view(orig_sizes).to(x.scalar_type()), dw.to(weight.scalar_type())};
+  return rmsnorm_bwd_reference(x, weight, dy, rstd, weight_offset);
 }
 
 static std::tuple<at::Tensor, at::Tensor> rmsnorm_bwd_meta(
     const at::Tensor& x, const at::Tensor& weight, const at::Tensor&, const at::Tensor&, double) {
   return {at::empty_like(x, at::MemoryFormat::Contiguous), at::empty_like(weight, at::MemoryFormat::Contiguous)};
-}
-
-static std::tuple<at::Tensor, at::Tensor> rmsnorm_bwd_cpu(
-    const at::Tensor& x, const at::Tensor& weight, const at::Tensor& dy,
-    const at::Tensor& rstd, double weight_offset) {
-  auto orig_sizes = x.sizes();
-  int64_t D = orig_sizes.back();
-  auto xf = x.contiguous().view({-1, D}).to(at::kFloat);
-  auto dyf = dy.contiguous().view({-1, D}).to(at::kFloat);
-  auto wf = weight.to(at::kFloat) + weight_offset;
-  auto rsf = rstd.contiguous().view({-1}).to(at::kFloat).unsqueeze(-1);
-  auto x_hat = xf * rsf;
-  auto dw = (dyf * x_hat).sum(0);
-  auto m = (dyf * wf * x_hat).mean(-1, true);
-  auto dx = (dyf * wf - x_hat * m) * rsf;
-  return {dx.view(orig_sizes).to(x.scalar_type()), dw.to(weight.scalar_type())};
 }
 
 // ============================================================================
@@ -619,9 +627,23 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> layernorm_bwd_cpu(
 // 3. Fused Residual + RMSNorm (1-pass training with saved Rstd!)
 // ============================================================================
 
+static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_reference(
+    const at::Tensor& x, const at::Tensor& residual, const at::Tensor& weight,
+    double eps, double weight_offset) {
+  check_rmsnorm_inputs(x, weight, &residual);
+  auto acc = stats_dtype(x);
+  auto orig_sizes = x.sizes();
+  int64_t D = orig_sizes.back();
+  auto hf = x.contiguous().view({-1, D}).to(acc) + residual.contiguous().view({-1, D}).to(acc);
+  auto rstd_f = at::rsqrt(hf.pow(2).mean(-1, true) + eps);
+  auto y = (hf * rstd_f * (weight.to(acc) + weight_offset)).to(x.scalar_type());
+  return {y.view(orig_sizes), hf.to(x.scalar_type()).view(orig_sizes), rstd_f.squeeze(-1)};
+}
+
 static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_cuda(
     const at::Tensor& x, const at::Tensor& residual, const at::Tensor& weight,
     double eps, double weight_offset) {
+  check_rmsnorm_inputs(x, weight, &residual);
   c10::cuda::CUDAGuard guard(x.device());
   auto orig_sizes = x.sizes();
   int64_t D = orig_sizes.back();
@@ -635,7 +657,7 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_cuda(
     if (const auto* s = get_slot(OP_RES_RMSNORM_FWD, dt, {R, D})) {
       auto y = at::empty_like(x2);
       auto h = at::empty_like(x2);
-      auto rstd = at::empty({R}, x2.options());
+      auto rstd = at::empty({R}, x2.options().dtype(at::kFloat));
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
       void* stream = c10::cuda::getCurrentCUDAStream(x.get_device()).stream();
       int rc = reinterpret_cast<FnResRmsFwd>(s->fn)(
@@ -647,10 +669,7 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_cuda(
       return {y.view(orig_sizes), h.view(orig_sizes), rstd};
     }
   }
-  auto hf = x2.to(at::kFloat) + r2.to(at::kFloat);
-  auto rstd_f = at::rsqrt(hf.pow(2).mean(-1, true) + eps);
-  auto y = (hf * rstd_f * (weight.to(at::kFloat) + weight_offset)).to(st);
-  return {y.view(orig_sizes), hf.to(st).view(orig_sizes), rstd_f.squeeze(-1).to(st)};
+  return res_rmsnorm_fwd_reference(x, residual, weight, eps, weight_offset);
 }
 
 static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_meta(
@@ -659,19 +678,26 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_meta(
   return {
       at::empty_like(x, at::MemoryFormat::Contiguous),
       at::empty_like(x, at::MemoryFormat::Contiguous),
-      x.new_empty_symint({R}),
+      x.new_empty_symint({R}, x.options().dtype(stats_dtype(x))),
   };
 }
 
-static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_cpu(
-    const at::Tensor& x, const at::Tensor& residual, const at::Tensor& weight,
-    double eps, double weight_offset) {
-  auto orig_sizes = x.sizes();
+static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_bwd_reference(
+    const at::Tensor& h, const at::Tensor& weight, const at::Tensor& dy,
+    const at::Tensor& dh_next, const at::Tensor& rstd, double weight_offset) {
+  auto acc = stats_dtype(h);
+  auto orig_sizes = h.sizes();
   int64_t D = orig_sizes.back();
-  auto hf = x.contiguous().view({-1, D}).to(at::kFloat) + residual.contiguous().view({-1, D}).to(at::kFloat);
-  auto rstd_f = at::rsqrt(hf.pow(2).mean(-1, true) + eps);
-  auto y = (hf * rstd_f * (weight.to(at::kFloat) + weight_offset)).to(x.scalar_type());
-  return {y.view(orig_sizes), hf.to(x.scalar_type()).view(orig_sizes), rstd_f.squeeze(-1).to(x.scalar_type())};
+  auto hf = h.contiguous().view({-1, D}).to(acc);
+  auto dyf = dy.contiguous().view({-1, D}).to(acc);
+  auto dhf = dh_next.contiguous().view({-1, D}).to(acc);
+  auto wf = weight.to(acc) + weight_offset;
+  auto rsf = rstd.contiguous().view({-1}).to(acc).unsqueeze(-1);
+  auto x_hat = hf * rsf;
+  auto dw = (dyf * x_hat).sum(0);
+  auto m = (dyf * wf * x_hat).mean(-1, true);
+  auto dh = ((dyf * wf - x_hat * m) * rsf + dhf).to(h.scalar_type()).view(orig_sizes);
+  return {dh, dh.clone(), dw.to(weight.scalar_type())};
 }
 
 static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_bwd_cuda(
@@ -685,7 +711,7 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_bwd_cuda(
   auto dy2 = ensure_contig_dtype(dy, st).view({-1, D});
   auto dh2 = ensure_contig_dtype(dh_next, st).view({-1, D});
   auto w = ensure_contig_dtype(weight, st);
-  auto rs = ensure_contig_dtype(rstd, st).view({-1});
+  auto rs = ensure_contig_dtype(rstd, stats_dtype(h)).view({-1});
   int64_t R = h2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
@@ -704,13 +730,7 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_bwd_cuda(
       return {dx.view(orig_sizes), dres.view(orig_sizes), dw};
     }
   }
-  auto hf = h2.to(at::kFloat), wf = weight.to(at::kFloat) + weight_offset;
-  auto dyf = dy2.to(at::kFloat), dhf = dh2.to(at::kFloat), rsf = rs.to(at::kFloat).unsqueeze(-1);
-  auto x_hat = hf * rsf;
-  auto dw = (dyf * x_hat).sum(0);
-  auto m = (dyf * wf * x_hat).mean(-1, true);
-  auto dh = ((dyf * wf - x_hat * m) * rsf + dhf).to(st).view(orig_sizes);
-  return {dh, dh, dw.to(weight.scalar_type())};
+  return res_rmsnorm_bwd_reference(h, weight, dy, dh_next, rstd, weight_offset);
 }
 
 static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_bwd_meta(
@@ -720,23 +740,6 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_bwd_meta(
       at::empty_like(h, at::MemoryFormat::Contiguous),
       at::empty_like(weight, at::MemoryFormat::Contiguous),
   };
-}
-
-static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_bwd_cpu(
-    const at::Tensor& h, const at::Tensor& weight, const at::Tensor& dy,
-    const at::Tensor& dh_next, const at::Tensor& rstd, double weight_offset) {
-  auto orig_sizes = h.sizes();
-  int64_t D = orig_sizes.back();
-  auto hf = h.contiguous().view({-1, D}).to(at::kFloat);
-  auto dyf = dy.contiguous().view({-1, D}).to(at::kFloat);
-  auto dhf = dh_next.contiguous().view({-1, D}).to(at::kFloat);
-  auto wf = weight.to(at::kFloat) + weight_offset;
-  auto rsf = rstd.contiguous().view({-1}).to(at::kFloat).unsqueeze(-1);
-  auto x_hat = hf * rsf;
-  auto dw = (dyf * x_hat).sum(0);
-  auto m = (dyf * wf * x_hat).mean(-1, true);
-  auto dh = ((dyf * wf - x_hat * m) * rsf + dhf).to(h.scalar_type()).view(orig_sizes);
-  return {dh, dh, dw.to(weight.scalar_type())};
 }
 
 // ============================================================================
@@ -1064,6 +1067,27 @@ static at::Tensor softmax_bwd_cpu(const at::Tensor& y, const at::Tensor& dy, dou
 // 7. Cross-Entropy (Fwd + Bwd)
 // ============================================================================
 
+static std::tuple<at::Tensor, at::Tensor> ce_fwd_reference(
+    const at::Tensor& logits, const at::Tensor& targets,
+    double label_smoothing, double z_loss_weight, double softcap, bool use_softcap) {
+  int64_t V = logits.size(-1);
+  auto z2 = logits.contiguous().view({-1, V});
+  auto t1 = targets.contiguous().view({-1});
+  auto zf = z2.to(z2.scalar_type() == at::kDouble ? at::kDouble : at::kFloat);
+  if (use_softcap && softcap > 0.0) zf = softcap * at::tanh(zf / softcap);
+  auto lse_f = at::logsumexp(zf, -1);
+  auto valid = (t1 >= 0) & (t1 < V);
+  auto safe_t = t1.clamp(0, V - 1).to(at::kLong);
+  auto logp = at::log_softmax(zf, -1);
+  auto loss_f = -logp.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1);
+  if (label_smoothing != 0.0) {
+    loss_f = (1.0 - label_smoothing) * loss_f - label_smoothing * logp.mean(-1);
+  }
+  if (z_loss_weight != 0.0) loss_f.add_(z_loss_weight * lse_f * lse_f);
+  loss_f = at::where(valid, loss_f, at::zeros_like(loss_f));
+  return {loss_f.to(z2.scalar_type()), lse_f};
+}
+
 static std::tuple<at::Tensor, at::Tensor> ce_fwd_cuda(
     const at::Tensor& logits, const at::Tensor& targets,
     double label_smoothing, double z_loss_weight, double softcap, bool use_softcap) {
@@ -1077,7 +1101,7 @@ static std::tuple<at::Tensor, at::Tensor> ce_fwd_cuda(
   if (R > 0 && V > 0) {
     if (const auto* s = get_slot(OP_CE_FWD, dt, {R, V})) {
       auto loss = at::empty({R}, z2.options());
-      auto lse = at::empty({R}, z2.options());
+      auto lse = at::empty({R}, z2.options().dtype(at::kFloat));
       int dims[2] = {static_cast<int>(R), static_cast<int>(V)};
       void* stream = c10::cuda::getCurrentCUDAStream(logits.get_device()).stream();
       int rc = reinterpret_cast<FnCeFwd>(s->fn)(
@@ -1090,40 +1114,35 @@ static std::tuple<at::Tensor, at::Tensor> ce_fwd_cuda(
       return {loss, lse};
     }
   }
-  auto zf = z2.to(at::kFloat);
-  if (use_softcap && softcap > 0.0) zf = softcap * at::tanh(zf / softcap);
-  auto lse_f = at::logsumexp(zf, -1);
-  auto valid = (t1 >= 0) & (t1 < V);
-  auto safe_t = t1.clamp(0, V - 1).to(at::kLong);
-  auto nll = lse_f - zf.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1);
-  auto smooth = lse_f - zf.mean(-1);
-  auto loss_f = (1.0 - label_smoothing) * nll + label_smoothing * smooth + z_loss_weight * (lse_f * lse_f);
-  loss_f = at::where(valid, loss_f, at::zeros_like(loss_f));
-  return {loss_f.to(st), lse_f.to(st)};
+  return ce_fwd_reference(logits, targets, label_smoothing, z_loss_weight, softcap, use_softcap);
 }
 
 static std::tuple<at::Tensor, at::Tensor> ce_fwd_meta(
     const at::Tensor& logits, const at::Tensor&, double, double, double, bool) {
   c10::SymInt R = logits.sym_numel() / logits.sym_size(-1);
-  return {logits.new_empty_symint({R}), logits.new_empty_symint({R})};
+  auto acc = logits.scalar_type() == at::kDouble ? at::kDouble : at::kFloat;
+  return {logits.new_empty_symint({R}), logits.new_empty_symint({R}, logits.options().dtype(acc))};
 }
 
-static std::tuple<at::Tensor, at::Tensor> ce_fwd_cpu(
-    const at::Tensor& logits, const at::Tensor& targets,
+static at::Tensor ce_bwd_reference(
+    const at::Tensor& logits, const at::Tensor& lse, const at::Tensor& dloss, const at::Tensor& targets,
     double label_smoothing, double z_loss_weight, double softcap, bool use_softcap) {
   int64_t V = logits.size(-1);
-  auto z2 = logits.contiguous().view({-1, V});
-  auto t1 = targets.contiguous().view({-1});
-  auto zf = z2.to(at::kFloat);
-  if (use_softcap && softcap > 0.0) zf = softcap * at::tanh(zf / softcap);
-  auto lse_f = at::logsumexp(zf, -1);
-  auto valid = (t1 >= 0) & (t1 < V);
-  auto safe_t = t1.clamp(0, V - 1).to(at::kLong);
-  auto nll = lse_f - zf.gather(-1, safe_t.unsqueeze(-1)).squeeze(-1);
-  auto smooth = lse_f - zf.mean(-1);
-  auto loss_f = (1.0 - label_smoothing) * nll + label_smoothing * smooth + z_loss_weight * (lse_f * lse_f);
-  loss_f = at::where(valid, loss_f, at::zeros_like(loss_f));
-  return {loss_f.to(z2.scalar_type()), lse_f.to(z2.scalar_type())};
+  auto acc = logits.scalar_type() == at::kDouble ? at::kDouble : at::kFloat;
+  auto zf = logits.reshape({-1, V}).to(acc);
+  auto t = targets.reshape({-1, 1});
+  auto th = (use_softcap && softcap > 0.0) ? at::tanh(zf / softcap) : at::Tensor();
+  auto zc = th.defined() ? softcap * th : zf;
+  auto lse_f = lse.reshape({-1, 1}).to(acc);
+  auto dz = at::softmax(zc, -1);
+  if (z_loss_weight != 0.0) dz.mul_(1.0 + 2.0 * z_loss_weight * lse_f);
+  if (label_smoothing != 0.0) dz.sub_(label_smoothing / static_cast<double>(V));
+  auto idx = t.clamp(0, V - 1).to(at::kLong);
+  dz.scatter_add_(1, idx, at::full(idx.sizes(), label_smoothing - 1.0, zf.options()));
+  if (th.defined()) dz.mul_(1.0 - th.square());
+  auto dl = dloss.reshape({-1, 1}).to(acc);
+  dz.mul_(at::where((t >= 0) & (t < V), dl, at::zeros_like(dl)));
+  return dz.view(logits.sizes()).to(logits.scalar_type());
 }
 
 static at::Tensor ce_bwd_cuda(
@@ -1135,7 +1154,7 @@ static at::Tensor ce_bwd_cuda(
   auto z2 = ensure_contig(logits).view({-1, V});
   auto st = z2.scalar_type();
   auto t1 = ensure_contig_dtype(targets, at::kInt).view({-1});
-  auto lse1 = ensure_contig_dtype(lse, st).view({-1});
+  auto lse1 = ensure_contig_dtype(lse, at::kFloat).view({-1});
   auto dl1 = ensure_contig_dtype(dloss, st).view({-1});
   int64_t R = z2.size(0);
   int dt = dtype_code(st);
@@ -1153,46 +1172,13 @@ static at::Tensor ce_bwd_cuda(
       return dz.view(orig_sizes);
     }
   }
-  auto zf = z2.to(at::kFloat);
-  auto t_val = (use_softcap && softcap > 0.0) ? at::tanh(zf / softcap) : at::Tensor();
-  auto zc = (use_softcap && softcap > 0.0) ? (softcap * t_val) : zf;
-  auto lse_f = lse1.to(at::kFloat).unsqueeze(-1);
-  auto p = at::exp(zc - lse_f);
-  auto valid = ((t1 >= 0) & (t1 < V)).to(at::kFloat).unsqueeze(-1);
-  auto safe_t = t1.clamp(0, V - 1).to(at::kLong);
-  auto one_hot = at::zeros_like(p);
-  one_hot.scatter_(-1, safe_t.unsqueeze(-1), 1.0);
-  auto dl = dl1.to(at::kFloat).unsqueeze(-1) * valid;
-  auto dzc = dl * ((1.0 + 2.0 * z_loss_weight * lse_f) * p - (1.0 - label_smoothing) * one_hot - label_smoothing / static_cast<double>(V));
-  if (use_softcap && softcap > 0.0) dzc = dzc * (1.0 - t_val * t_val);
-  return dzc.view(orig_sizes).to(st);
+  return ce_bwd_reference(logits, lse, dloss, targets, label_smoothing, z_loss_weight, softcap, use_softcap);
 }
 
 static at::Tensor ce_bwd_meta(
     const at::Tensor& logits, const at::Tensor&, const at::Tensor&, const at::Tensor&,
     double, double, double, bool) {
   return at::empty_like(logits, at::MemoryFormat::Contiguous);
-}
-
-static at::Tensor ce_bwd_cpu(
-    const at::Tensor& logits, const at::Tensor& lse, const at::Tensor& dloss, const at::Tensor& targets,
-    double label_smoothing, double z_loss_weight, double softcap, bool use_softcap) {
-  auto orig_sizes = logits.sizes();
-  int64_t V = orig_sizes.back();
-  auto zf = logits.contiguous().view({-1, V}).to(at::kFloat);
-  auto t1 = targets.contiguous().view({-1});
-  auto t_val = (use_softcap && softcap > 0.0) ? at::tanh(zf / softcap) : at::Tensor();
-  auto zc = (use_softcap && softcap > 0.0) ? (softcap * t_val) : zf;
-  auto lse_f = lse.contiguous().view({-1}).to(at::kFloat).unsqueeze(-1);
-  auto p = at::exp(zc - lse_f);
-  auto valid = ((t1 >= 0) & (t1 < V)).to(at::kFloat).unsqueeze(-1);
-  auto safe_t = t1.clamp(0, V - 1).to(at::kLong);
-  auto one_hot = at::zeros_like(p);
-  one_hot.scatter_(-1, safe_t.unsqueeze(-1), 1.0);
-  auto dl = dloss.contiguous().view({-1}).to(at::kFloat).unsqueeze(-1) * valid;
-  auto dzc = dl * ((1.0 + 2.0 * z_loss_weight * lse_f) * p - (1.0 - label_smoothing) * one_hot - label_smoothing / static_cast<double>(V));
-  if (use_softcap && softcap > 0.0) dzc = dzc * (1.0 - t_val * t_val);
-  return dzc.view(orig_sizes).to(logits.scalar_type());
 }
 
 // ============================================================================
@@ -1757,12 +1743,12 @@ TORCH_LIBRARY_IMPL(cubeans, Meta, m) {
 }
 
 TORCH_LIBRARY_IMPL(cubeans, CPU, m) {
-  m.impl("rmsnorm_fwd", &rmsnorm_fwd_cpu);
-  m.impl("rmsnorm_bwd", &rmsnorm_bwd_cpu);
+  m.impl("rmsnorm_fwd", &rmsnorm_fwd_reference);
+  m.impl("rmsnorm_bwd", &rmsnorm_bwd_reference);
   m.impl("layernorm_fwd", &layernorm_fwd_cpu);
   m.impl("layernorm_bwd", &layernorm_bwd_cpu);
-  m.impl("residual_rmsnorm_fwd", &res_rmsnorm_fwd_cpu);
-  m.impl("residual_rmsnorm_bwd", &res_rmsnorm_bwd_cpu);
+  m.impl("residual_rmsnorm_fwd", &res_rmsnorm_fwd_reference);
+  m.impl("residual_rmsnorm_bwd", &res_rmsnorm_bwd_reference);
   m.impl("swiglu_fwd", &swiglu_fwd_cpu);
   m.impl("swiglu_bwd", &swiglu_bwd_cpu);
   m.impl("geglu_fwd", &geglu_fwd_cpu);
@@ -1771,8 +1757,8 @@ TORCH_LIBRARY_IMPL(cubeans, CPU, m) {
   m.impl("rope_bwd", &rope_bwd_cpu);
   m.impl("softmax_fwd", &softmax_fwd_cpu);
   m.impl("softmax_bwd", &softmax_bwd_cpu);
-  m.impl("cross_entropy_fwd", &ce_fwd_cpu);
-  m.impl("cross_entropy_bwd", &ce_bwd_cpu);
+  m.impl("cross_entropy_fwd", &ce_fwd_reference);
+  m.impl("cross_entropy_bwd", &ce_bwd_reference);
   m.impl("flash_attention_fwd", &flash_attn_fwd_cpu);
   m.impl("linear_residual_fwd", &linear_residual_fwd_cpu);
   m.impl("linear_recurrence_scan", &linear_recurrence_scan_cpu);
