@@ -11,18 +11,18 @@ Every compiled CUDA kernel:
 from __future__ import annotations
 
 import ctypes as ct
-from dataclasses import dataclass
 import hashlib
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from cubeans.library import KernelSpecInfo, REPO_ROOT, resolve_spec
+from cubeans.library import REPO_ROOT, KernelSpecInfo, resolve_spec
 from cubeans.runtime.cache import DiskCache, get_default_cache
 from cubeans.runtime.dispatch import (
     DispatchDecision,
@@ -31,6 +31,7 @@ from cubeans.runtime.dispatch import (
     find_nvcc,
     get_hardware_summary,
     select_schedule,
+    warn_once,
 )
 
 
@@ -366,8 +367,106 @@ def _load_prog(spec_info: KernelSpecInfo):
     return parse_bean_source(text)
 
 
+def _prepare_program(
+    spec_info: KernelSpecInfo,
+    *,
+    dtype: str,
+    dtype_map: dict[str, str] | None = None,
+    mode_consts: dict[str, int] | None = None,
+    optimize: bool = True,
+) -> tuple[Any, Any]:
+    """Share specialization, including fp32 atomic outputs, with the autotuner."""
+    ensure_bean_on_path()
+    from bean_bundle import specialize_program
+    from bean_opt import OptConfig, optimize_program
+
+    prog = _load_prog(spec_info)
+    orig = prog
+    eff_dtype = None if dtype in ("native", "auto", "") else dtype
+    if eff_dtype is not None or dtype_map or mode_consts:
+        eff_dmap = dict(dtype_map or {})
+        if eff_dtype in ("f16", "bf16"):
+            for ao in _find_atomic_outputs(prog):
+                eff_dmap.setdefault(ao, "f32")
+        sp = specialize_program(
+            prog,
+            uniform_float_dtype=eff_dtype,
+            dtype_map=eff_dmap or None,
+            mode_consts=mode_consts,
+            optimize=bool(mode_consts),
+        )
+        orig = sp.specialized_program
+
+    work = orig
+    if optimize and not mode_consts:
+        try:
+            work = optimize_program(orig, OptConfig()).optimized_program
+        except Exception:
+            work = orig
+    return orig, work
+
+
+@dataclass(frozen=True)
+class _LoweredKernel:
+    original: Any
+    program: Any
+    typed: Any
+    default_q: list[int]
+    q_vec: list[int]
+    schedule: dict[str, Any]
+    module: Any
+    source: str
+    shim: str
+    argtypes: list[Any]
+    param_specs: list[tuple[str, str, bool, bool]]
+
+    def identity(self) -> tuple:
+        """Exact compiler input and launch geometry within one tuning run."""
+        launch = self.module.launch
+        return (
+            hashlib.sha256(self.source.encode()).digest(),
+            hashlib.sha256(self.shim.encode()).digest(),
+            tuple(launch.grid_expr), tuple(launch.block_dims), int(launch.dynamic_smem_bytes),
+        )
+
+
+def _lower_schedule(
+    orig: Any, work: Any, tp: Any, schema: Any, hw: HardwareSummary,
+    q_vec: list[int] | None, overrides: dict[str, Any],
+) -> _LoweredKernel:
+    from bean_emit import emit_cuda
+    from bean_lower import lower_typed_program
+
+    # Build final schedule dict from q_vec and/or overrides (forward-compatible when Bean appends new knobs)
+    default_q = list(schema.default_vector())
+    sdict = schema.unpack(default_q)
+    if q_vec is not None and 0 < len(q_vec) <= len(schema.knobs):
+        padded = list(q_vec) + default_q[len(q_vec):]
+        clamped_q = [int(x) % k.limit for x, k in zip(padded, schema.knobs)]
+        sdict = schema.unpack(clamped_q)
+    for k, v in overrides.items():
+        if k in sdict:
+            sdict[k] = v
+        else:
+            for sk in sdict:
+                if sk.endswith("." + k):
+                    sdict[sk] = v
+    final_q = schema.pack(sdict)
+    final_sdict = schema.unpack(final_q)
+
+    km = lower_typed_program(tp, "cuda", final_sdict, final_q, hw_info=hw.raw_hw_info)
+    cuda_src = emit_cuda(km, km.name)
+
+    shim, argtypes, specs = _build_launcher_shim(
+        prog=work, tp=tp, km=km, atomic_outputs=_find_atomic_outputs(work)
+    )
+    return _LoweredKernel(
+        orig, work, tp, default_q, final_q, final_sdict, km, cuda_src, shim, argtypes, specs
+    )
+
+
 def compile_kernel(
-    spec_or_path: str | Path,
+    spec_or_path: str | Path | KernelSpecInfo,
     *,
     dtype: str = "bf16",
     dtype_map: Optional[Dict[str, str]] = None,
@@ -382,9 +481,10 @@ def compile_kernel(
     optimize: bool = True,
     hw: Optional[HardwareSummary] = None,
     cache: Optional[DiskCache] = None,
+    _lowered: _LoweredKernel | None = None,
 ) -> BeanJITKernel:
     """Host-JIT compile (or load from disk cache) a `.bean`/`.gbean` spec via upstream Bean."""
-    spec_info = resolve_spec(spec_or_path)
+    spec_info = spec_or_path if isinstance(spec_or_path, KernelSpecInfo) else resolve_spec(spec_or_path)
     hw = hw or get_hardware_summary()
     cache = cache or get_default_cache()
 
@@ -476,62 +576,34 @@ def compile_kernel(
                 _MEM_CACHE[mem_key] = kern
             return kern
 
-    # Cache miss -> compile via upstream Bean + nvcc
+    # Autotune has already lowered candidates to identify identical programs.
     t0 = time.perf_counter()
-    ensure_bean_on_path()
-    from bean_bundle import specialize_program
-    from bean_emit import emit_cuda
-    from bean_lower import lower_typed_program
-    from bean_opt import OptConfig, optimize_program
-    from bean_sched import derive_schedule_schema
-    from bean_typecheck import typecheck_program
+    if _lowered is None:
+        ensure_bean_on_path()
+        from bean_sched import derive_schedule_schema
+        from bean_typecheck import typecheck_program
 
-    prog = _load_prog(spec_info)
-    orig = prog
-    eff_dtype = None if dtype in ("native", "auto", "") else dtype
-    if eff_dtype is not None or dtype_map or mode_consts:
-        eff_dmap = dict(dtype_map or {})
-        if eff_dtype in ("f16", "bf16"):
-            for ao in _find_atomic_outputs(prog):
-                eff_dmap.setdefault(ao, "f32")
-        sp = specialize_program(
-            prog,
-            uniform_float_dtype=eff_dtype,
-            dtype_map=eff_dmap or None,
-            mode_consts=mode_consts,
-            optimize=bool(mode_consts),
+        orig, work = _prepare_program(
+            spec_info, dtype=dtype, dtype_map=dtype_map, mode_consts=mode_consts, optimize=optimize
         )
-        orig = sp.specialized_program
+        tp = typecheck_program(work)
+        schema = derive_schedule_schema(tp, "cuda")
+        _lowered = _lower_schedule(orig, work, tp, schema, hw, decision.q_vec, decision.schedule_overrides)
+    orig, work, tp = _lowered.original, _lowered.program, _lowered.typed
+    final_q, final_sdict = _lowered.q_vec, _lowered.schedule
+    km, cuda_src = _lowered.module, _lowered.source
 
-    work = orig
-    if optimize and not mode_consts:
-        try:
-            work = optimize_program(orig, OptConfig()).optimized_program
-        except Exception:
-            work = orig
+    # Only an implicitly picked schedule may be replaced. Explicit schedules
+    # (including tuning trials) must report their own failures to the caller.
+    can_retry = q_vec is None and not schedule_overrides and final_q != _lowered.default_q
 
-    tp = typecheck_program(work)
-    schema = derive_schedule_schema(tp, "cuda")
-
-    # Build final schedule dict from q_vec and/or overrides (forward-compatible when Bean appends new knobs)
-    default_q = list(schema.default_vector())
-    sdict = schema.unpack(default_q)
-    if decision.q_vec is not None and 0 < len(decision.q_vec) <= len(schema.knobs):
-        padded = list(decision.q_vec) + default_q[len(decision.q_vec):]
-        clamped_q = [int(x) % k.limit for x, k in zip(padded, schema.knobs)]
-        sdict = schema.unpack(clamped_q)
-    for k, v in decision.schedule_overrides.items():
-        if k in sdict:
-            sdict[k] = v
-        else:
-            for sk in sdict:
-                if sk.endswith("." + k):
-                    sdict[sk] = v
-    final_q = schema.pack(sdict)
-    final_sdict = schema.unpack(final_q)
-
-    km = lower_typed_program(tp, "cuda", final_sdict, final_q, hw_info=hw.raw_hw_info)
-    cuda_src = emit_cuda(km, km.name)
+    def retry_portable() -> BeanJITKernel:
+        return compile_kernel(
+            spec_info, dtype=dtype, dtype_map=dtype_map, mode_consts=mode_consts, dims=dims,
+            regime=regime, q_vec=_lowered.default_q, verify_strict=verify_strict,
+            fp_contract=fp_contract, require_zero_spill=require_zero_spill, optimize=optimize,
+            hw=hw, cache=cache,
+        )
 
     strict_ok: Optional[bool] = None
     if verify_strict:
@@ -550,11 +622,17 @@ def compile_kernel(
         )
         strict_ok = bool(sv.ok)
         if not strict_ok:
+            if can_retry:
+                warn_once(
+                    f"strict_portable:{spec_info.spec_id}:{dtype}:{hw.arch}",
+                    f"Strict verification rejected the selected schedule for {spec_info.spec_id} "
+                    f"({hw.arch}, {dtype}). Retrying the portable schedule with strict verification.",
+                )
+                return retry_portable()
             raise RuntimeError(f"Lean 4 strict_v1 verification failed for {spec_info.spec_id}: {sv.error}")
 
-    atomic_outputs = _find_atomic_outputs(work)
-    shim, argtypes, param_specs = _build_launcher_shim(prog=work, tp=tp, km=km, atomic_outputs=atomic_outputs)
-    full_src = cuda_src + "\n" + shim
+    argtypes, param_specs = _lowered.argtypes, _lowered.param_specs
+    full_src = cuda_src + "\n" + _lowered.shim
 
     nvcc_bin = hw.nvcc_path or find_nvcc()
     if not nvcc_bin:
@@ -587,23 +665,8 @@ def compile_kernel(
 
     if require_zero_spill and spill_bytes > 0:
         tmp_so.unlink(missing_ok=True)
-        # If non-default schedule spilled, gracefully retry Tier 3 Bean portable default!
-        if decision.tier != DispatchTier.BEAN_PORTABLE and q_vec is None and not schedule_overrides:
-            return compile_kernel(
-                spec_or_path,
-                dtype=dtype,
-                dtype_map=dtype_map,
-                mode_consts=mode_consts,
-                dims=dims,
-                regime=regime,
-                q_vec=list(schema.default_vector()),
-                verify_strict=verify_strict,
-                fp_contract=fp_contract,
-                require_zero_spill=require_zero_spill,
-                optimize=optimize,
-                hw=hw,
-                cache=cache,
-            )
+        if can_retry:
+            return retry_portable()
         raise RuntimeError(
             f"Zero-spill gate rejected {spec_info.spec_id} ({hw.arch}, {dtype}): "
             f"regs={regs}, spill={spill_bytes}B"
