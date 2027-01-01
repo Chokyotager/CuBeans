@@ -12,13 +12,17 @@ bean lse_merge_2way_fwd(
     let l1 = LSE1[r]
     let l2 = LSE2[r]
     let m = max(l1, l2)
-    let w1 = exp(l1 - m)
-    let w2 = exp(l2 - m)
-    let denom = w1 + w2
+    // Two empty contexts have zero mass, zero output, and LSE = -infinity.
+    // For a finite maximum, one weight is 1. Clamping the center to
+    // -FLT_MAX only changes an empty row and keeps both weights zero.
+    let center = max(m, -3.4028234663852886e38)
+    let w1 = exp(l1 - center)
+    let w2 = exp(l2 - center)
+    let denom = max(1.0, w1 + w2)
     let inv_d = 1.0 / denom
     LSE[r] := m + log(denom)
     par d in 0..D {
-      O[r, d] := bf16((w1 * O1[r, d] + w2 * O2[r, d]) * inv_d)
+      O[r, d] := (w1 * O1[r, d] + w2 * O2[r, d]) * inv_d
     }
   }
 }

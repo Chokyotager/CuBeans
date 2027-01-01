@@ -96,6 +96,13 @@ cubeans cache --clear                              # Clear ~/.cache/cubeans comp
 
 ---
 
+### Attention outputs
+
+`flash_attention(..., return_lse=True)` returns the log-normalizer for each query
+row. Gradients through either output contribute to the input gradients, including
+when shared-prefix and private-suffix attention are merged. Merging two empty
+contexts gives a zero output and a log-normalizer of negative infinity.
+
 ## Package Architecture
 
 ```text
@@ -128,11 +135,11 @@ cubeans/
 
 ## Verification & Testing
 
-- **Mathematical Specification Proofs ([verify/CuBeanMathSpecs.lean](verify/CuBeanMathSpecs.lean))**: **75 Lean 4 Core theorems** (`0 sorryAx`, `0 warnings`, standard axioms `{propext, Classical.choice, Quot.sound}`).
+- **Mathematical Specification Proofs ([verify/CuBeanMathSpecs.lean](verify/CuBeanMathSpecs.lean))**: **Lean 4 Core theorems** (`0 sorryAx`, `0 warnings`, standard axioms `{propext, Classical.choice, Quot.sound}`).
 - **Compiler Correctness**: Upstream Bean Lean 4 `strict_v1` translation validation (`verify_strict=True`), enforced `0 B` register spill gate, GPU-side 16 KB canary + poison-NaN + FP64 oracle auditing, and `torch.autograd.grad` numerical parity tests.
 
 ```bash
-make math_lean                                    # 75/75 Lean 4 mathematical-spec proofs (0 sorryAx)
+make math_lean                                    # Lean 4 mathematical-spec proofs (0 sorryAx)
 pytest -v tests/test_cubeans_package.py           # Full cubeans package GPU verification
 pytest -v tests/test_model_training.py            # End-to-end Mini-Llama training + benchmark parity
 ```

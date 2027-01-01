@@ -5,6 +5,8 @@ shape inference, autograd backward kernels, active CUDA stream propagation, and 
 from __future__ import annotations
 
 import atexit
+import operator
+from itertools import pairwise
 import math
 from typing import Any, Dict, Optional, Tuple
 
@@ -1372,6 +1374,28 @@ def _get_head_scale_tensor(device: torch.device, num_heads: int, eff_scale: floa
     return t
 
 
+_ATTENTION_TILE_ELEMENTS = 1 << 22
+
+
+def _attention_tiles(q: torch.Tensor, k: torch.Tensor, causal: bool, scale: float):
+    """Recompute a bounded number of rows at once, including the causal offset."""
+    B, H, N, D = q.shape
+    H_kv, M = k.shape[1:3]
+    groups = H // H_kv
+    rows = max(1, _ATTENTION_TILE_ELEMENTS // max(1, B * H * M))
+    for start in range(0, N, rows):
+        region = slice(start, min(start + rows, N))
+        n = region.stop - start
+        # Fold the query groups into the row axis. This shares each KV head
+        # without materializing G copies of the full context.
+        qt = q[:, :, region].reshape(B, H_kv, groups * n, D)
+        scores = (qt @ k.transpose(-1, -2)).view(B, H, n, M) * scale
+        if causal:
+            mask = torch.ones((scores.size(-2), M), device=q.device, dtype=torch.bool).triu_(start + 1)
+            scores.masked_fill_(mask, float("-inf"))
+        yield region, qt, scores
+
+
 if _NATIVE is None:
     @torch.library.custom_op("cubeans::flash_attention_fwd", mutates_args=())
     def _flash_attn_fwd_op(
@@ -1390,7 +1414,8 @@ if _NATIVE is None:
         v_c = v.contiguous().to(q_c.dtype)
         eff_scale = (1.0 / math.sqrt(D)) if scale <= 0.0 else float(scale)
 
-        if q_c.is_cuda and q_c.dtype in (torch.bfloat16, torch.float16) and D in (64, 128) and H % H_kv == 0:
+        if (q_c.is_cuda and q_c.dtype in (torch.bfloat16, torch.float16)
+                and D in (64, 128) and H % H_kv == 0 and N > 0 and M > 0):
             bdt = _torch_to_bean_dtype(q_c.dtype)
             cta_order = "gqa_swizzle" if gqa_groups > 1 else "row"
             if D == 64:
@@ -1427,16 +1452,36 @@ if _NATIVE is None:
                 )
                 return out, lse
 
-        ke = k_c.repeat_interleave(gqa_groups, dim=1) if gqa_groups > 1 else k_c
-        ve = v_c.repeat_interleave(gqa_groups, dim=1) if gqa_groups > 1 else v_c
-        out = F.scaled_dot_product_attention(q_c, ke, ve, is_causal=causal, scale=eff_scale)
-        lse = torch.zeros((B, H, N), dtype=torch.float32, device=q_c.device)
+        if (q_c.device.type == "cpu" and B and N and M
+                and hasattr(torch.ops.aten, "_scaled_dot_product_flash_attention_for_cpu")):
+            if gqa_groups > 1:
+                if causal:
+                    k_c = k_c.repeat_interleave(gqa_groups, 1)
+                    v_c = v_c.repeat_interleave(gqa_groups, 1)
+                else:
+                    # Independent query rows can share KV without expanding it.
+                    q_c = q_c.view(B, H_kv, gqa_groups * N, D)
+            out, lse = torch.ops.aten._scaled_dot_product_flash_attention_for_cpu(
+                q_c, k_c, v_c, 0.0, causal, scale=eff_scale
+            )
+            return out.contiguous().view(B, H, N, D), lse.contiguous().view(B, H, N)
+
+        # A placeholder LSE corrupts both cascade merging and FlashAttention backward.
+        acc = torch.float64 if q.dtype == torch.float64 else torch.float32
+        out = torch.empty_like(q_c)
+        lse = q.new_empty((B, H, N), dtype=acc)
+        vf = v_c.to(acc)
+        for region, _, scores in _attention_tiles(q_c.to(acc), k_c.to(acc), causal, eff_scale):
+            p = scores.softmax(-1).view(B, H_kv, gqa_groups * scores.size(2), M)
+            out[:, :, region] = (p @ vf).view(B, H, scores.size(2), D)
+            lse[:, :, region] = scores.logsumexp(-1)
         return out, lse
 
     @_flash_attn_fwd_op.register_fake
     def _(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causal: bool, scale: float):
         B, H, N, _D = q.shape
-        return torch.empty_like(q, memory_format=torch.contiguous_format), q.new_empty((B, H, N), dtype=torch.float32)
+        acc = torch.float64 if q.dtype == torch.float64 else torch.float32
+        return torch.empty_like(q, memory_format=torch.contiguous_format), q.new_empty((B, H, N), dtype=acc)
 
 
 _ZERO_I64_CACHE: Dict[int, torch.Tensor] = {}
@@ -1461,13 +1506,15 @@ def _flash_attn_bwd_op(
     grad_out: torch.Tensor,
     causal: bool,
     scale: float,
+    grad_lse: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     B, H, N, D = q.shape
     _, H_kv, M, _ = k.shape
     gqa = H // H_kv
     eff_scale = (1.0 / math.sqrt(D)) if scale <= 0.0 else float(scale)
 
-    if q.is_cuda and q.dtype in (torch.bfloat16, torch.float16) and D <= 256:
+    if (q.is_cuda and q.dtype in (torch.bfloat16, torch.float16) and D in (64, 128)
+            and grad_lse is None and (not causal or N == M) and N > 0 and M > 0):
         # PyTorch FlashAttention-2 backward supports GQA AND strided [B, T, H, D].transpose(1, 2)
         # natively — only materialize contiguous if the last dim stride != 1 (eliminates 54 copies!).
         def _ld1(t: torch.Tensor) -> torch.Tensor:
@@ -1493,29 +1540,28 @@ def _flash_attn_bwd_op(
         )
         return dq, dk, dv
 
-    # Pure analytical fallback (works on CPU & FP32 without nested autograd!)
-    qf = q.float()
-    kf = (k.repeat_interleave(gqa, dim=1) if gqa > 1 else k).float()
-    vf = (v.repeat_interleave(gqa, dim=1) if gqa > 1 else v).float()
-    dof = grad_out.float()
-    scores = torch.matmul(qf, kf.transpose(-1, -2)) * eff_scale
-    if causal:
-        mask = torch.triu(torch.ones((N, M), device=q.device, dtype=torch.bool), diagonal=1)
-        scores = scores.masked_fill(mask, float("-inf"))
-    p = torch.softmax(scores, dim=-1)
-    dvf = torch.matmul(p.transpose(-1, -2), dof)
-    dp = torch.matmul(dof, vf.transpose(-1, -2))
-    ds = p * (dp - (dp * p).sum(dim=-1, keepdim=True)) * eff_scale
-    dqf = torch.matmul(ds, kf)
-    dkf = torch.matmul(ds.transpose(-1, -2), qf)
-    if gqa > 1:
-        dkf = dkf.view(B, H_kv, gqa, M, D).sum(dim=2)
-        dvf = dvf.view(B, H_kv, gqa, M, D).sum(dim=2)
+    # d(logsumexp)/d(scores) = softmax. Cascade attention uses this
+    # contribution in addition to the ordinary attention-output gradient.
+    acc = torch.float64 if q.dtype == torch.float64 else torch.float32
+    qf, kf, vf = q.to(acc), k.to(acc), v.to(acc)
+    dqf, dkf, dvf = torch.empty_like(qf), torch.zeros_like(kf), torch.zeros_like(vf)
+    for region, qt, scores in _attention_tiles(qf, kf, causal, eff_scale):
+        n = scores.size(2)
+        p = scores.softmax(-1).view(B, H_kv, gqa * n, M)
+        do = grad_out[:, :, region].to(acc).reshape(B, H_kv, gqa * n, D)
+        dvf.add_(p.transpose(-1, -2) @ do)
+        dp = do @ vf.transpose(-1, -2)
+        ds = dp - (dp * p).sum(dim=-1, keepdim=True)
+        if grad_lse is not None:
+            ds.add_(grad_lse[:, :, region].reshape(B, H_kv, gqa * n, 1))
+        ds.mul_(p).mul_(eff_scale)
+        dqf[:, :, region] = (ds @ kf).view(B, H, n, D)
+        dkf.add_(ds.transpose(-1, -2) @ qt)
     return dqf.to(q.dtype), dkf.to(k.dtype), dvf.to(v.dtype)
 
 
 @_flash_attn_bwd_op.register_fake
-def _(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, out: torch.Tensor, lse: torch.Tensor, grad_out: torch.Tensor, causal: bool, scale: float):
+def _(q, k, v, out, lse, grad_out, causal, scale, grad_lse=None):
     def _like(t: torch.Tensor) -> torch.Tensor:
         return torch.empty_like(t) if t.stride(-1) == 1 else torch.empty_like(t, memory_format=torch.contiguous_format)
     return _like(q), _like(k), _like(v)
@@ -1525,13 +1571,18 @@ def _flash_attn_setup(ctx, inputs, output):
     q, k, v, causal, scale = inputs
     out, lse = output
     ctx.save_for_backward(q, k, v, out, lse)
+    ctx.set_materialize_grads(False)
     ctx.causal = causal
     ctx.scale = scale
 
 
-def _flash_attn_backward(ctx, grad_out, _grad_lse):
+def _flash_attn_backward(ctx, grad_out, grad_lse):
     q, k, v, out, lse = ctx.saved_tensors
-    dq, dk, dv = torch.ops.cubeans.flash_attention_bwd(q, k, v, out, lse, grad_out, ctx.causal, ctx.scale)
+    if grad_out is None:
+        grad_out = torch.zeros_like(out)
+    dq, dk, dv = torch.ops.cubeans.flash_attention_bwd(
+        q, k, v, out, lse, grad_out, ctx.causal, ctx.scale, grad_lse
+    )
     return dq, dk, dv, None, None
 
 
@@ -1547,7 +1598,33 @@ def flash_attention(
     scale: Optional[float] = None,
     return_lse: bool = False,
 ):
+    """Grouped attention on [batch, heads, tokens, dim], optionally returning row logsumexp."""
+    if (q.ndim != 4 or k.ndim != 4 or k.shape != v.shape or q.shape[0] != k.shape[0]
+            or q.shape[-1] != k.shape[-1] or q.shape[-1] == 0
+            or k.shape[1] == 0 or q.shape[1] == 0 or q.shape[1] % k.shape[1]):
+        raise ValueError("Expected 4D Q/K/V with matching batch and width, identical K/V shapes and divisible heads")
+    if q.device != k.device or q.device != v.device:
+        raise ValueError("Q/K/V must be on the same device")
+    k, v = k.to(q.dtype), v.to(q.dtype)
+    # The launch ABI reserves scale=0 for 1/sqrt(D). Preserve explicit zero
+    # and negative scales by applying their sign to Q before entering the op.
     eff_scale = 0.0 if scale is None else float(scale)
+    if scale is not None and eff_scale <= 0.0:
+        q = -q if eff_scale < 0.0 else q * 0.0
+        eff_scale = -eff_scale if eff_scale < 0.0 else 1.0
+    bean_shape = (q.is_cuda and q.dtype in (torch.float16, torch.bfloat16)
+                  and q.shape[-1] in (64, 128) and q.shape[-2] > 0 and k.shape[-2] > 0)
+    if not bean_shape and not return_lse:
+        groups = q.shape[1] // k.shape[1]
+        shape = q.shape
+        if groups > 1:
+            if causal:
+                k, v = k.repeat_interleave(groups, 1), v.repeat_interleave(groups, 1)
+            else:
+                q = q.reshape(shape[0], k.shape[1], groups * shape[2], shape[3])
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=causal, scale=eff_scale if scale is not None else None)
+        return out.reshape(shape)
+
     out, lse = torch.ops.cubeans.flash_attention_fwd(q, k, v, bool(causal), eff_scale)
     return (out, lse) if return_lse else out
 
@@ -2486,22 +2563,38 @@ def rope_kv_fp8_quant(
 # 11d. Bit-Exact BF16/FP16 Multipliers: Varlen Packing, Tree Spec-Attn, Multi-LoRA
 # ============================================================================
 
+def _packed_layout(
+    seq_lens: Sequence[int], max_len: int, device: torch.device, *, packed_size: int | None = None
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    lengths = [operator.index(n) for n in seq_lens]
+    if max_len < 0 or any(n < 0 or n > max_len for n in lengths):
+        raise ValueError("Every sequence length must lie between 0 and max_len")
+    offsets = [0]
+    for n in lengths:
+        offsets.append(offsets[-1] + n)
+    total = offsets[-1]
+    if packed_size is not None and packed_size != total:
+        raise ValueError("Packed tensor size must equal the sum of sequence lengths")
+
+    cu = torch.tensor(offsets, dtype=torch.int32, device=device)
+    if len(lengths) <= 1:
+        return torch.arange(total, device=device), cu.new_zeros(total), cu
+    repeats = torch.tensor(lengths, dtype=torch.long, device=device)
+    batch = torch.repeat_interleave(repeats, output_size=total)
+    starts = cu.index_select(0, batch)
+    positions = batch * max_len + torch.arange(total, device=device) - starts
+    return positions, starts, cu
+
+
 def pack_sequences(
     x_padded: torch.Tensor,
     seq_lens: Sequence[int],
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pack padded `[B, T_max, ...]` batch into unpadded `[TotalN, ...]` with `(doc_start, cu_seqlens)`."""
-    lens = [int(l) for l in seq_lens]
-    device = x_padded.device
-    chunks = [x_padded[b, :l] for b, l in enumerate(lens) if l > 0]
-    x_packed = torch.cat(chunks, dim=0).contiguous() if chunks else x_padded.new_empty((0, *x_padded.shape[2:]))
-    cu = [0]
-    for l in lens:
-        cu.append(cu[-1] + l)
-    cu_seqlens = torch.tensor(cu, dtype=torch.int32, device=device)
-    lens_t = torch.tensor(lens, dtype=torch.int32, device=device)
-    doc_start = torch.repeat_interleave(cu_seqlens[:-1], lens_t).contiguous()
-    return x_packed, doc_start, cu_seqlens
+    """Pack padded `[B, T_max, ...]` into unpadded rows plus document starts and offsets."""
+    if x_padded.ndim < 2 or len(seq_lens) != x_padded.shape[0]:
+        raise ValueError("Expected one sequence length per batch item")
+    positions, starts, cu = _packed_layout(seq_lens, x_padded.shape[1], x_padded.device)
+    return x_padded.flatten(0, 1).index_select(0, positions), starts, cu
 
 
 def unpack_sequences(
@@ -2509,88 +2602,46 @@ def unpack_sequences(
     seq_lens: Sequence[int],
     max_len: int,
 ) -> torch.Tensor:
-    """Inverse of `pack_sequences`: restores `[B, max_len, ...]` with zeros in pad positions."""
-    lens = [int(l) for l in seq_lens]
-    B = len(lens)
-    out = x_packed.new_zeros((B, int(max_len), *x_packed.shape[1:]))
-    off = 0
-    for b, l in enumerate(lens):
-        if l > 0:
-            out[b, :l] = x_packed[off : off + l]
-            off += l
-    return out
+    """Restore `[B, max_len, ...]` with zeros in pad positions."""
+    positions, _, _ = _packed_layout(seq_lens, max_len, x_packed.device, packed_size=x_packed.shape[0])
+    shape = (len(seq_lens), max_len, *x_packed.shape[1:])
+    # Write directly into a flat tensor. Mutating a view forces autograd to
+    # save an extra copy of the whole padded batch for CopySlices.
+    out = x_packed.new_zeros((len(seq_lens) * max_len, *x_packed.shape[1:]))
+    return out.index_copy_(0, positions, x_packed).view(shape)
 
 
 class _VarlenFlashAttnFn(torch.autograd.Function):
+    """Single Bean launch with saved per-row normalization for the backward pass."""
+
     @staticmethod
-    def forward(ctx, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu_seqlens: torch.Tensor, scale: Optional[float], use_single_kernel: bool = False):
-        # q: [H, TotalN, D], k/v: [H_kv, TotalN, D]
-        H, TotalN, D = int(q.shape[0]), int(q.shape[1]), int(q.shape[2])
-        H_kv = int(k.shape[0])
-        gqa = H // H_kv
-        eff_scale = (D ** -0.5) if scale is None else float(scale)
-
-        qc, kc, vc = q.contiguous(), k.contiguous(), v.contiguous()
-        out = None
-        if use_single_kernel and qc.is_cuda and qc.dtype == torch.bfloat16 and TotalN > 0:
-            lens = (cu_seqlens[1:] - cu_seqlens[:-1]).to(torch.int32)
-            doc_start = torch.repeat_interleave(cu_seqlens[:-1].to(torch.int32), lens).contiguous()
-            kern = _try_get_kernel(
-                "attention/gqa_flash_attn_varlen_fwd",
-                dtype="native",
-                dims={"H": H, "H_kv": H_kv, "TotalN": TotalN, "D": D},
-                fp_contract="fast_math",
-            )
-            if kern is not None:
-                o = torch.empty((H, TotalN, D), dtype=torch.bfloat16, device=qc.device)
-                lse = torch.empty((H, TotalN), dtype=torch.float32, device=qc.device)
-                kern.launch(
-                    {"Q": qc, "K": kc, "V": vc, "DocStart": doc_start, "scale": eff_scale, "gqa_groups": gqa, "O": o, "LSE": lse},
-                    {"H": H, "H_kv": H_kv, "TotalN": TotalN, "D": D},
-                )
-                out = o
-
-        if out is None:
-            # Per-document evolved Bean GQA FlashAttention (zero pad FLOPs, 6-lever TC-MMA!)
-            cu_list = cu_seqlens.tolist()
-            out = qc.new_empty((H, TotalN, D))
-            for s, e in zip(cu_list[:-1], cu_list[1:]):
-                if e <= s:
-                    continue
-                qs = qc[:, s:e, :].unsqueeze(0)
-                ks = kc[:, s:e, :].unsqueeze(0)
-                vs = vc[:, s:e, :].unsqueeze(0)
-                out[:, s:e, :] = flash_attention(qs, ks, vs, causal=True, scale=eff_scale).squeeze(0)
-
-        ctx.save_for_backward(qc, kc, vc, cu_seqlens)
-        ctx.eff_scale = eff_scale
+    def forward(ctx, q, k, v, doc_start, offsets, scale, kernel):
+        H, total, D = q.shape
+        H_kv = k.shape[0]
+        out = torch.empty_like(q)
+        lse = q.new_empty((H, total), dtype=torch.float32)
+        kernel.launch(
+            {"Q": q, "K": k, "V": v, "DocStart": doc_start, "scale": scale,
+             "gqa_groups": H // H_kv, "O": out, "LSE": lse},
+            {"H": H, "H_kv": H_kv, "TotalN": total, "D": D},
+        )
+        ctx.save_for_backward(q, k, v, out, lse)
+        ctx.offsets = offsets
+        ctx.scale = scale
         return out
 
     @staticmethod
-    def backward(ctx, grad_out: torch.Tensor):
-        q, k, v, cu_seqlens = ctx.saved_tensors
-        H, TotalN, D = q.shape
-        H_kv = k.shape[0]
-        gqa = H // H_kv
-        cu_list = cu_seqlens.tolist()
-        dq = torch.zeros_like(q)
-        dk = torch.zeros_like(k)
-        dv = torch.zeros_like(v)
-        for s, e in zip(cu_list[:-1], cu_list[1:]):
-            if e <= s:
+    def backward(ctx, grad_out):
+        q, k, v, out, lse = ctx.saved_tensors
+        dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
+        for s, e in zip(ctx.offsets, ctx.offsets[1:]):
+            if s == e:
                 continue
-            with torch.enable_grad():
-                qs = q[:, s:e, :].detach().unsqueeze(0).requires_grad_(True)
-                ks = k[:, s:e, :].detach().unsqueeze(0).requires_grad_(True)
-                vs = v[:, s:e, :].detach().unsqueeze(0).requires_grad_(True)
-                ks_e = ks.repeat_interleave(gqa, dim=1) if gqa > 1 else ks
-                vs_e = vs.repeat_interleave(gqa, dim=1) if gqa > 1 else vs
-                os_ = F.scaled_dot_product_attention(qs, ks_e, vs_e, is_causal=True, scale=ctx.eff_scale)
-                gqs, gks, gvs = torch.autograd.grad(os_, (qs, ks, vs), grad_out[:, s:e, :].unsqueeze(0))
-            dq[:, s:e, :] = gqs.squeeze(0)
-            dk[:, s:e, :] = gks.squeeze(0)
-            dv[:, s:e, :] = gvs.squeeze(0)
-        return dq, dk, dv, None, None, None
+            args = [t[:, s:e].unsqueeze(0) for t in (q, k, v, out, lse, grad_out)]
+            grads = torch.ops.cubeans.flash_attention_bwd(*args, True, ctx.scale)
+            for dest, grad in zip((dq, dk, dv), grads):
+                dest[:, s:e] = grad.squeeze(0)
+        return dq, dk, dv, None, None, None, None
 
 
 @torch.compiler.disable
@@ -2603,8 +2654,46 @@ def flash_attention_varlen(
     scale: Optional[float] = None,
     use_single_kernel: bool = False,
 ) -> torch.Tensor:
-    """Bit-exact unpadded sequence-packed GQA FlashAttention (`Q: [H, TotalN, D]`, `K/V: [H_kv, TotalN, D]`)."""
-    return _VarlenFlashAttnFn.apply(q, k, v, cu_seqlens, scale, use_single_kernel)
+    """Causal packed GQA on `Q: [H, TotalN, D]`, `K/V: [H_kv, TotalN, D]`."""
+    if (q.ndim != 3 or k.ndim != 3 or k.shape != v.shape or q.shape[1:] != k.shape[1:]
+            or not q.shape[0] or not k.shape[0] or not q.shape[2] or q.shape[0] % k.shape[0]):
+        raise ValueError("Expected 3D packed Q/K/V with matching token counts and widths and divisible heads")
+    if q.device != k.device or q.device != v.device:
+        raise ValueError("Packed Q/K/V must be on the same device")
+    if cu_seqlens.ndim != 1 or cu_seqlens.dtype not in (torch.int32, torch.int64):
+        raise ValueError("cu_seqlens must be a vector of integer offsets")
+    H, total, D = q.shape
+    offsets = cu_seqlens.tolist()
+    lengths = [e - s for s, e in pairwise(offsets)]
+    if not offsets or offsets[0] != 0 or offsets[-1] != total or any(n < 0 for n in lengths):
+        raise ValueError("cu_seqlens must be nondecreasing from zero to the total token count")
+
+    k, v = k.to(q.dtype), v.to(q.dtype)
+    if not total:
+        # Keep all three inputs connected to the empty result.
+        return q + (k.sum() + v.sum()) * 0
+    eff_scale = D ** -0.5 if scale is None else float(scale)
+    if use_single_kernel and q.is_cuda and q.dtype == torch.bfloat16 and eff_scale > 0:
+        kernel = _try_get_kernel(
+            "attention/gqa_flash_attn_varlen_fwd", dtype="native", fp_contract="fast_math",
+            dims={"H": H, "H_kv": k.shape[0], "TotalN": total, "D": D},
+        )
+        if kernel is not None:
+            cu = cu_seqlens.to(device=q.device, dtype=torch.int32)
+            starts = torch.repeat_interleave(cu[:-1], cu.diff(), output_size=total)
+            return _VarlenFlashAttnFn.apply(
+                q.contiguous(), k.contiguous(), v.contiguous(), starts, offsets, eff_scale, kernel
+            )
+
+    # Ordinary autograd can differentiate the document operations directly.
+    # Splitting once also lets backward concatenate gradients in one pass.
+    sizes = [n for n in lengths if n]
+    documents = zip(*(t.split(sizes, dim=1) for t in (q, k, v)))
+    outputs = [
+        flash_attention(qs[None], ks[None], vs[None], causal=True, scale=scale).squeeze(0)
+        for qs, ks, vs in documents
+    ]
+    return torch.cat(outputs, dim=1)
 
 
 def speculative_tree_attention(
@@ -2724,11 +2813,18 @@ def lse_merge_2way(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Exact 2-way online-softmax LSE merge backed by evolved Bean `attention/lse_merge_2way_fwd` (29r/0B)."""
     orig = o1.shape
+    if not orig or not orig[-1] or o2.shape != orig:
+        raise ValueError("Expected two attention outputs with the same shape and nonempty head dimension")
+    if any(t.device != o1.device for t in (o2, lse1, lse2)):
+        raise ValueError("Attention outputs and log-normalizers must be on the same device")
     D = int(orig[-1])
+    if lse1.numel() != o1.numel() // D or lse2.numel() != lse1.numel():
+        raise ValueError("Expected one log-normalizer per attention row")
+    acc = torch.float64 if o1.dtype == torch.float64 else torch.float32
     o1_2 = o1.contiguous().reshape(-1, D)
     o2_2 = o2.contiguous().reshape(-1, D)
-    l1_1 = lse1.contiguous().float().reshape(-1)
-    l2_1 = lse2.contiguous().float().reshape(-1)
+    l1_1 = lse1.contiguous().to(acc).reshape(-1)
+    l2_1 = lse2.contiguous().to(acc).reshape(-1)
     R = int(o1_2.shape[0])
     if (
         not torch.is_grad_enabled()
@@ -2745,12 +2841,16 @@ def lse_merge_2way(
             kern.launch({"O1": o1_2, "LSE1": l1_1, "O2": o2_2, "LSE2": l2_1, "O": out, "LSE": lse_out}, {"R": R, "D": D})
             return out.reshape(orig), lse_out.reshape(lse1.shape)
     m = torch.maximum(l1_1, l2_1)
-    w1 = torch.exp(l1_1 - m)
-    w2 = torch.exp(l2_1 - m)
-    denom = w1 + w2
+    # When both partitions are empty, avoid -inf - -inf and define a zero
+    # output with no gradient contribution from either partition.
+    empty = torch.isneginf(m)
+    center = m.masked_fill(empty, 0.0)
+    w1 = torch.exp(l1_1 - center)
+    w2 = torch.exp(l2_1 - center)
+    denom = (w1 + w2).masked_fill(empty, 1.0)
     inv_d = 1.0 / denom
-    out = ((w1 * inv_d).unsqueeze(-1) * o1_2.float() + (w2 * inv_d).unsqueeze(-1) * o2_2.float()).to(o1.dtype)
-    lse_out = m + torch.log(denom)
+    out = ((w1 * inv_d).unsqueeze(-1) * o1_2.to(acc) + (w2 * inv_d).unsqueeze(-1) * o2_2.to(acc)).to(o1.dtype)
+    lse_out = (center + torch.log(denom)).masked_fill(empty, -torch.inf)
     return out.reshape(orig), lse_out.reshape(lse1.shape)
 
 
@@ -2764,7 +2864,7 @@ def cascade_flash_attention(
     scale: Optional[float] = None,
     causal_suffix: bool = True,
 ) -> torch.Tensor:
-    """Bit-exact Shared-Prefix Cascade FlashAttention (GRPO rollouts / RAG / System Prompts).
+    """Shared-prefix cascade attention for multiple requests.
 
     Reads the shared prefix KV cache (`k_prefix, v_prefix: [1, H_kv, T_pref, D]`) ONCE across all
     `G` requests (`q: [G, H, T_suf, D]`) at high Tensor-Core MFU, attends private suffixes
@@ -2774,17 +2874,22 @@ def cascade_flash_attention(
     G, H, T_suf, D = int(q.shape[0]), int(q.shape[1]), int(q.shape[2]), int(q.shape[3])
     eff_scale = (D ** -0.5) if scale is None else float(scale)
 
+    if k_prefix.shape[2] == 0 and v_prefix.shape[2] == 0:
+        # No context to merge. Preserve zero gradients for both empty inputs.
+        suffix = flash_attention(q, k_suffix, v_suffix, causal=causal_suffix, scale=eff_scale)
+        return suffix + (k_prefix.sum() + v_prefix.sum()).to(q.dtype) * 0
+
     # 1. Shared prefix pass: merge G into Q-sequence dim so K_prefix/V_prefix are read ONCE!
     q_flat = q.transpose(0, 1).contiguous().reshape(1, H, G * T_suf, D)
-    o_pref_flat, lse_pref_flat = torch.ops.cubeans.flash_attention_fwd(
-        q_flat, k_prefix.contiguous(), v_prefix.contiguous(), False, eff_scale
+    o_pref_flat, lse_pref_flat = flash_attention(
+        q_flat, k_prefix, v_prefix, causal=False, scale=eff_scale, return_lse=True
     )
     o_pref = o_pref_flat.view(H, G, T_suf, D).transpose(0, 1).contiguous()
     lse_pref = lse_pref_flat.view(H, G, T_suf).transpose(0, 1).contiguous()
 
     # 2. Private suffix pass
-    o_suf, lse_suf = torch.ops.cubeans.flash_attention_fwd(
-        q.contiguous(), k_suffix.contiguous(), v_suffix.contiguous(), bool(causal_suffix), eff_scale
+    o_suf, lse_suf = flash_attention(
+        q, k_suffix, v_suffix, causal=causal_suffix, scale=eff_scale, return_lse=True
     )
 
     # 3. Exact 2-way online-softmax LSE merge
