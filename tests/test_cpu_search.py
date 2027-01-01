@@ -242,3 +242,62 @@ def test_speed_objective_avoids_training_a_memory_model():
     p.objective = "balanced"
     assert len(p.ask(1)) == 1 and p._reg_mem is not None
     assert p.ask(1) == []
+
+
+@pytest.mark.parametrize("linear_mode", ["bf16", "sparse_24"])
+def test_layer_policy_keeps_attention_and_all_decoder_projections(linear_mode):
+    from torch import nn
+
+    from cubeans.nn import AdaptiveLinear, AdaptiveSparseAttention, SwiGLUMLP
+
+    model = nn.Module()
+    block = SwiGLUMLP(64, 128)
+    block.q_proj = nn.Linear(64, 64, bias=False)
+    block.attn = AdaptiveSparseAttention()
+    model.layers = nn.ModuleList([block])
+    attn = block.attn
+    policy = {"layers.0": linear_mode, "layers.0.attn": "dense"}
+    for _ in range(2):
+        counts = cubeans.apply_model_policy(model, policy, group_by="layer")
+        assert counts == {linear_mode: 4, "dense": 1}
+        assert model.layers[0] is block and block.attn is attn
+        assert all(
+            isinstance(getattr(block, name), AdaptiveLinear)
+            for name in ("q_proj", "gate_proj", "up_proj", "down_proj")
+        )
+
+
+def test_dense_attention_policy_preserves_separate_mlp_projection_choices():
+    from torch import nn
+
+    from cubeans.nn import AdaptiveMLP, AdaptiveSparseAttention, SwiGLUMLP
+
+    model = nn.Module()
+    model.attn = AdaptiveSparseAttention()
+    model.mlp = SwiGLUMLP(64, 128)
+    policy = {"attn": "dense", "mlp.gate_proj": "bf16", "mlp.up_proj": "fp8_cached"}
+    counts = cubeans.apply_model_policy(model, policy, group_by="module")
+    assert counts == {"dense": 1, "bf16": 1, "fp8_cached": 1}
+    assert isinstance(model.mlp, SwiGLUMLP)
+    assert model.mlp.up_proj.mode == "fp8_cached"
+    cubeans.apply_model_policy(model, {"mlp": "dense"}, group_by="module")
+    assert isinstance(model.mlp, AdaptiveMLP)
+
+
+def test_band_policy_only_wraps_mlps_in_the_selected_band():
+    from torch import nn
+
+    from cubeans.nn import AdaptiveMLP, SwiGLUMLP
+
+    model = nn.Module()
+    model.layers = nn.ModuleList([nn.Module(), nn.Module()])
+    for block in model.layers:
+        block.mlp = SwiGLUMLP(64, 128)
+    counts = cubeans.apply_model_policy(model, {"L1.mlp": "keep_50"}, group_by="band")
+    assert counts == {"keep_50": 1}
+    assert isinstance(model.layers[0].mlp, SwiGLUMLP)
+    assert isinstance(model.layers[1].mlp, AdaptiveMLP)
+    assert model.layers[1].mlp.mode == "keep_50"
+    # A later layer-wide linear policy must leave the MLP choice unchanged.
+    cubeans.apply_model_policy(model, {"layers.1": "bf16"}, group_by="layer")
+    assert model.layers[1].mlp.mode == "keep_50"

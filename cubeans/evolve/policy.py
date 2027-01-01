@@ -114,6 +114,10 @@ def _set_submodule(root: nn.Module, qualname: str, new_mod: nn.Module) -> None:
 def _is_swiglu_mlp_module(mod: nn.Module) -> bool:
     if isinstance(mod, AdaptiveMLP):
         return True
+    # Some decoder blocks own the three projections directly. Replacing the
+    # entire block with an MLP would also discard its attention and residuals.
+    if any(hasattr(mod, attr) for attr in ("attn", "self_attn", "q_proj", "qkv_proj")):
+        return False
     gp = getattr(mod, "gate_proj", None)
     up = getattr(mod, "up_proj", None)
     dp = getattr(mod, "down_proj", None)
@@ -157,6 +161,7 @@ def prepare_adaptive_model_full(
     include_linear: bool = True,
     include_attention: bool = True,
     include_mlp: bool = False,
+    mlp_targets: Optional[set[str]] = None,
 ) -> Tuple[Dict[str, AdaptiveLinear], Dict[str, AdaptiveSparseAttention], Dict[str, AdaptiveMLP]]:
     """Wrap eligible `nn.Linear`, `AdaptiveSparseAttention`, and (optionally) SwiGLU `AdaptiveMLP` modules."""
     linears: Dict[str, AdaptiveLinear] = {}
@@ -171,7 +176,11 @@ def prepare_adaptive_model_full(
             if isinstance(mod, AdaptiveMLP):
                 mlps[name] = mod
                 mlp_child_prefixes.append(name + ".")
-            elif _is_swiglu_mlp_module(mod) and mod.gate_proj.in_features >= min_features:
+            elif (
+                (mlp_targets is None or name in mlp_targets)
+                and _is_swiglu_mlp_module(mod)
+                and mod.gate_proj.in_features >= min_features
+            ):
                 wrapped_mlp = AdaptiveMLP.from_swiglu_mlp(mod, mode="dense")
                 _set_submodule(model, name, wrapped_mlp)
                 mlps[name] = wrapped_mlp
@@ -441,11 +450,19 @@ def apply_model_policy(
 ) -> Dict[str, int]:
     """Apply a named precision/sparsity policy dictionary onto `model` (wrapping linears/MLPs/blocks/lm_head if needed)."""
     wants_blocks = include_blocks or any(k.endswith(".block") or v in ("mod_75", "mod_50", "mod_25") for k, v in policy.items())
-    wants_mlp = include_mlp or any(v in MLP_MODES for v in policy.values())
     wants_lmh = include_lm_head or any(v in ("last_token", "shortlist_32k", "shortlist_16k") for v in policy.values())
     lm_heads = prepare_adaptive_lm_head(model) if wants_lmh else {}
     blocks = prepare_adaptive_blocks(model) if wants_blocks else {}
-    linears, attns, mlps = prepare_adaptive_model_full(model, include_mlp=wants_mlp)
+    # Attention, linear and MLP knobs share values such as "dense" and
+    # "sparse_24". Only a matching module or band key should opt an MLP in.
+    targets = None
+    if not include_mlp:
+        targets = {key for key, mode in policy.items() if mode in MLP_MODES}
+        if group_by == "band":
+            names = [name for name, _ in model.named_modules()]
+            depth = max((i for n in names if (i := _extract_layer_index(n)) is not None), default=-1) + 1
+            targets |= {n for n in names if _infer_group_key(n, group_by, depth) in targets}
+    linears, attns, mlps = prepare_adaptive_model_full(model, include_mlp=True, mlp_targets=targets)
     all_names = list(linears) + list(attns) + list(mlps) + list(blocks)
     l_indices = [idx for n in all_names if (idx := _extract_layer_index(n)) is not None]
     num_layers = (max(l_indices) + 1) if l_indices else 0
@@ -457,7 +474,8 @@ def apply_model_policy(
             mod.set_mode(mode)
             counts[mode] = counts.get(mode, 0) + 1
     for name, mod in mlps.items():
-        gk = _infer_group_key(name, group_by, num_layers=num_layers)
+        # Match _build_policy_schema, which groups MLPs only in band mode.
+        gk = _infer_group_key(name, group_by, num_layers=num_layers) if group_by == "band" else name
         mode = policy.get(name, policy.get(gk))
         if mode is not None:
             mod.set_mode(mode)
