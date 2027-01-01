@@ -26,9 +26,9 @@ pytestmark = pytest.mark.skipif(not CUDA_AVAILABLE, reason="CUDA GPU required")
 
 @pytest.fixture(autouse=True)
 def _reset_config():
-    cubeans.set_config(verify_strict=False, fallback="torch_compile", require_zero_spill=True)
+    cubeans.set_config(verify_strict=False, fallback="torch_compile", require_zero_spill=True, memory_mode="default")
     yield
-    cubeans.set_config(verify_strict=False, fallback="torch_compile", require_zero_spill=True)
+    cubeans.set_config(verify_strict=False, fallback="torch_compile", require_zero_spill=True, memory_mode="default")
 
 
 # ============================================================================
