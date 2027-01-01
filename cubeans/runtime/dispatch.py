@@ -269,7 +269,7 @@ def select_schedule(
         )
 
     # Tier 1a: Host-local autotuned schedule (~/.cache/cubeans/tuned/schedules.json)
-    tuned = cache.get_tuned_schedule(spec_info.spec_id, hw.arch, dtype, regime=regime)
+    tuned = cache.get_tuned_schedule(spec_info.spec_id, hw.arch, dtype, regime=regime, shapes=dims)
     if tuned is not None:
         return DispatchDecision(
             tier=DispatchTier.HOST_MATCHED,

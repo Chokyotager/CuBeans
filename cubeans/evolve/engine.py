@@ -326,7 +326,7 @@ def _autotune_single_spec(
         proposer = make_schema_proposer(schema, optimizer=optimizer, objective=objective, seed=seed)
         # Collect warm starts from explicit args + existing catalog/cache
         ws_list: List[List[int]] = [list(w) for w in (warm_starts or []) if len(w) == len(schema.knobs)]
-        existing = dc.get_tuned_schedule(spec_info.spec_id, hw.arch, dtype, regime=regime)
+        existing = dc.get_tuned_schedule(spec_info.spec_id, hw.arch, dtype, regime=regime, shapes=shapes)
         if existing and isinstance(existing.get("q_vec"), list) and len(existing["q_vec"]) == len(schema.knobs):
             ws_list.append(list(existing["q_vec"]))
         init_n = min(max_candidates, max(6, min(12, max_candidates // 3)))

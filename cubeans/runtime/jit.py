@@ -5,7 +5,7 @@ Every compiled CUDA kernel:
   2. Enforces `0 B` register spill via `--ptxas-options=-v` audit before entering the disk cache.
   3. Optionally requires Lean 4 `strict_v1` formal verification (`verify_strict=True`).
   4. Launches zero-copy on PyTorch CUDA tensors (`data_ptr()`) on the active CUDA stream
-     with zero host-device synchronizations and automatic `> 48 KiB` dynamic SMEM opt-in.
+     with automatic `> 48 KiB` dynamic SMEM opt-in. Legacy split-K allocation can synchronize.
 """
 
 from __future__ import annotations
@@ -195,7 +195,7 @@ class BeanJITKernel:
             raise RuntimeError(f"CUDA kernel {self.kernel_name} ({self.spec_id}) launch failed with error {rc}")
 
 
-_MEM_CACHE: Dict[str, BeanJITKernel] = {}
+_MEM_CACHE: dict[tuple, BeanJITKernel] = {}
 _MEM_LOCK = threading.Lock()
 
 
@@ -253,7 +253,9 @@ def _build_launcher_shim(
         if p.name in eff_atomic and getattr(km, "splitk_reduce_km", None) is None:
             elem_bytes = 2 if p.dtype in ("f16", "bf16") else (1 if p.dtype in ("i8", "u8", "f8e4m3", "f8e5m2") else 4)
             size_expr = " * ".join([f"(size_t)({d})" for d in p.shape]) + f" * {elem_bytes}ULL"
-            memset_lines.append(f"  cudaMemsetAsync({p.name}, 0, {size_expr}, stream);")
+            memset_lines.append(
+                f"  if (auto err = cudaMemsetAsync({p.name}, 0, {size_expr}, stream)) return (int)err;"
+            )
 
     for d in tp.dims:
         params_c.append(f"int {d}")
@@ -266,19 +268,23 @@ def _build_launcher_shim(
     bx, by, bz = km.launch.block_dims
     smem = int(km.launch.dynamic_smem_bytes)
     red_km = getattr(km, "splitk_reduce_km", None)
+    smem_optin_block = ""
+    if smem > 49152:
+        symbol = f"{km.name}_partial" if red_km is not None else km.name
+        smem_optin_block = f"""
+  static thread_local int configured_device = -1;
+  int current_device;
+  cudaError_t device_err = cudaGetDevice(&current_device);
+  if (device_err != cudaSuccess) return (int)device_err;
+  if (configured_device != current_device) {{
+    cudaError_t attr_err = cudaFuncSetAttribute({symbol}, cudaFuncAttributeMaxDynamicSharedMemorySize, {smem});
+    if (attr_err != cudaSuccess) return (int)attr_err;
+    configured_device = current_device;
+  }}
+"""
     if red_km is not None:
         from bean_emit import _grid_expr_to_cuda
 
-        smem_optin_block = ""
-        if smem > 49152:
-            smem_optin_block = (
-                f"  static bool smem_configured = false;\n"
-                f"  if (!smem_configured) {{\n"
-                f"    cudaError_t aerr = cudaFuncSetAttribute({km.name}_partial, cudaFuncAttributeMaxDynamicSharedMemorySize, {smem});\n"
-                f"    if (aerr != cudaSuccess) return (int)aerr;\n"
-                f"    smem_configured = true;\n"
-                f"  }}\n"
-            )
         n_data_args = len(prog.inputs) + len(prog.outputs)
         part_args = call_args[:n_data_args] + ["__ws_buf"] + call_args[n_data_args:]
         red_args = call_args[:n_data_args] + ["(const float*)__ws_buf"] + call_args[n_data_args:]
@@ -291,38 +297,40 @@ extern "C" int cubeans_launch_{km.name}(
     {", ".join(params_c)}
 ) {{
   cudaStream_t stream = (cudaStream_t)stream_ptr;
-  static float* __ws_buf = nullptr;
-  static size_t __ws_cap = 0;
+{smem_optin_block}  // Both passes own this allocation until the reduction finishes on this stream.
+  float* __ws_buf = nullptr;
   size_t __ws_need = (size_t)bean_{km.name}_workspace_bytes({dim_call});
-  if (__ws_need > __ws_cap) {{
-    if (__ws_buf) cudaFree(__ws_buf);
-    cudaError_t merr = cudaMalloc((void**)&__ws_buf, __ws_need);
-    if (merr != cudaSuccess) {{ __ws_buf = nullptr; __ws_cap = 0; return (int)merr; }}
-    __ws_cap = __ws_need;
+  cudaError_t alloc_err;
+#if CUDART_VERSION >= 11020
+  alloc_err = cudaMallocAsync((void**)&__ws_buf, __ws_need, stream);
+  const bool pooled = alloc_err != cudaErrorNotSupported;
+  if (!pooled) {{
+    (void)cudaGetLastError();
+    alloc_err = cudaMalloc((void**)&__ws_buf, __ws_need);
   }}
-{smem_optin_block}  dim3 grid((unsigned)gx, (unsigned)gy, (unsigned)gz);
+#else
+  alloc_err = cudaMalloc((void**)&__ws_buf, __ws_need);
+#endif
+  if (alloc_err != cudaSuccess) return (int)alloc_err;
+  dim3 grid((unsigned)gx, (unsigned)gy, (unsigned)gz);
   dim3 block({bx}, {by}, {bz});
   {km.name}_partial<<<grid, block, {smem}, stream>>>({", ".join(part_args)});
-  cudaError_t e1 = cudaGetLastError();
-  if (e1 != cudaSuccess) return (int)e1;
-  dim3 rgrid((unsigned)({rgx}), (unsigned)({rgy}), (unsigned)({rgz}));
-  dim3 rblock({rbx}, {rby}, {rbz});
-  {km.name}_reduce<<<rgrid, rblock, 0, stream>>>({", ".join(red_args)});
-  return (int)cudaGetLastError();
+  cudaError_t launch_err = cudaGetLastError();
+  if (launch_err == cudaSuccess) {{
+    dim3 rgrid((unsigned)({rgx}), (unsigned)({rgy}), (unsigned)({rgz}));
+    dim3 rblock({rbx}, {rby}, {rbz});
+    {km.name}_reduce<<<rgrid, rblock, 0, stream>>>({", ".join(red_args)});
+    launch_err = cudaGetLastError();
+  }}
+#if CUDART_VERSION >= 11020
+  cudaError_t free_err = pooled ? cudaFreeAsync(__ws_buf, stream) : cudaFree(__ws_buf);
+#else
+  cudaError_t free_err = cudaFree(__ws_buf);
+#endif
+  return (int)(launch_err == cudaSuccess ? free_err : launch_err);
 }}
 """
         return shim, argtypes, param_specs
-
-    smem_optin_block = ""
-    if smem > 49152:
-        smem_optin_block = (
-            f"  static bool smem_configured = false;\n"
-            f"  if (!smem_configured) {{\n"
-            f"    cudaError_t aerr = cudaFuncSetAttribute({km.name}, cudaFuncAttributeMaxDynamicSharedMemorySize, {smem});\n"
-            f"    if (aerr != cudaSuccess) return (int)aerr;\n"
-            f"    smem_configured = true;\n"
-            f"  }}\n"
-        )
 
     shim = f"""
 #include <cuda_runtime.h>
@@ -414,6 +422,8 @@ def compile_kernel(
 
     bean_ver = get_bean_version()
     sched_payload = {
+        # Older launchers shared one mutable split-K workspace across streams.
+        "launcher_version": 2,
         "q_vec": decision.q_vec,
         "overrides": decision.schedule_overrides,
         "dtype_map": dtype_map or {},
@@ -422,12 +432,13 @@ def compile_kernel(
         "fp_contract": fp_contract,
     }
     sched_hash = cache.hash_dict(sched_payload)
-    mem_key = f"{bean_ver}:{hw.arch}:{spec_info.spec_hash}:{sched_hash}:{dtype}:{verify_strict}"
+    mem_key = (cache.root.absolute(), bean_ver, hw.arch, spec_info.spec_hash, sched_hash, dtype, verify_strict)
 
     with _MEM_LOCK:
-        cached = _MEM_CACHE.get(mem_key)
-        if cached is not None and (not require_zero_spill or cached.spill_bytes == 0):
-            return cached
+        hit = _MEM_CACHE.get(mem_key)
+    # Native registration needs a real library path, including after a cache clear.
+    if hit is not None and (not require_zero_spill or hit.spill_bytes == 0) and hit.so_path.is_file():
+        return hit
 
     so_path, meta_path = cache.kernel_paths(
         bean_ver=bean_ver,
@@ -440,41 +451,44 @@ def compile_kernel(
 
     # Fast disk cache hit (<1 ms dlopen!)
     meta = cache.read_meta(meta_path)
-    if so_path.exists() and meta is not None:
-        if (not require_zero_spill or int(meta.get("spill_bytes", 0)) == 0) and (
-            not verify_strict or bool(meta.get("strict_v1_ok", False))
-        ):
-            t0 = time.perf_counter()
-            lib = ct.CDLL(str(so_path))
-            kname = meta["kernel_name"]
-            fn = getattr(lib, f"cubeans_launch_{kname}")
-            param_specs = [tuple(x) for x in meta["param_specs"]]
-            dim_names = list(meta["dim_names"])
-            fn.argtypes = _argtypes_from_param_specs(param_specs, dim_names)
-            fn.restype = ct.c_int
-            kern = BeanJITKernel(
-                spec_id=spec_info.spec_id,
-                kernel_name=kname,
-                arch=hw.arch,
-                dtype=dtype,
-                decision=decision,
-                so_path=so_path,
-                regs=int(meta["regs"]),
-                spill_bytes=int(meta["spill_bytes"]),
-                smem_bytes=int(meta["smem_bytes"]),
-                strict_v1_ok=meta.get("strict_v1_ok"),
-                cache_hit=True,
-                compile_ms=(time.perf_counter() - t0) * 1000.0,
-                grid_expr=tuple(meta["grid_expr"]),
-                block_dims=tuple(meta["block_dims"]),
-                dim_names=dim_names,
-                param_specs=param_specs,
-                _lib=lib,
-                _fn=fn,
-            )
-            with _MEM_LOCK:
-                _MEM_CACHE[mem_key] = kern
-            return kern
+    if (
+        so_path.is_file()
+        and isinstance(meta, dict)
+        and type(meta.get("spill_bytes")) is int
+        and (not require_zero_spill or meta["spill_bytes"] == 0)
+        and (not verify_strict or meta.get("strict_v1_ok") is True)
+    ):
+        t0 = time.perf_counter()
+        lib = ct.CDLL(str(so_path))
+        kname = meta["kernel_name"]
+        fn = getattr(lib, f"cubeans_launch_{kname}")
+        param_specs = [tuple(x) for x in meta["param_specs"]]
+        dim_names = list(meta["dim_names"])
+        fn.argtypes = _argtypes_from_param_specs(param_specs, dim_names)
+        fn.restype = ct.c_int
+        kern = BeanJITKernel(
+            spec_id=spec_info.spec_id,
+            kernel_name=kname,
+            arch=hw.arch,
+            dtype=dtype,
+            decision=decision,
+            so_path=so_path,
+            regs=int(meta["regs"]),
+            spill_bytes=int(meta["spill_bytes"]),
+            smem_bytes=int(meta["smem_bytes"]),
+            strict_v1_ok=meta.get("strict_v1_ok"),
+            cache_hit=True,
+            compile_ms=(time.perf_counter() - t0) * 1000.0,
+            grid_expr=tuple(meta["grid_expr"]),
+            block_dims=tuple(meta["block_dims"]),
+            dim_names=dim_names,
+            param_specs=param_specs,
+            _lib=lib,
+            _fn=fn,
+        )
+        with _MEM_LOCK:
+            _MEM_CACHE[mem_key] = kern
+        return kern
 
     # Cache miss -> compile via upstream Bean + nvcc
     t0 = time.perf_counter()
@@ -580,10 +594,16 @@ def compile_kernel(
         tmp_so.unlink(missing_ok=True)
         raise RuntimeError(f"nvcc compile failed for {spec_info.spec_id} ({hw.arch}):\n{r.stderr}")
 
-    m_regs = re.search(r"Used\s+(\d+)\s+registers", r.stderr)
-    regs = int(m_regs.group(1)) if m_regs else 0
-    m_spill = re.search(r"(\d+)\s+bytes\s+spill\s+stores", r.stderr)
-    spill_bytes = int(m_spill.group(1)) if m_spill else 0
+    # A split-K translation unit contains two entry points. A clean first
+    # report must not mask a spilling partial or reduction kernel.
+    regs = max(map(int, re.findall(r"Used\s+(\d+)\s+registers", r.stderr)), default=0)
+    spills = re.findall(r"(\d+)\s+bytes\s+spill\s+(?:stores|loads)", r.stderr)
+    # Unknown usage cannot satisfy a later zero-spill request, even if a
+    # caller explicitly permits this build and stores it in the cache.
+    spill_bytes = max(map(int, spills), default=-1)
+    if require_zero_spill and spill_bytes < 0:
+        tmp_so.unlink(missing_ok=True)
+        raise RuntimeError(f"Missing ptxas spill report for {spec_info.spec_id} ({hw.arch}, {dtype})")
 
     if require_zero_spill and spill_bytes > 0:
         tmp_so.unlink(missing_ok=True)

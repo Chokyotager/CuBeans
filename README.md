@@ -124,6 +124,21 @@ cubeans/
 └── bench/                      # Interleaved A/B/B/A L2-flushed competitor benchmarks
 ```
 
+### Tuned schedules and launch safety
+
+CuBeans keeps each tuned shape for a given kernel, GPU architecture, dtype and regime.
+An exact shape wins. Other shapes use the most recently tuned schedule in that regime.
+Concurrent local tuners merge their results when saving. After updates from another
+process, restart inference workers to refresh schedules for already-loaded ops.
+
+The launch code now isolates split-K workspace allocations by stream. The first
+run after upgrading recompiles older cached binaries. Tuned schedules remain usable.
+
+For multi-kernel launches, the reported register and spill counts are the largest
+values across all entry points. A missing spill report fails the zero-spill check.
+With that check explicitly disabled, `spill_bytes=-1` means the compiler supplied
+no measurement.
+
 ---
 
 ## Verification & Testing
