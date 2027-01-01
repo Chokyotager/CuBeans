@@ -42,6 +42,27 @@ def _version(st: os.stat_result) -> tuple[int, int, int, int]:
     return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
 
 
+def _valid_shapes(shapes: Any) -> bool:
+    # The dispatch cache hashes the sorted dimension pairs and passes them to
+    # the C++ loader as signed 64-bit integers.
+    return isinstance(shapes, dict) and all(
+        isinstance(key, str) and type(size) is int and 0 <= size < 2**63
+        for key, size in shapes.items()
+    )
+
+
+def _valid_schedule(entry: Any) -> bool:
+    """Validate the profile structure before indexing or updating an existing cache."""
+    if not isinstance(entry, dict) or ("shapes" in entry and not _valid_shapes(entry["shapes"])):
+        return False
+    profiles = entry.get("shape_variants", [])
+    return isinstance(profiles, list) and all(
+        isinstance(profile, dict) and _valid_shapes(profile.get("shapes"))
+        and "shape_variants" not in profile
+        for profile in profiles
+    )
+
+
 class DiskCache:
     """Persistent kernel cache with atomic metadata writes and serialized schedule updates."""
 
@@ -110,7 +131,7 @@ class DiskCache:
             if refresh:
                 raise  # Never overwrite a file we couldn't read during an update.
             return {}
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not all(_valid_schedule(entry) for entry in data.values()):
             if refresh:
                 raise ValueError(f"Invalid schedule cache at {self.tuned_path}")
             return {}
@@ -128,11 +149,19 @@ class DiskCache:
         arch: str,
         dtype: str,
         regime: str = "default",
+        *,
+        shapes: dict[str, int] | None = None,
     ) -> Optional[Dict[str, Any]]:
+        """Prefer the exact dimensions and fall back to the latest schedule."""
         data = self._load_tuned_all()
-        return data.get(self.tuned_key(spec_id, arch, dtype, regime)) or data.get(
+        entry = data.get(self.tuned_key(spec_id, arch, dtype, regime)) or data.get(
             self.tuned_key(spec_id, arch, dtype, "default")
         )
+        if entry and shapes and entry.get("shapes") != shapes:
+            for variant in entry.get("shape_variants", ()):
+                if variant.get("shapes") == shapes:
+                    return variant
+        return entry
 
     def save_tuned_schedule(
         self,
@@ -142,9 +171,22 @@ class DiskCache:
         entry: Dict[str, Any],
         regime: str = "default",
     ) -> None:
+        key = self.tuned_key(spec_id, arch, dtype, regime)
         with self._tuned_lock():
             data = self._load_tuned_all(refresh=True)
-            data[self.tuned_key(spec_id, arch, dtype, regime)] = dict(entry)
+            previous = data.get(key)
+            current = dict(entry)
+            current.pop("shape_variants", None)
+            if not _valid_schedule(current):
+                raise ValueError("Invalid schedule dimensions")
+            # The latest shape stays at the top level for older readers.
+            # Each other shape keeps its own most recent measurement.
+            if previous and previous.get("shapes") and current.get("shapes"):
+                variants = [*previous.pop("shape_variants", ()), previous]
+                others = [v for v in variants if v.get("shapes") != current["shapes"]]
+                if others:
+                    current["shape_variants"] = others
+            data[key] = current
             _write_json(self.tuned_path, data, sort_keys=True)
             self._tuned_mem = None
 
@@ -156,7 +198,7 @@ class DiskCache:
             "cache_dir": str(self.root),
             "compiled_kernels": len(so_files),
             "compiled_mb": round(total_bytes / (1024 * 1024), 3),
-            "tuned_schedules": len(tuned),
+            "tuned_schedules": sum(1 + len(e.get("shape_variants", ())) for e in tuned.values()),
         }
 
     def clear(self, *, clear_tuned: bool = False) -> None:

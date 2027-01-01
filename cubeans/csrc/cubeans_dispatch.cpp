@@ -15,10 +15,14 @@
 #include <pybind11/stl.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -202,20 +206,73 @@ static inline const char* dtype_name(int dt) {
 }
 
 struct KernelSlot {
-  void* lib = nullptr;
+  std::shared_ptr<void> lib;
   void* fn = nullptr;
-  bool attempted = false;
   GridProg gx;
   GridProg gy;
   GridProg gz;
 };
 
-static KernelSlot g_slots[MAX_SLOTS];
+using HintDims = std::vector<int64_t>;
+using SlotPtr = std::shared_ptr<const KernelSlot>;
+
+// A null slot has not been loaded yet. A non-null slot with no function
+// records a failed lookup for that shape only. All unseen shapes share the
+// fallback slot, so dynamic sequence lengths do not grow the native cache.
+struct SlotTable {
+  SlotPtr fallback;
+  std::map<HintDims, SlotPtr> variants;
+};
+
+using TablePtr = std::shared_ptr<const SlotTable>;
+// Different CUDA devices can require different binaries for the same op and dtype.
+static std::map<int, std::array<TablePtr, MAX_SLOTS>> g_slots;
+static std::atomic<uint64_t> g_slot_generation{1};
 static std::mutex g_reg_mu;
 static py::object* g_loader_cb = nullptr;
 
 static inline int slot_index(int op_id, int dt) {
   return op_id * NUM_DTYPES + dt;
+}
+
+static SlotPtr read_slot(int idx, const HintDims& dims, int device) {
+  // Avoid taking the publication mutex on every GPU launch. Each thread
+  // only refreshes its immutable view after a registration or cache clear.
+  struct View {
+    uint64_t generation = 0;
+    int device = -1;
+    TablePtr table;
+  };
+  static thread_local View views[MAX_SLOTS];
+  auto& view = views[idx];
+  const auto generation = g_slot_generation.load(std::memory_order_acquire);
+  if (__builtin_expect(view.generation != generation || view.device != device, 0)) {
+    std::lock_guard<std::mutex> lk(g_reg_mu);
+    view.table = g_slots[device][idx];
+    view.device = device;
+    view.generation = generation;
+  }
+  const auto& table = view.table;
+  if (!table) return nullptr;
+  if (table->variants.empty()) return table->fallback;
+  auto it = table->variants.find(dims);
+  return it == table->variants.end() ? table->fallback : it->second;
+}
+
+// Publish immutable slots. Readers retain the grid program for the duration
+// of their launch even if another thread clears or replaces the table.
+static void publish_slot(
+    int idx, SlotPtr slot, const HintDims& dims, const std::vector<HintDims>& variants, int device) {
+  std::lock_guard<std::mutex> lk(g_reg_mu);
+  auto& old = g_slots[device][idx];
+  auto table = old ? std::make_shared<SlotTable>(*old) : std::make_shared<SlotTable>();
+  if (!old) {
+    for (const auto& shape : variants) table->variants.emplace(shape, nullptr);
+  }
+  auto it = table->variants.find(dims);
+  (it == table->variants.end() ? table->fallback : it->second) = std::move(slot);
+  old = std::move(table);
+  g_slot_generation.fetch_add(1, std::memory_order_release);
 }
 
 static void register_kernel(
@@ -226,43 +283,43 @@ static void register_kernel(
     const std::string& gx_expr,
     const std::string& gy_expr,
     const std::string& gz_expr,
-    const std::vector<std::string>& dim_names) {
+    const std::vector<std::string>& dim_names,
+    const HintDims& dims,
+    const std::vector<HintDims>& variants,
+    int device) {
   if (op_id < 0 || op_id >= OP_COUNT || dt < 0 || dt >= NUM_DTYPES) {
     throw std::runtime_error("Invalid op_id or dtype_code");
   }
-  std::lock_guard<std::mutex> lk(g_reg_mu);
+  auto slot = std::make_shared<KernelSlot>();
+  slot->gx = compile_grid_prog(gx_expr, dim_names);
+  slot->gy = compile_grid_prog(gy_expr, dim_names);
+  slot->gz = compile_grid_prog(gz_expr, dim_names);
   void* lib = dlopen(so_path.c_str(), RTLD_NOW | RTLD_LOCAL);
   if (!lib) {
     throw std::runtime_error(std::string("dlopen failed for ") + so_path + ": " + dlerror());
   }
   void* fn = dlsym(lib, symbol.c_str());
   if (!fn) {
+    const char* error = dlerror();
+    std::string detail = error ? error : "null symbol";
     dlclose(lib);
-    throw std::runtime_error(std::string("dlsym failed for ") + symbol + ": " + dlerror());
+    throw std::runtime_error(std::string("dlsym failed for ") + symbol + ": " + detail);
   }
-  auto& slot = g_slots[slot_index(op_id, dt)];
-  slot.gx = compile_grid_prog(gx_expr, dim_names);
-  slot.gy = compile_grid_prog(gy_expr, dim_names);
-  slot.gz = compile_grid_prog(gz_expr, dim_names);
-  slot.lib = lib;
-  slot.fn = fn;
-  slot.attempted = true;
+  slot->lib = std::shared_ptr<void>(lib, dlclose);
+  slot->fn = fn;
+  publish_slot(slot_index(op_id, dt), slot, dims, variants, device);
 }
 
-static void mark_slot_failed(int op_id, int dt) {
+static void mark_slot_failed(
+    int op_id, int dt, const HintDims& dims, const std::vector<HintDims>& variants, int device) {
   if (op_id < 0 || op_id >= OP_COUNT || dt < 0 || dt >= NUM_DTYPES) return;
-  std::lock_guard<std::mutex> lk(g_reg_mu);
-  auto& slot = g_slots[slot_index(op_id, dt)];
-  slot.fn = nullptr;
-  slot.attempted = true;
+  publish_slot(slot_index(op_id, dt), std::make_shared<KernelSlot>(), dims, variants, device);
 }
 
 static void clear_kernels() {
   std::lock_guard<std::mutex> lk(g_reg_mu);
-  for (int i = 0; i < MAX_SLOTS; ++i) {
-    g_slots[i].fn = nullptr;
-    g_slots[i].attempted = false;
-  }
+  g_slots.clear();
+  g_slot_generation.fetch_add(1, std::memory_order_release);
 }
 
 static void set_loader_callback(py::object cb) {
@@ -278,24 +335,28 @@ static void set_loader_callback(py::object cb) {
 
 static void shutdown_runtime();
 
-// Fast inline hot-path lookup; cold path acquires GIL once to JIT/load the Bean `.so`.
-static inline const KernelSlot* get_slot(int op_id, int dt, const std::vector<int64_t>& hint_dims) {
+// Only cold lookups acquire the GIL. Recheck after waiting for another loader.
+static inline SlotPtr get_slot(int op_id, int dt, const HintDims& hint_dims, int device) {
   if (dt < 0 || dt >= NUM_DTYPES) return nullptr;
-  int idx = slot_index(op_id, dt);
-  const auto& s = g_slots[idx];
-  if (__builtin_expect(s.fn != nullptr, 1)) return &s;
-  if (__builtin_expect(s.attempted, 1)) return nullptr;
-
-  // Cold path: invoke Python loader once
-  py::gil_scoped_acquire gil;
-  if (g_slots[idx].fn != nullptr) return &g_slots[idx];
-  if (g_slots[idx].attempted) return nullptr;
-  if (g_loader_cb && !g_loader_cb->is_none()) {
-    (*g_loader_cb)(op_id, dt, dtype_name(dt), hint_dims);
-  } else {
-    g_slots[idx].attempted = true;
+  const int idx = slot_index(op_id, dt);
+  auto slot = read_slot(idx, hint_dims, device);
+  if (__builtin_expect(slot != nullptr, 1)) {
+    if (!slot->fn) return nullptr;
+    return slot;
   }
-  return g_slots[idx].fn != nullptr ? &g_slots[idx] : nullptr;
+
+  py::gil_scoped_acquire gil;
+  slot = read_slot(idx, hint_dims, device);
+  if (!slot) {
+    if (g_loader_cb && !g_loader_cb->is_none()) {
+      (*g_loader_cb)(op_id, dt, dtype_name(dt), hint_dims, device);
+    } else {
+      mark_slot_failed(op_id, dt, hint_dims, {}, device);
+    }
+    slot = read_slot(idx, hint_dims, device);
+  }
+  if (slot && !slot->fn) return nullptr;
+  return slot;
 }
 
 static inline at::Tensor ensure_contig_dtype(const at::Tensor& t, at::ScalarType st) {
@@ -416,7 +477,7 @@ static std::tuple<at::Tensor, at::Tensor> rmsnorm_fwd_cuda(
   auto w = ensure_contig_dtype(weight, x2.scalar_type());
   int dt = dtype_code(x2.scalar_type());
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_RMSNORM_FWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_RMSNORM_FWD, dt, {R, D}, guard.current_device().index())) {
       auto y = at::empty_like(x2);
       auto rstd = at::empty({R}, x2.options());
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
@@ -466,7 +527,7 @@ static std::tuple<at::Tensor, at::Tensor> rmsnorm_bwd_cuda(
   int64_t R = x2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_RMSNORM_BWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_RMSNORM_BWD, dt, {R, D}, guard.current_device().index())) {
       auto dx = at::empty_like(x2);
       auto dw_f32 = at::empty({D}, x2.options().dtype(at::kFloat));
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
@@ -526,7 +587,7 @@ static at::Tensor layernorm_fwd_cuda(
   int64_t R = x2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_LAYERNORM_FWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_LAYERNORM_FWD, dt, {R, D}, guard.current_device().index())) {
       auto y = at::empty_like(x2);
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
       void* stream = c10::cuda::getCurrentCUDAStream(x.get_device()).stream();
@@ -562,7 +623,7 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> layernorm_bwd_cuda(
   int64_t R = x2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_LAYERNORM_BWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_LAYERNORM_BWD, dt, {R, D}, guard.current_device().index())) {
       auto dx = at::empty_like(x2);
       auto dw_f32 = at::empty({D}, x2.options().dtype(at::kFloat));
       auto db_f32 = at::empty({D}, x2.options().dtype(at::kFloat));
@@ -632,7 +693,7 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fwd_cuda(
   int64_t R = x2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_RES_RMSNORM_FWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_RES_RMSNORM_FWD, dt, {R, D}, guard.current_device().index())) {
       auto y = at::empty_like(x2);
       auto h = at::empty_like(x2);
       auto rstd = at::empty({R}, x2.options());
@@ -689,7 +750,7 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_bwd_cuda(
   int64_t R = h2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_RES_RMSNORM_BWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_RES_RMSNORM_BWD, dt, {R, D}, guard.current_device().index())) {
       auto dx = at::empty_like(h2);
       auto dres = at::empty_like(h2);
       auto dw_f32 = at::empty({D}, h2.options().dtype(at::kFloat));
@@ -753,7 +814,7 @@ static at::Tensor swiglu_fwd_cuda(const at::Tensor& gate, const at::Tensor& up) 
   int64_t R = g2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_SWIGLU_FWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_SWIGLU_FWD, dt, {R, D}, guard.current_device().index())) {
       auto y = at::empty_like(g2);
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
       void* stream = c10::cuda::getCurrentCUDAStream(gate.get_device()).stream();
@@ -787,7 +848,7 @@ static std::tuple<at::Tensor, at::Tensor> swiglu_bwd_cuda(
   int64_t R = g2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_SWIGLU_BWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_SWIGLU_BWD, dt, {R, D}, guard.current_device().index())) {
       auto dg = at::empty_like(g2);
       auto du = at::empty_like(u2);
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
@@ -830,7 +891,7 @@ static at::Tensor geglu_fwd_cuda(const at::Tensor& gate, const at::Tensor& up) {
   int64_t R = g2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_GEGLU_FWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_GEGLU_FWD, dt, {R, D}, guard.current_device().index())) {
       auto y = at::empty_like(g2);
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
       void* stream = c10::cuda::getCurrentCUDAStream(gate.get_device()).stream();
@@ -864,7 +925,7 @@ static std::tuple<at::Tensor, at::Tensor> geglu_bwd_cuda(
   int64_t R = g2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_GEGLU_BWD, dt, {R, D})) {
+    if (const auto s = get_slot(OP_GEGLU_BWD, dt, {R, D}, guard.current_device().index())) {
       auto dg = at::empty_like(g2);
       auto du = at::empty_like(u2);
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
@@ -910,7 +971,7 @@ static at::Tensor rope_fwd_cuda(const at::Tensor& x, const at::Tensor& cos, cons
   auto s2 = ensure_contig_dtype(sin, st).view({T, Dh});
   int dt = dtype_code(st);
   if ((D % 2 == 0) && BH > 0 && T > 0 && Dh > 0) {
-    if (const auto* s = get_slot(OP_ROPE_FWD, dt, {BH, T, Dh})) {
+    if (const auto s = get_slot(OP_ROPE_FWD, dt, {BH, T, Dh}, guard.current_device().index())) {
       auto out = at::empty_like(x4);
       int dims[3] = {static_cast<int>(BH), static_cast<int>(T), static_cast<int>(Dh)};
       void* stream = c10::cuda::getCurrentCUDAStream(x.get_device()).stream();
@@ -955,7 +1016,7 @@ static at::Tensor rope_bwd_cuda(const at::Tensor& dout, const at::Tensor& cos, c
   auto s2 = ensure_contig_dtype(sin, st).view({T, Dh});
   int dt = dtype_code(st);
   if ((D % 2 == 0) && BH > 0 && T > 0 && Dh > 0) {
-    if (const auto* s = get_slot(OP_ROPE_BWD, dt, {BH, T, Dh})) {
+    if (const auto s = get_slot(OP_ROPE_BWD, dt, {BH, T, Dh}, guard.current_device().index())) {
       auto dq = at::empty_like(d4);
       int dims[3] = {static_cast<int>(BH), static_cast<int>(T), static_cast<int>(Dh)};
       void* stream = c10::cuda::getCurrentCUDAStream(dout.get_device()).stream();
@@ -1000,7 +1061,7 @@ static at::Tensor softmax_fwd_cuda(const at::Tensor& x, double scale, bool log_m
   int64_t R = x2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && C > 0) {
-    if (const auto* s = get_slot(OP_SOFTMAX_FWD, dt, {R, C})) {
+    if (const auto s = get_slot(OP_SOFTMAX_FWD, dt, {R, C}, guard.current_device().index())) {
       auto y = at::empty_like(x2);
       int dims[2] = {static_cast<int>(R), static_cast<int>(C)};
       void* stream = c10::cuda::getCurrentCUDAStream(x.get_device()).stream();
@@ -1034,7 +1095,7 @@ static at::Tensor softmax_bwd_cuda(const at::Tensor& y, const at::Tensor& dy, do
   int64_t R = y2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && C > 0) {
-    if (const auto* s = get_slot(OP_SOFTMAX_BWD, dt, {R, C})) {
+    if (const auto s = get_slot(OP_SOFTMAX_BWD, dt, {R, C}, guard.current_device().index())) {
       auto dx = at::empty_like(y2);
       int dims[2] = {static_cast<int>(R), static_cast<int>(C)};
       void* stream = c10::cuda::getCurrentCUDAStream(y.get_device()).stream();
@@ -1075,7 +1136,7 @@ static std::tuple<at::Tensor, at::Tensor> ce_fwd_cuda(
   int64_t R = z2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && V > 0) {
-    if (const auto* s = get_slot(OP_CE_FWD, dt, {R, V})) {
+    if (const auto s = get_slot(OP_CE_FWD, dt, {R, V}, guard.current_device().index())) {
       auto loss = at::empty({R}, z2.options());
       auto lse = at::empty({R}, z2.options());
       int dims[2] = {static_cast<int>(R), static_cast<int>(V)};
@@ -1140,7 +1201,7 @@ static at::Tensor ce_bwd_cuda(
   int64_t R = z2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && V > 0) {
-    if (const auto* s = get_slot(OP_CE_BWD, dt, {R, V})) {
+    if (const auto s = get_slot(OP_CE_BWD, dt, {R, V}, guard.current_device().index())) {
       auto dz = at::empty_like(z2);
       int dims[2] = {static_cast<int>(R), static_cast<int>(V)};
       void* stream = c10::cuda::getCurrentCUDAStream(logits.get_device()).stream();
@@ -1216,7 +1277,7 @@ static std::tuple<at::Tensor, at::Tensor> flash_attn_fwd_cuda(
     int op_id = (D == 64)
                     ? (gqa_groups > 1 ? OP_FLASH_ATTN_D64_GQA : OP_FLASH_ATTN_D64_ROW)
                     : (gqa_groups > 1 ? OP_FLASH_ATTN_D128_GQA : OP_FLASH_ATTN_D128_ROW);
-    if (const auto* s = get_slot(op_id, dt, {B, H, N, D, H_kv, M})) {
+    if (const auto s = get_slot(op_id, dt, {B, H, N, D, H_kv, M}, guard.current_device().index())) {
       auto o = at::empty_like(q_c);
       auto lse = at::empty({B, H, N}, q_c.options().dtype(at::kFloat));
       auto hs = get_head_scale_tensor(q_c.device(), H, eff_scale);
@@ -1279,7 +1340,7 @@ static at::Tensor flex_window_fwd_cuda(
 
   if ((dt == 0 || dt == 1) && (D == 64 || D == 128) && (H % H_kv == 0)) {
     int op_id = (D == 64) ? OP_FLEX_WIN_D64 : OP_FLEX_WIN_D128;
-    if (const auto* s = get_slot(op_id, dt, {B, H, Nq, D, H_kv, Nkv})) {
+    if (const auto s = get_slot(op_id, dt, {B, H, Nq, D, H_kv, Nkv}, guard.current_device().index())) {
       auto o = at::empty_like(q_c);
       int dims[6] = {static_cast<int>(B), static_cast<int>(H), static_cast<int>(Nq),
                      static_cast<int>(D), static_cast<int>(H_kv), static_cast<int>(Nkv)};
@@ -1313,7 +1374,7 @@ static std::tuple<at::Tensor, at::Tensor> fp8_quant_rowwise_cuda(const at::Tenso
   int64_t R = x2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_FP8_QUANT, dt, {R, D})) {
+    if (const auto s = get_slot(OP_FP8_QUANT, dt, {R, D}, guard.current_device().index())) {
       auto q_fp8 = at::empty({R, D}, x2.options().dtype(at::kFloat8_e4m3fn));
       auto scale = at::empty({R}, x2.options().dtype(at::kFloat));
       int dims[2] = {static_cast<int>(R), static_cast<int>(D)};
@@ -1354,7 +1415,7 @@ static std::tuple<at::Tensor, at::Tensor, at::Tensor> res_rmsnorm_fp8_quant_fwd_
   int64_t R = x2.size(0);
   int dt = dtype_code(st);
   if (R > 0 && D > 0) {
-    if (const auto* s = get_slot(OP_RES_RMSNORM_FP8_QUANT, dt, {R, D})) {
+    if (const auto s = get_slot(OP_RES_RMSNORM_FP8_QUANT, dt, {R, D}, guard.current_device().index())) {
       auto h = at::empty_like(x2);
       auto q_fp8 = at::empty({R, D}, x2.options().dtype(at::kFloat8_e4m3fn));
       auto scale = at::empty({R}, x2.options().dtype(at::kFloat));
@@ -1410,7 +1471,7 @@ static at::Tensor flex_sinks_window_fwd_cuda(
 
   if ((dt == 0 || dt == 1) && (D == 64 || D == 128) && (H % H_kv == 0)) {
     int op_id = (D == 64) ? OP_FLEX_SINKWIN_D64 : OP_FLEX_SINKWIN_D128;
-    if (const auto* s = get_slot(op_id, dt, {B, H, Nq, D, H_kv, Nkv})) {
+    if (const auto s = get_slot(op_id, dt, {B, H, Nq, D, H_kv, Nkv}, guard.current_device().index())) {
       auto o = at::empty_like(q_c);
       int dims[6] = {static_cast<int>(B), static_cast<int>(H), static_cast<int>(Nq),
                      static_cast<int>(D), static_cast<int>(H_kv), static_cast<int>(Nkv)};
@@ -1448,7 +1509,7 @@ static at::Tensor linear_residual_fwd_cuda(
   auto w2 = ensure_contig_dtype(weight, st);
   auto r2 = ensure_contig_dtype(residual, st).view({M, N});
   if (st == at::kBFloat16 && M >= 64 && (K % 32 == 0) && (N % 32 == 0)) {
-    if (const auto* s = get_slot(OP_GEMM_RES_BF16, 0, {M, K, N})) {
+    if (const auto s = get_slot(OP_GEMM_RES_BF16, 0, {M, K, N}, guard.current_device().index())) {
       auto out = at::empty({M, N}, x2.options());
       auto zero_bias = get_zero_vec_tensor(x2.device(), N, at::kBFloat16);
       int dims[3] = {static_cast<int>(M), static_cast<int>(K), static_cast<int>(N)};
@@ -1489,7 +1550,7 @@ static at::Tensor fp8_gemm_fwd_cuda(
   auto sa = ensure_contig_dtype(scale_a, at::kFloat).view({M});
   auto sb = ensure_contig_dtype(scale_b, at::kFloat).view({N});
   if (M >= 64 && (K % 64 == 0) && (N % 64 == 0)) {
-    if (const auto* s = get_slot(OP_FP8_GEMM, 0, {M, K, N})) {
+    if (const auto s = get_slot(OP_FP8_GEMM, 0, {M, K, N}, guard.current_device().index())) {
       auto out = at::empty({M, N}, a2.options().dtype(at::kBFloat16));
       auto zero_bias = get_zero_vec_tensor(a2.device(), N, at::kFloat);
       int dims[3] = {static_cast<int>(M), static_cast<int>(K), static_cast<int>(N)};
@@ -1523,7 +1584,7 @@ static at::Tensor linear_recurrence_scan_cuda(const at::Tensor& a, const at::Ten
   auto a3 = ensure_contig_dtype(a, st);
   int dt = dtype_code(st);
   if (B > 0 && H > 0 && T > 0) {
-    if (const auto* s = get_slot(OP_LIN_REC_SCAN, dt, {B, H, T})) {
+    if (const auto s = get_slot(OP_LIN_REC_SCAN, dt, {B, H, T}, guard.current_device().index())) {
       auto y = at::empty_like(x3);
       int dims[3] = {static_cast<int>(B), static_cast<int>(H), static_cast<int>(T)};
       void* stream = c10::cuda::getCurrentCUDAStream(x.get_device()).stream();
@@ -1571,7 +1632,7 @@ static at::Tensor grn_decay_scan_cuda(const at::Tensor& g, const at::Tensor& x) 
   auto g3 = ensure_contig_dtype(g, st);
   int dt = dtype_code(st);
   if (B > 0 && H > 0 && T > 0) {
-    if (const auto* s = get_slot(OP_GRN_DECAY_SCAN, dt, {B, H, T})) {
+    if (const auto s = get_slot(OP_GRN_DECAY_SCAN, dt, {B, H, T}, guard.current_device().index())) {
       auto y = at::empty_like(x3);
       int dims[3] = {static_cast<int>(B), static_cast<int>(H), static_cast<int>(T)};
       void* stream = c10::cuda::getCurrentCUDAStream(x.get_device()).stream();
@@ -1654,7 +1715,7 @@ static bool adamw_step_multi(
         g.scalar_type() != p.scalar_type() || m.scalar_type() != p.scalar_type() || v.scalar_type() != p.scalar_type()) {
       return false;
     }
-    const auto* s = get_slot(OP_ADAMW_STEP, dt, {numel});
+    const auto s = get_slot(OP_ADAMW_STEP, dt, {numel}, guard.current_device().index());
     if (!s) return false;
     auto g_c = g.is_contiguous() ? g : g.contiguous();
     int dims[1] = {static_cast<int>(numel)};
@@ -1783,8 +1844,14 @@ TORCH_LIBRARY_IMPL(cubeans, CPU, m) {
 
 PYBIND11_MODULE(_cubeans_C, m) {
   m.doc() = "CuBeans thin C++ TORCH_LIBRARY dispatcher for Bean-compiled CUDA .so kernels";
-  m.def("register_kernel", &cubeans::register_kernel);
-  m.def("mark_slot_failed", &cubeans::mark_slot_failed);
+  m.def("register_kernel", &cubeans::register_kernel,
+        py::arg("op_id"), py::arg("dt"), py::arg("so_path"), py::arg("symbol"),
+        py::arg("gx_expr"), py::arg("gy_expr"), py::arg("gz_expr"), py::arg("dim_names"),
+        py::arg("dims") = cubeans::HintDims{}, py::arg("variants") = std::vector<cubeans::HintDims>{},
+        py::arg("device") = 0);
+  m.def("mark_slot_failed", &cubeans::mark_slot_failed, py::arg("op_id"), py::arg("dt"),
+        py::arg("dims") = cubeans::HintDims{}, py::arg("variants") = std::vector<cubeans::HintDims>{},
+        py::arg("device") = 0);
   m.def("clear_kernels", &cubeans::clear_kernels);
   m.def("set_loader_callback", &cubeans::set_loader_callback);
   m.def("shutdown", &cubeans::shutdown_runtime);

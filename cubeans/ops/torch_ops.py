@@ -7,10 +7,12 @@ from __future__ import annotations
 import atexit
 import math
 from typing import Any, Dict, Optional, Tuple
+from functools import lru_cache
 
 import torch
 import torch.nn.functional as F
 
+from cubeans.runtime.cache import get_default_cache
 from cubeans.runtime.dispatch import get_hardware_summary, warn_once
 from cubeans.runtime.jit import BeanJITKernel, compile_kernel
 from cubeans.runtime.native import load_native_dispatcher
@@ -69,20 +71,22 @@ def set_runtime_config(
     require_zero_spill: Optional[bool] = None,
     memory_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
+    if fallback is not None and fallback not in ("torch_compile", "pytorch", "raise"):
+        raise ValueError(f"fallback must be 'torch_compile', 'pytorch', or 'raise', got {fallback!r}")
+    if memory_mode is not None and memory_mode not in ("default", "min-memory"):
+        raise ValueError(f"memory_mode must be 'default' or 'min-memory', got {memory_mode!r}")
+    previous = _CONFIG.copy()
     if verify_strict is not None:
         _CONFIG["verify_strict"] = bool(verify_strict)
     if fallback is not None:
-        if fallback not in ("torch_compile", "pytorch", "raise"):
-            raise ValueError(f"fallback must be 'torch_compile', 'pytorch', or 'raise', got {fallback!r}")
         _CONFIG["fallback"] = fallback
     if require_zero_spill is not None:
         _CONFIG["require_zero_spill"] = bool(require_zero_spill)
     if memory_mode is not None:
-        if memory_mode not in ("default", "min-memory"):
-            raise ValueError(f"memory_mode must be 'default' or 'min-memory', got {memory_mode!r}")
-        if _CONFIG["memory_mode"] != memory_mode:
-            _CONFIG["memory_mode"] = memory_mode
-            clear_fast_kernel_cache()
+        _CONFIG["memory_mode"] = memory_mode
+    if _CONFIG != previous:
+        # A native slot may hold a kernel or a failed lookup from the old policy.
+        clear_fast_kernel_cache()
     return dict(_CONFIG)
 
 
@@ -100,19 +104,44 @@ def _torch_to_bean_dtype(dt: torch.dtype) -> Optional[str]:
     return None
 
 
-_FAILED_JIT_KEYS: set[str] = set()
+_FAILED_JIT_KEYS: set[tuple[Any, ...]] = set()
 _FAST_KERNEL_CACHE: Dict[Tuple[Any, ...], BeanJITKernel] = {}
 
 
+_CACHE_GENERATION = 0
+
+
+def _effective_regime(regime: str) -> str:
+    if regime == "default" and _CONFIG.get("memory_mode") == "min-memory":
+        return "min_memory"
+    return regime
+
+
+@lru_cache(maxsize=1024)
+def _variant_shapes(spec_id: str, arch: str, dtype: str, regime: str) -> frozenset[tuple]:
+    """Only specialize the hot cache for shapes with distinct tuned schedules."""
+    tuned = get_default_cache().get_tuned_schedule(spec_id, arch, dtype, regime)
+    if not tuned:
+        return frozenset()
+    return frozenset(
+        tuple(sorted(v["shapes"].items()))
+        for v in tuned.get("shape_variants", ())
+        if (v.get("q_vec"), v.get("schedule_overrides")) != (tuned.get("q_vec"), tuned.get("schedule_overrides"))
+    )
+
+
 def clear_fast_kernel_cache() -> None:
+    global _CACHE_GENERATION
+    _CACHE_GENERATION += 1
+    _variant_shapes.cache_clear()
     _FAST_KERNEL_CACHE.clear()
     _FAILED_JIT_KEYS.clear()
     if _NATIVE is not None:
         _NATIVE.clear_kernels()
 
 
-def _native_load_kernel(op_id: int, dt_code: int, dtype_str: str, hint_dims: list) -> None:
-    """One-time cold-path JIT/cache loader invoked by C++ `_cubeans_C` on first launch of `(op_id, dt)`."""
+def _native_load_kernel(op_id: int, dt_code: int, dtype_str: str, hint_dims: list, device: int = 0) -> None:
+    """Load one native kernel for the default shape or an explicitly tuned variant."""
     if _NATIVE is None:
         return
 
@@ -154,9 +183,17 @@ def _native_load_kernel(op_id: int, dt_code: int, dtype_str: str, hint_dims: lis
     }
     entry = table.get(op_id)
     if entry is None:
-        _NATIVE.mark_slot_failed(op_id, dt_code)
+        _NATIVE.mark_slot_failed(op_id, dt_code, device=device)
         return
+    generation = _CACHE_GENERATION
     spec_id, eff_dt, dmap, dnames, regime, ov, fpc = entry
+    variants = []
+    if not ov:
+        shapes = _variant_shapes(spec_id, get_hardware_summary().arch, eff_dt, _effective_regime(regime))
+        for shape in shapes:
+            profile = dict(shape)
+            if profile.keys() == set(dnames):
+                variants.append([profile[name] for name in dnames])
     dims_dict = {n: int(v) for n, v in zip(dnames, hint_dims)} if len(hint_dims) == len(dnames) else None
     kern = _try_get_kernel(
         spec_id,
@@ -167,6 +204,8 @@ def _native_load_kernel(op_id: int, dt_code: int, dtype_str: str, hint_dims: lis
         schedule_overrides=ov,
         fp_contract=fpc,
     )
+    if generation != _CACHE_GENERATION:
+        return  # The policy or the set of tuned shapes changed during compilation.
     if kern is not None:
         _NATIVE.register_kernel(
             op_id,
@@ -177,9 +216,12 @@ def _native_load_kernel(op_id: int, dt_code: int, dtype_str: str, hint_dims: lis
             kern.grid_expr[1],
             kern.grid_expr[2],
             list(kern.dim_names),
+            hint_dims,
+            variants,
+            device,
         )
     else:
-        _NATIVE.mark_slot_failed(op_id, dt_code)
+        _NATIVE.mark_slot_failed(op_id, dt_code, hint_dims, variants, device)
 
 
 if _NATIVE is not None:
@@ -197,24 +239,31 @@ def _try_get_kernel(
     schedule_overrides: Optional[Dict[str, Any]] = None,
     fp_contract: str = "auto",
 ) -> Optional[BeanJITKernel]:
-    # O(1) hot-path lookup (zero disk I/O, zero hashing, zero schedule resolution!)
+    generation = _CACHE_GENERATION
     vs = bool(_CONFIG["verify_strict"])
     zs = bool(_CONFIG["require_zero_spill"])
-    eff_regime = "min_memory" if (_CONFIG.get("memory_mode") == "min-memory" and regime == "default") else regime
+    eff_regime = _effective_regime(regime)
     ov_key = tuple(sorted(schedule_overrides.items())) if schedule_overrides else None
-    fast_key = (spec_id, dtype, eff_regime, vs, zs, fp_contract, ov_key)
+    dt_key = tuple(sorted(dtype_map.items())) if dtype_map else None
+    hw = get_hardware_summary()
+    shape_key = None
+    if dims and not schedule_overrides and hw.backend == "cuda":
+        variants = _variant_shapes(spec_id, hw.arch, dtype, eff_regime)
+        if variants:
+            key = tuple(sorted(dims.items()))
+            if key in variants:
+                shape_key = key
+    fast_key = (spec_id, hw.arch, dtype, dt_key, eff_regime, vs, zs, fp_contract, ov_key, shape_key)
     kern = _FAST_KERNEL_CACHE.get(fast_key)
     if kern is not None:
         return kern
 
-    hw = get_hardware_summary()
     if hw.backend != "cuda" or not hw.has_nvcc:
         if _CONFIG["fallback"] == "raise":
             raise RuntimeError(f"CuBeans CUDA kernel {spec_id} unavailable: backend={hw.backend}, nvcc={hw.nvcc_path}")
         warn_once(f"no_cuda:{spec_id}", f"[cubeans] CUDA/nvcc unavailable for {spec_id}; falling back to PyTorch eager.")
         return None
-    fail_key = f"{spec_id}:{hw.arch}:{dtype}:{eff_regime}:{vs}:{zs}"
-    if fail_key in _FAILED_JIT_KEYS and _CONFIG["fallback"] != "raise":
+    if fast_key in _FAILED_JIT_KEYS and _CONFIG["fallback"] != "raise":
         return None
     try:
         kern = compile_kernel(
@@ -229,12 +278,14 @@ def _try_get_kernel(
             require_zero_spill=zs,
             hw=hw,
         )
-        _FAST_KERNEL_CACHE[fast_key] = kern
+        if generation == _CACHE_GENERATION:
+            _FAST_KERNEL_CACHE[fast_key] = kern
         return kern
     except Exception as exc:
         if _CONFIG["fallback"] == "raise":
             raise
-        _FAILED_JIT_KEYS.add(fail_key)
+        if generation == _CACHE_GENERATION:
+            _FAILED_JIT_KEYS.add(fast_key)
         warn_once(
             f"jit_fallback:{spec_id}:{dtype}",
             f"[cubeans] Falling back to PyTorch eager for {spec_id} ({dtype}): {exc}",
