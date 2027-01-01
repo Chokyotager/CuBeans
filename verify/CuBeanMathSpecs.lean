@@ -420,6 +420,49 @@ theorem attn_bwd_softcap_qk_vjp
     grind
   rw [hcap]; grind
 
+/-- The row log-normalizer has differential `sum_j P_j * dS_j`. When
+    both attention outputs are used, its cotangent adds to every score
+    before multiplication by the softmax probability. -/
+theorem attn_with_lse_exact_vjp
+    (ks : List α) (ds : List β)
+    (P dS_var : α → R) (dO : β → R) (V dV_var : α → β → R) (dL : R) :
+    let dL_var := sumList (ks.map (fun j => P j * dS_var j))
+    let O := fun d => sumList (ks.map (fun j => P j * V j d))
+    let Delta := sumList (ds.map (fun d => dO d * O d))
+    let dP_dot := fun j => sumList (ds.map (fun d => dO d * V j d))
+    sumList (ds.map (fun d => dO d * sumList (ks.map (fun j =>
+        P j * (dS_var j - dL_var) * V j d + P j * dV_var j d)))) + dL * dL_var
+      = sumList (ks.map (fun j => (P j * (dP_dot j - Delta + dL)) * dS_var j))
+        + sumList (ks.map (fun j => sumList (ds.map (fun d => (P j * dO d) * dV_var j d)))) := by
+  have addL (f : α → R) :
+      sumList (ks.map (fun j => (P j * (f j + dL)) * dS_var j))
+        = sumList (ks.map (fun j => (P j * f j) * dS_var j))
+          + dL * sumList (ks.map (fun j => P j * dS_var j)) := by
+    rw [← sumList_map_mul_left dL, ← sumList_map_add]
+    congr 1
+    apply List.map_congr_left
+    intro j _
+    grind
+  have h := attn_bwd_exact_vjp ks ds P dS_var dO V dV_var
+  dsimp only at h ⊢
+  rw [h, addL]
+  grind
+
+/-- In a cascade, let `a` be one tile's normalized mass, `p` a key's
+    local probability and `O` the merged output. The local attention VJP
+    plus the tile's log-normalizer contribution gives the full score VJP. -/
+theorem cascade_score_vjp
+    (ds : List β) (dO V tile O : β → R) (a p : R) :
+    p * (sumList (ds.map (fun d => a * dO d * (V d - tile d)))
+        + a * sumList (ds.map (fun d => dO d * (tile d - O d))))
+      = (a * p) * sumList (ds.map (fun d => dO d * (V d - O d))) := by
+  rw [← sumList_map_mul_left a, ← sumList_map_add, ← sumList_map_mul_left p,
+      ← sumList_map_mul_left (a * p)]
+  congr 1
+  apply List.map_congr_left
+  intro d _
+  grind
+
 /-- 9c. Exact GQA Shared-KV Gradient Reduction (`gqa_grad_reduce.bean`). -/
 theorem gqa_grad_reduce_exact (gs : List α) (dX_h : α → R) (dX_shared_var : R) :
     sumList (gs.map (fun g => dX_h g * dX_shared_var)) = sumList (gs.map dX_h) * dX_shared_var :=
@@ -1442,7 +1485,7 @@ theorem batched_transpose_involution (X : α → β → γ) (m : α) (n : β) :
     let T := fun j i => X i j
     (fun i j => T j i) m n = X m n := rfl
 
--- Axiom audit: verify ZERO `sorryAx` and ZERO custom axioms across ALL 50 theorems!
+-- Audit the theorems for `sorryAx` and custom axioms.
 #print axioms rope_bwd_inverts_rope_fwd
 #print axioms rope_preserves_norm
 #print axioms rope_bwd_exact_adjoint
@@ -1461,6 +1504,8 @@ theorem batched_transpose_involution (X : α → β → γ) (m : α) (n : β) :
 #print axioms ce_grad_row_sum
 #print axioms flash_attn_online_merge_exact
 #print axioms attn_bwd_exact_vjp
+#print axioms attn_with_lse_exact_vjp
+#print axioms cascade_score_vjp
 #print axioms attn_bwd_softcap_qk_vjp
 #print axioms gqa_grad_reduce_exact
 #print axioms fused_adamw_decoupled_wd_exact

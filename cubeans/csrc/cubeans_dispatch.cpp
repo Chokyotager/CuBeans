@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <dlfcn.h>
 #include <mutex>
 #include <stdexcept>
@@ -1199,6 +1200,33 @@ static at::Tensor ce_bwd_cpu(
 // 8. FlashAttention / GQA Attention Forward (Bean v0.3 Pattern-4)
 // ============================================================================
 
+// Keep the row log-normalizers for cascade merging and attention backward.
+// Bound the temporary scores matrix along the query dimension.
+static std::tuple<at::Tensor, at::Tensor> flash_attn_fallback(
+    const at::Tensor& q, const at::Tensor& k, const at::Tensor& v, bool causal, double scale) {
+  int64_t B = q.size(0), H = q.size(1), N = q.size(2), M = k.size(2), groups = H / k.size(1);
+  auto acc = q.scalar_type() == at::kDouble ? at::kDouble : at::kFloat;
+  auto qf = q.to(acc);
+  auto kt = k.to(acc).transpose(-1, -2);
+  auto vf = v.to(acc);
+  auto out = at::empty_like(q, at::MemoryFormat::Contiguous);
+  auto lse = at::empty({B, H, N}, q.options().dtype(acc));
+  int64_t rows = std::max<int64_t>(1, (1 << 22) / std::max<int64_t>(1, B * H * M));
+  for (int64_t i = 0; i < N; i += rows) {
+    int64_t end = std::min(i + rows, N);
+    auto qt = qf.slice(2, i, end).reshape({B, k.size(1), groups * (end - i), q.size(3)});
+    auto scores = at::matmul(qt, kt).view({B, H, end - i, M}) * scale;
+    if (causal) {
+      auto mask = at::ones({end - i, M}, q.options().dtype(at::kBool)).triu_(i + 1);
+      scores.masked_fill_(mask, -std::numeric_limits<double>::infinity());
+    }
+    auto p = scores.softmax(-1).view({B, k.size(1), groups * (end - i), M});
+    out.slice(2, i, end).copy_(at::matmul(p, vf).view({B, H, end - i, q.size(3)}));
+    lse.slice(2, i, end).copy_(scores.logsumexp({-1}));
+  }
+  return {out, lse};
+}
+
 static std::tuple<at::Tensor, at::Tensor> flash_attn_fwd_cuda(
     const at::Tensor& q, const at::Tensor& k, const at::Tensor& v, bool causal, double scale) {
   c10::cuda::CUDAGuard guard(q.device());
@@ -1212,7 +1240,7 @@ static std::tuple<at::Tensor, at::Tensor> flash_attn_fwd_cuda(
   float eff_scale = (scale <= 0.0) ? static_cast<float>(1.0 / std::sqrt(static_cast<double>(D))) : static_cast<float>(scale);
   int dt = dtype_code(st);
 
-  if ((dt == 0 || dt == 1) && (D == 64 || D == 128) && (H % H_kv == 0)) {
+  if ((dt == 0 || dt == 1) && (D == 64 || D == 128) && (H % H_kv == 0) && N > 0 && M > 0) {
     int op_id = (D == 64)
                     ? (gqa_groups > 1 ? OP_FLASH_ATTN_D64_GQA : OP_FLASH_ATTN_D64_ROW)
                     : (gqa_groups > 1 ? OP_FLASH_ATTN_D128_GQA : OP_FLASH_ATTN_D128_ROW);
@@ -1232,30 +1260,31 @@ static std::tuple<at::Tensor, at::Tensor> flash_attn_fwd_cuda(
       return {o, lse};
     }
   }
-  auto k_exp = (gqa_groups > 1) ? k_c.repeat_interleave(gqa_groups, 1) : k_c;
-  auto v_exp = (gqa_groups > 1) ? v_c.repeat_interleave(gqa_groups, 1) : v_c;
-  auto o = at::scaled_dot_product_attention(q_c, k_exp, v_exp, c10::nullopt, 0.0, causal, static_cast<double>(eff_scale));
-  auto lse = at::zeros({B, H, N}, q_c.options().dtype(at::kFloat));
-  return {o, lse};
+  return flash_attn_fallback(q_c, k_c, v_c, causal, eff_scale);
 }
 
 static std::tuple<at::Tensor, at::Tensor> flash_attn_fwd_meta(
     const at::Tensor& q, const at::Tensor&, const at::Tensor&, bool, double) {
   return {
       at::empty_like(q, at::MemoryFormat::Contiguous),
-      q.new_empty_symint({q.sym_size(0), q.sym_size(1), q.sym_size(2)}, q.options().dtype(at::kFloat)),
+      q.new_empty_symint({q.sym_size(0), q.sym_size(1), q.sym_size(2)},
+                         q.options().dtype(q.scalar_type() == at::kDouble ? at::kDouble : at::kFloat)),
   };
 }
 
 static std::tuple<at::Tensor, at::Tensor> flash_attn_fwd_cpu(
     const at::Tensor& q, const at::Tensor& k, const at::Tensor& v, bool causal, double scale) {
-  int64_t B = q.size(0), H = q.size(1), N = q.size(2), D = q.size(3);
-  int64_t gqa = H / k.size(1);
-  double eff_scale = (scale <= 0.0) ? (1.0 / std::sqrt(static_cast<double>(D))) : scale;
-  auto k_exp = (gqa > 1) ? k.repeat_interleave(gqa, 1) : k;
-  auto v_exp = (gqa > 1) ? v.repeat_interleave(gqa, 1) : v;
-  auto o = at::scaled_dot_product_attention(q, k_exp, v_exp, c10::nullopt, 0.0, causal, eff_scale);
-  return {o, at::zeros({B, H, N}, q.options().dtype(at::kFloat))};
+  double eff_scale = (scale <= 0.0) ? (1.0 / std::sqrt(static_cast<double>(q.size(3)))) : scale;
+  if (q.size(0) > 0 && q.size(2) > 0 && k.size(2) > 0) {
+    int64_t groups = q.size(1) / k.size(1);
+    auto qe = causal ? q : q.reshape({q.size(0), k.size(1), groups * q.size(2), q.size(3)});
+    auto ke = causal && groups > 1 ? k.repeat_interleave(groups, 1) : k;
+    auto ve = causal && groups > 1 ? v.repeat_interleave(groups, 1) : v;
+    auto [out, lse] = at::_scaled_dot_product_flash_attention_for_cpu(
+        qe.contiguous(), ke.contiguous(), ve.contiguous(), 0.0, causal, {}, eff_scale);
+    return {out.contiguous().view(q.sizes()), lse.contiguous().view({q.size(0), q.size(1), q.size(2)})};
+  }
+  return flash_attn_fallback(q, k, v, causal, eff_scale);
 }
 
 // ============================================================================
