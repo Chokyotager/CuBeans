@@ -548,14 +548,25 @@ def build_splitmuon_pre_megagraph(
         MegaParamTableLoop,
     )
 
+    # FP32 normalizes D_tmp in place. A second table for the same allocation
+    # would fail Bean's cross-table disjointness check before any update.
+    if nsdt == "f32":
+        ns_buffers = [MegaBuffer("D_tmp", "f32", ("R", "C"), kind="output", access_mode="read_write", is_param_table=True)]
+        x_output = BufferBinding("D_tmp", 2)
+    else:
+        ns_buffers = [
+            MegaBuffer("D_tmp", "f32", ("R", "C"), kind="scratch", is_param_table=True),
+            MegaBuffer("X_ns", nsdt, ("R", "C"), kind="output", is_param_table=True),
+        ]
+        x_output = BufferBinding("X_ns", 1)
+    ns_names = [b.name for b in ns_buffers]
     vtag = "v" if use_v else "nov"
     gname = f"mega_sm_pre_{pdt}_{mdt}_{nsdt}_{vtag}"
     if use_v:
         buffers = [
             MegaBuffer("G", pdt, ("R", "C"), kind="input", is_param_table=True),
             MegaBuffer("M", mdt, ("R", "C"), kind="weight", access_mode="read_write", is_param_table=True),
-            MegaBuffer("D_tmp", "f32", ("R", "C"), kind="scratch", is_param_table=True),
-            MegaBuffer("X_ns", nsdt, ("R", "C"), kind="output", is_param_table=True),
+            *ns_buffers,
             MegaBuffer("VR", "f32", ("R",), kind="weight", access_mode="read_write", is_param_table=True),
             MegaBuffer("VC", "f32", ("C",), kind="weight", access_mode="read_write", is_param_table=True),
             MegaBuffer("RD", "f32", ("R",), kind="scratch", is_param_table=True),
@@ -574,7 +585,7 @@ def build_splitmuon_pre_megagraph(
             MegaBuffer("param_lengths", "i32", ("K",), kind="input"),
         ]
         table_bufs = [
-            "G", "M", "D_tmp", "X_ns", "VR", "VC", "RD", "RM", "RG",
+            "G", "M", *ns_names, "VR", "VC", "RD", "RM", "RG",
             "RowDN2", "C_st", "S_homeo", "InvDN",
             "INV_SR_pre", "INV_SR_post", "INV_SC_pre", "INV_SC_post",
         ]
@@ -665,7 +676,7 @@ def build_splitmuon_pre_megagraph(
                                 "INV_SR": BufferBinding("INV_SR_pre", 1),
                                 "INV_SC": BufferBinding("INV_SC_pre", 1),
                                 "InvDN": BufferBinding("InvDN", 1)},
-                output_bindings={"X_ns": BufferBinding("X_ns", 1)},
+                output_bindings={"X_ns": x_output},
                 dim_bindings={"R": "R", "C": "C", "ONE": 1},
                 stage=4,
             ),
@@ -684,8 +695,7 @@ def build_splitmuon_pre_megagraph(
         buffers = [
             MegaBuffer("G", pdt, ("R", "C"), kind="input", is_param_table=True),
             MegaBuffer("M", mdt, ("R", "C"), kind="weight", access_mode="read_write", is_param_table=True),
-            MegaBuffer("D_tmp", "f32", ("R", "C"), kind="scratch", is_param_table=True),
-            MegaBuffer("X_ns", nsdt, ("R", "C"), kind="output", is_param_table=True),
+            *ns_buffers,
             MegaBuffer("RD", "f32", ("R",), kind="scratch", is_param_table=True),
             MegaBuffer("RM", "f32", ("R",), kind="scratch", is_param_table=True),
             MegaBuffer("RG", "f32", ("R",), kind="scratch", is_param_table=True),
@@ -697,7 +707,7 @@ def build_splitmuon_pre_megagraph(
             MegaBuffer("param_lengths", "i32", ("K",), kind="input"),
         ]
         table_bufs = [
-            "G", "M", "D_tmp", "X_ns", "RD", "RM", "RG",
+            "G", "M", *ns_names, "RD", "RM", "RG",
             "RowDN2", "C_st", "S_homeo", "InvDN",
         ]
         nodes = [
@@ -741,7 +751,7 @@ def build_splitmuon_pre_megagraph(
                 bean_source=_pre_write_x_bean(nsdt, False),
                 grid_dims=("auto", "auto", "auto"),
                 input_bindings={"D_tmp": BufferBinding("D_tmp", 1), "InvDN": BufferBinding("InvDN", 1)},
-                output_bindings={"X_ns": BufferBinding("X_ns", 1)},
+                output_bindings={"X_ns": x_output},
                 dim_bindings={"R": "R", "C": "C", "ONE": 1},
                 stage=2,
             ),
@@ -758,7 +768,7 @@ def build_splitmuon_pre_megagraph(
             num_params_dim="K",
             lengths_buffer="param_lengths",
             body_node_ids=tuple(n.node_id for n in nodes),
-            length_dim_name="R",
+            length_dim_name="Entry",
             param_var="p_idx",
             table_buffers=tuple(table_bufs),
             require_disjoint_entries=True,
@@ -895,7 +905,7 @@ def build_splitmuon_post_megagraph(
             num_params_dim="K",
             lengths_buffer="param_lengths",
             body_node_ids=("n_post_sq", "n_post_normuon", "n_post_apply"),
-            length_dim_name="R",
+            length_dim_name="Entry",
             param_var="p_idx",
             table_buffers=tuple(table_bufs),
             require_disjoint_entries=True,
@@ -1338,7 +1348,10 @@ class _MegaSplitMuonBase(Optimizer):
                 "inv_sr_post_ptrs": _slice_ptrs(inv_sr_post) if use_v else None,
                 "inv_sc_pre_ptrs": _slice_ptrs(inv_sc_pre) if use_v else None,
                 "inv_sc_post_ptrs": _slice_ptrs(inv_sc_post) if use_v else None,
-                "lens_r": torch.full((k,), r, device=dev, dtype=torch.int32),
+                # One record per matrix. R and C are uniform bucket dimensions.
+                # Using R as the length also assigns R elements to scalar tables
+                # such as StepMult, making adjacent records appear to overlap.
+                "entry_counts": torch.ones(k, device=dev, dtype=torch.int32),
                 "pre_launch": pre_launch, "pre_em": pre_em, "pre_ctas": pre_ctas,
                 "post_launch": post_launch, "post_em": post_em, "post_ctas": post_ctas,
             }
@@ -1611,7 +1624,7 @@ class _MegaSplitMuonBase(Optimizer):
                     "S_homeo": ws["s_homeo_ptrs"].data_ptr(),
                     "InvDN": ws["inv_dn_ptrs"].data_ptr(),
                     "H": bufs["h_pre"].data_ptr(),
-                    "param_lengths": ws["lens_r"].data_ptr(),
+                    "param_lengths": ws["entry_counts"].data_ptr(),
                 }
                 if use_v:
                     pre_ptrs.update({
@@ -1692,7 +1705,7 @@ class _MegaSplitMuonBase(Optimizer):
                     "WR": ws["wr_ptrs"].data_ptr(),
                     "StepMult": ws["step_mult_ptrs"].data_ptr(),
                     "H": bufs["h_post"].data_ptr(),
-                    "param_lengths": ws["lens_r"].data_ptr(),
+                    "param_lengths": ws["entry_counts"].data_ptr(),
                 }
                 if use_v:
                     post_ptrs["INV_SR"] = ws["inv_sr_post_ptrs"].data_ptr()

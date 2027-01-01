@@ -81,3 +81,22 @@ def test_two_tuned_shapes_and_dynamic_default_survive_warm_dispatch(tmp_path, mo
         assert selected == [(7, default), (5, small)]
     finally:
         torch_ops.clear_fast_kernel_cache()
+
+
+@pytest.mark.parametrize("shape", [(96, 64), (64, 96)])
+def test_splitmuon_updates_every_matrix_in_a_shared_bucket(shape):
+    from cubeans.optim import MegaSplitMuonD
+
+    rng = torch.Generator().manual_seed(113)
+    cpu = [torch.nn.Parameter(torch.randn(shape, generator=rng)) for _ in range(3)]
+    gpu = [torch.nn.Parameter(p.detach().cuda()) for p in cpu]
+    ref, fused = MegaSplitMuonD(cpu), MegaSplitMuonD(gpu)
+    for _ in range(3):
+        for a, b in zip(cpu, gpu):
+            a.grad = torch.randn(shape, generator=rng) * 0.05
+            b.grad = a.grad.cuda()
+        ref.step()
+        fused.step()
+        for a, b in zip(cpu, gpu):
+            torch.testing.assert_close(b.cpu(), a, rtol=0, atol=5e-5)
+            torch.testing.assert_close(fused.state[b]["m"].cpu(), ref.state[a]["m"])
