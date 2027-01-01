@@ -14,7 +14,7 @@ Every individual (`GBeanV2Pair`) is a **co-evolved pair of genuine `version 2` `
   - `mm.gbean` (`GBeanFile`): contracts `(Aq, Bq) -> C: bf16[M, N]` via Bean TC-MMA or SIMT.
 
 Both `.gbean v2` files co-evolve **simultaneously** across:
-  1. Raw 120-op `.gbean v2` byte-genome mutation (`mutate_v2_genome` + `p_dict_expand=0.20`) on `pack` and/or `mm`
+  1. Raw `.gbean v2` byte-genome mutation (`mutate_v2_genome` + `p_dict_expand=0.20`) on `pack` and/or `mm`
   2. Active-use-gated, anchor-safe multi-scale `consts` AND `iconsts` mutation & growth on `pack` and/or `mm`
   3. Full unclamped `@cuda` schedule mutation (`derive_schedule_schema(tp, "cuda")`) on `pack` and/or `mm`
   4. Joint interface mutation (`dtype ∈ {bf16, f16, f8e4m3, f8e5m2, i8}`, `k_frac ∈ (0.125..1.0]`,
@@ -329,7 +329,7 @@ def mutate_gbean_v2(
     allow_bytecode_mutation: bool = True,
     allow_const_mutation: bool = True,
 ) -> GBeanFile:
-    """Mutate a single `.gbean v2` file (bytes + 120-op ISA + multi-scale consts/iconsts OR `@cuda` schedule)."""
+    """Mutate a single `.gbean v2` file (bytes + full ISA + multi-scale consts/iconsts OR `@cuda` schedule)."""
     uses_f = _gene_uses_op(gf, "const_f")
     uses_i = _gene_uses_op(gf, "const_i")
     u = rng.random()
