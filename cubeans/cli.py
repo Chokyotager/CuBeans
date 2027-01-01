@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import asdict
 from typing import Dict
 
 import cubeans
@@ -73,8 +74,15 @@ def cmd_autotune(args: argparse.Namespace) -> int:
         iters=args.iters,
         cache=not args.no_cache,
         verify_strict=args.strict,
+        objective=args.objective,
+        strategy=args.strategy,
+        optimizer=args.optimizer,
+        max_regs=args.max_regs,
+        max_smem_bytes=args.max_smem_bytes,
+        compile_workers=args.compile_workers,
+        seed=args.seed,
     )
-    print(json.dumps(res.__dict__, indent=2))
+    print(json.dumps(asdict(res), indent=2, allow_nan=False))
     return 0
 
 
@@ -127,6 +135,13 @@ def main(argv=None) -> int:
     sp_at.add_argument("--dtype", default="bf16")
     sp_at.add_argument("--candidates", type=int, default=12)
     sp_at.add_argument("--iters", type=int, default=15)
+    sp_at.add_argument("--objective", choices=("speed", "balanced", "min-memory"), default="speed")
+    sp_at.add_argument("--strategy", choices=("auto", "random", "surrogate"), default="auto")
+    sp_at.add_argument("--optimizer", help="Override strategy with a named optimizer, e.g. pt_emc or map_elites")
+    sp_at.add_argument("--max-regs", type=int)
+    sp_at.add_argument("--max-smem-bytes", type=int)
+    sp_at.add_argument("--compile-workers", type=int, default=4)
+    sp_at.add_argument("--seed", type=int, default=42)
     sp_at.add_argument("--strict", action="store_true")
     sp_at.add_argument("--no-cache", action="store_true")
 

@@ -20,6 +20,7 @@ import torch.nn.functional as F
 
 from cubeans import ops
 from cubeans.integrations.huggingface import apply_to_model
+from cubeans.runtime.dispatch import get_hardware_summary, warn_once
 from cubeans.ops.torch_ops import set_runtime_config
 
 
@@ -486,7 +487,11 @@ def compile(
         apply_to_model(model, inplace=True, fp8=use_fp8_uniform)
 
     if (prec_l == "pareto" or spar_l in ("auto", "pareto", "aggressive")) and example_inputs is not None:
-        from cubeans.evolve.policy import evolve_model_policy, evolve_precision, evolve_sparsity
+        from cubeans.evolve.policy import (
+            evolve_model_policy,
+            evolve_precision,
+            evolve_sparsity,
+        )
         if prec_l in ("pareto", "fp8") and spar_l in ("auto", "pareto", "aggressive"):
             evolve_model_policy(
                 model, example_inputs, allow_lossy=eff_lossy, max_error=max_error, max_candidates=16, apply_best=True
@@ -507,16 +512,22 @@ def compile(
         )
 
     if mode in ("autotune", "max-autotune", "min-memory") and example_inputs is not None:
-        from cubeans.evolve.engine import autotune
-        obj = "min-memory" if mode == "min-memory" else "speed"
-        ex_t = example_inputs if isinstance(example_inputs, tuple) else (example_inputs,)
-        autotune(
-            model,
-            example_inputs=ex_t,
-            max_candidates=16 if mode == "max-autotune" else 6,
-            cache=True,
-            objective=obj,
-        )
+        hw = get_hardware_summary()
+        if hw.backend == "cuda" and hw.has_nvcc:
+            from cubeans.evolve.engine import autotune
+
+            autotune(
+                model,
+                example_inputs=example_inputs if isinstance(example_inputs, (tuple, list)) else (example_inputs,),
+                max_candidates=16 if mode == "max-autotune" else 6,
+                cache=True,
+                objective="min-memory" if mode == "min-memory" else "speed",
+            )
+        else:
+            message = f"Autotuning requires CUDA and NVCC (backend={hw.backend}, nvcc={hw.nvcc_path})"
+            if fallback == "raise":
+                raise RuntimeError(message)
+            warn_once("compile_no_tuner", message + ". Continuing with the requested graph optimizations.")
 
     compiled_model: nn.Module = model
     if use_torch_compile or mode in ("max-autotune", "min-memory"):

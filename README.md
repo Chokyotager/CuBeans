@@ -70,7 +70,7 @@ pair  = cubeans.nn.PairformerBlock(c_z=128, c_hidden_tri=128, num_heads=4, head_
 atom  = cubeans.nn.AtomBlockPairAttention()
 
 # 3. Host autotuning & hardware-in-the-loop evolution (PT-EMC + Surrogate MAP-Elites)
-cubeans.autotune("norm/rmsnorm_fwd", shapes={"R": 4096, "D": 4096}, dtype="bf16")
+cubeans.autotune("norm/rmsnorm_fwd_stats", shapes={"R": 4096, "D": 4096}, dtype="bf16")
 res = cubeans.evolve(
     "bio/triangle_mult_contract_fp8_fwd",
     shapes=[{"C": 128, "N": 640}],
@@ -89,10 +89,38 @@ print(report.summary())
 ```bash
 cubeans info                                       # Hardware, Bean version, catalog & cache stats
 cubeans list --category bio                        # List packaged .bean/.gbean specs
-cubeans autotune norm/rmsnorm_fwd --shapes R=4096,D=4096 --dtype bf16
+cubeans autotune norm/rmsnorm_fwd_stats --shapes R=4096,D=4096 --dtype bf16 \
+    --objective balanced --optimizer pt_emc --candidates 32 --compile-workers 4 --seed 42
 cubeans benchmark flash_attention --baselines torch_sdpa,flash_attn --dtype bf16
 cubeans cache --clear                              # Clear ~/.cache/cubeans compiled kernels
 ```
+
+### Reading an autotune result
+
+Calling `cubeans.autotune` directly requires a CUDA device and NVCC. With
+`cubeans.compile`, supplying example inputs on a host without those dependencies
+issues a warning and keeps the requested graph optimizations. Set `fallback="raise"`
+to require the tuner.
+
+The candidate budget counts proposed schedules. When several proposals generate
+identical CUDA, launcher code and launch geometry, CuBeans builds and times one
+representative per run. Every proposal still receives feedback. The seed controls
+the search and the private generator for sample tensors. A model forward used
+to collect shapes may still draw random numbers. Measured times can vary between
+runs. The DSA lightning indexer benchmarks its full score matrix by default.
+Pass `scalars={"is_causal": 1}` for a causal workload.
+
+The CLI returns JSON. `evaluated` counts successful measurements, `skipped_duplicates`
+counts reused results, and `failures` groups rejected candidates by stage. If the default
+schedule fails, `default_ms` and `speedup` are `null`. Use `--no-cache` to skip saving
+the winner. Compiled kernels can still be reused.
+
+If a module uses the same kernel at multiple sizes, the result keys include
+dimensions, for example `norm/rmsnorm_fwd_stats:bf16:D=128,R=16`.
+
+When strict verification rejects an automatically selected schedule, CuBeans warns
+and tries the portable schedule under the same verification and spill requirements.
+Explicit schedules and tuning candidates report their own failures without a retry.
 
 ---
 
